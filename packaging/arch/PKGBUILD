@@ -1,0 +1,110 @@
+# Maintainer: OmniKernel Agent Contributors
+pkgname=omnikernel-agent
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Zero-bloat, local-first, dual-mode Microkernel AI Agent Client for Omarchy, Hyprland, and Desktop"
+arch=('x86_64' 'aarch64')
+url="https://github.com/daodeqing/omnikernel-agent"
+license=('MIT')
+depends=(
+  'nodejs>=24'
+  'webkit2gtk-4.1'
+  'gtk3'
+  'libayatana-appindicator'
+  'librsvg'
+)
+makedepends=('rust' 'cargo' 'npm' 'git')
+optdepends=(
+  'chromium: headless 0-token screenshots and frameless --app fallback'
+)
+source=("${pkgname}::git+${url}.git#tag=v${pkgver}")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/${pkgname}"
+  npm ci --no-audit --no-fund
+  npm --prefix web ci --no-audit --no-fund
+}
+
+build() {
+  cd "${srcdir}/${pkgname}"
+  npm run build
+  if [[ -f "src-tauri/Cargo.lock" ]]; then
+    cargo build --release --locked --manifest-path src-tauri/Cargo.toml
+  else
+    cargo build --release --manifest-path src-tauri/Cargo.toml
+  fi
+}
+
+package() {
+  cd "${srcdir}/${pkgname}"
+
+  # Native Tauri v2 desktop binary
+  install -Dm755 "src-tauri/target/release/omnikernel-agent" "${pkgdir}/usr/bin/omnikernel-agent"
+
+  # Bundled Node 24 microkernel daemon + launcher fallback assets
+  install -Dm644 "dist/daemon.mjs" "${pkgdir}/usr/lib/${pkgname}/daemon.mjs"
+  install -Dm644 "dist/daemon.mjs" "${pkgdir}/usr/share/${pkgname}/dist/daemon.mjs"
+  install -Dm755 "scripts/launcher.mjs" "${pkgdir}/usr/share/${pkgname}/scripts/launcher.mjs"
+
+  # Built web assets for browser / launcher fallback
+  install -d "${pkgdir}/usr/share/${pkgname}/web/dist"
+  cp -a web/dist/. "${pkgdir}/usr/share/${pkgname}/web/dist/"
+
+  # Omarchy Wayland wrapper
+  install -Dm755 "packaging/omarchy/omnikernel-wayland.sh" "${pkgdir}/usr/bin/omnikernel-wayland"
+
+  # Desktop entry (Walker Super+Space / XDG application launcher)
+  install -d "${pkgdir}/usr/share/applications"
+  cat > "${pkgdir}/usr/share/applications/${pkgname}.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=OmniKernel Agent
+GenericName=Microkernel AI Agent Client
+Comment=Zero-bloat dual-mode AI Agent Cockpit & Visual Studio
+Exec=/usr/bin/omnikernel-wayland
+Icon=omnikernel-agent
+Terminal=false
+Categories=Development;Utility;
+Keywords=AI;Agent;Code;OmniKernel;Hyprland;
+StartupNotify=true
+StartupWMClass=omnikernel-agent
+EOF
+
+  # Icons (SVG + 128x128 PNG)
+  if [[ -f "src-tauri/icons/icon.svg" ]]; then
+    install -Dm644 "src-tauri/icons/icon.svg" \
+      "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${pkgname}.svg"
+  elif [[ -f "web/public/favicon.svg" ]]; then
+    install -Dm644 "web/public/favicon.svg" \
+      "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${pkgname}.svg"
+  fi
+  if [[ -f "src-tauri/icons/128x128.png" ]]; then
+    install -Dm644 "src-tauri/icons/128x128.png" \
+      "${pkgdir}/usr/share/icons/hicolor/128x128/apps/${pkgname}.png"
+  fi
+
+  # systemd --user background daemon unit
+  install -d "${pkgdir}/usr/lib/systemd/user"
+  cat > "${pkgdir}/usr/lib/systemd/user/omnikernel-daemon.service" <<'EOF'
+[Unit]
+Description=OmniKernel Agent Microkernel Daemon
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=/usr/bin/node /usr/lib/omnikernel-agent/daemon.mjs
+Environment=OMNIKERNEL_HOST=127.0.0.1
+Environment=OMNIKERNEL_PORT=18700
+Environment=OMNIKERNEL_DATA_DIR=%h/.local/share/omnikernel-agent
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
+
+  # License
+  install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

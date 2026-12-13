@@ -162,14 +162,22 @@ export class OmniWsClient {
   private buildWsUrl(): string {
     const token = getAuthToken();
     const base = getApiBaseUrl();
-    let originWs: string;
+    let originWs = 'ws://127.0.0.1:18700';
     if (base) {
-      originWs = base.replace(/^http/i, 'ws');
-    } else if (typeof window !== 'undefined') {
+      try {
+        const parsed = new URL(base);
+        const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+        originWs = `${proto}//${parsed.host}`;
+      } catch {
+        originWs = base.replace(/^http/i, 'ws').replace(/\/+$/, '');
+      }
+    } else if (
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+      window.location.hostname !== 'tauri.localhost'
+    ) {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       originWs = `${proto}//${window.location.host}`;
-    } else {
-      originWs = 'ws://127.0.0.1:18700';
     }
     const lastSeq = this.getLastSeq(this.activeSessionId);
     const params = new URLSearchParams();

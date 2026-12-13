@@ -44,9 +44,15 @@ export interface TauriDaemonBridge {
   openStandalone?: (url: string, title?: string) => Promise<void>;
 }
 
+interface TauriInvokeLike {
+  invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+}
+
 declare global {
   interface Window {
     __OMNIKERNEL_DAEMON__?: TauriDaemonBridge;
+    __TAURI__?: { core?: TauriInvokeLike };
+    __TAURI_INTERNALS__?: TauriInvokeLike;
   }
 }
 
@@ -91,6 +97,33 @@ export function getApiBaseUrl(): string {
     return window.__OMNIKERNEL_DAEMON__.baseUrl.replace(/\/+$/, '');
   }
   return '';
+}
+
+export function resolveDaemonUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  const base = getApiBaseUrl();
+  return base ? `${base}${normalized}` : normalized;
+}
+
+export async function openTauriSandboxWindow(url: string, title: string): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (window.__OMNIKERNEL_DAEMON__?.openStandalone) {
+    await window.__OMNIKERNEL_DAEMON__.openStandalone(url, title);
+    return true;
+  }
+  const invoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
+  if (typeof invoke === 'function') {
+    try {
+      await invoke('open_sandbox_window', { url, title });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function getAuthToken(): string {
@@ -155,11 +188,13 @@ export function clearAuthToken(): void {
 }
 
 export function buildAuthorizedUrl(path: string): string {
-  const base = getApiBaseUrl();
+  const resolved = resolveDaemonUrl(path);
   const token = getAuthToken();
-  const sep = path.includes('?') ? '&' : '?';
-  const tokenParam = token ? `${sep}token=${encodeURIComponent(token)}` : '';
-  return `${base}${path}${tokenParam}`;
+  if (!token || /[?&]token=/.test(resolved)) {
+    return resolved;
+  }
+  const sep = resolved.includes('?') ? '&' : '?';
+  return `${resolved}${sep}token=${encodeURIComponent(token)}`;
 }
 
 async function requestJson<T>(
@@ -176,7 +211,7 @@ async function requestJson<T>(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(`${getApiBaseUrl()}${path}`, {
+  const res = await fetch(resolveDaemonUrl(path), {
     ...options,
     headers,
   });

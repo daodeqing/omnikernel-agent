@@ -9,7 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { ArtifactRecord } from '../../../src/types';
-import { buildAuthorizedUrl } from '../lib/api';
+import { buildAuthorizedUrl, openTauriSandboxWindow, resolveDaemonUrl } from '../lib/api';
 
 export interface VisualSandboxPaneProps {
   artifacts: ArtifactRecord[];
@@ -26,7 +26,7 @@ function snapshotUrl(snapshotPath: string | null | undefined): string | null {
   const parts = snapshotPath.split(/[\\/]/);
   const filename = parts[parts.length - 1];
   if (!filename) return null;
-  return buildAuthorizedUrl(`/snapshots/${encodeURIComponent(filename)}`);
+  return buildAuthorizedUrl(resolveDaemonUrl(`/snapshots/${encodeURIComponent(filename)}`));
 }
 
 export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
@@ -52,7 +52,7 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
   const prevArtifact = activeIndex > 0 ? artifacts[activeIndex - 1] : activeArtifact;
 
   const sandboxUrl = activeArtifact
-    ? buildAuthorizedUrl(`/sandbox/${encodeURIComponent(activeArtifact.id)}`)
+    ? buildAuthorizedUrl(resolveDaemonUrl(`/sandbox/${encodeURIComponent(activeArtifact.id)}`))
     : null;
 
   const baselineSnapUrl =
@@ -60,10 +60,8 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
 
   const handlePopout = async () => {
     if (!sandboxUrl || !activeArtifact) return;
-    if (window.__OMNIKERNEL_DAEMON__?.openStandalone) {
-      await window.__OMNIKERNEL_DAEMON__.openStandalone(sandboxUrl, activeArtifact.title);
-      return;
-    }
+    const handledByTauri = await openTauriSandboxWindow(sandboxUrl, activeArtifact.title);
+    if (handledByTauri) return;
     window.open(sandboxUrl, '_blank', 'popup=yes,width=1080,height=760,noopener,noreferrer');
   };
 

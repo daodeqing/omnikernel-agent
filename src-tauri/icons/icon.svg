@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141821"/>
+      <stop offset="100%" stop-color="#0d0f14"/>
+    </linearGradient>
+    <linearGradient id="hexGrad" x1="128" y1="88" x2="384" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#79c0ff"/>
+      <stop offset="55%" stop-color="#58a6ff"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#79c0ff" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#58a6ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)" stroke="#1b2130" stroke-width="10"/>
+  <circle cx="256" cy="256" r="144" fill="url(#coreGlow)"/>
+  <polygon points="256,88 401.5,172 401.5,340 256,424 110.5,340 110.5,172" stroke="url(#hexGrad)" stroke-width="24" stroke-linejoin="round" fill="none"/>
+  <polygon points="256,154 344.3,205 344.3,307 256,358 167.7,307 167.7,205" stroke="#58a6ff" stroke-opacity="0.45" stroke-width="8" stroke-linejoin="round" fill="none"/>
+  <line x1="256" y1="88" x2="256" y2="196" stroke="#58a6ff" stroke-opacity="0.55" stroke-width="8" stroke-linecap="round"/>
+  <line x1="401.5" y1="340" x2="308" y2="286" stroke="#58a6ff" stroke-opacity="0.55" stroke-width="8" stroke-linecap="round"/>
+  <line x1="110.5" y1="340" x2="204" y2="286" stroke="#58a6ff" stroke-opacity="0.55" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="256" cy="256" r="48" fill="url(#hexGrad)"/>
+  <circle cx="256" cy="256" r="20" fill="#0d0f14"/>
+  <circle cx="256" cy="88" r="14" fill="#79c0ff"/>
+  <circle cx="401.5" cy="340" r="14" fill="#58a6ff"/>
+  <circle cx="110.5" cy="340" r="14" fill="#58a6ff"/>
+</svg>
