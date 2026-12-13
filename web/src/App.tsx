@@ -54,6 +54,7 @@ import {
 } from './lib/local-cache';
 import { applyThemeState, OmniWsClient, type WsConnectionState } from './lib/ws-client';
 import { ApprovalBanner } from './components/ApprovalBanner';
+import { AutomationDrawer } from './components/AutomationDrawer';
 import { CommandBlock } from './components/CommandBlock';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { DiffReviewPane } from './components/DiffReviewPane';
@@ -207,6 +208,8 @@ export function App() {
   const [rightTab, setRightTab] = useState<'canvas' | 'diff' | 'plan'>('canvas');
   const [arenaOpen, setArenaOpen] = useState(false);
   const [genesOpen, setGenesOpen] = useState(false);
+  const [automationOpen, setAutomationOpen] = useState(false);
+  const [automationRefreshSignal, setAutomationRefreshSignal] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
@@ -592,6 +595,18 @@ export function App() {
         return;
       }
 
+      if (event.type === 'extension.reloaded' || event.type === 'worktree.updated') {
+        setAutomationRefreshSignal((n) => n + 1);
+        return;
+      }
+
+      if (event.type === 'hook.blocked') {
+        const toolName = String(payload.toolName ?? 'tool');
+        const reason = String(payload.reason ?? 'Blocked by deterministic PreToolUse hook');
+        setErrorBanner(`Hook 拦截 (${toolName}): ${reason}`);
+        return;
+      }
+
       if (event.type === 'run.finished' || event.type === 'run.error') {
         const status =
           event.type === 'run.error'
@@ -824,6 +839,7 @@ export function App() {
         else if (handoffOpen) setHandoffOpen(false);
         else if (settingsOpen) setSettingsOpen(false);
         else if (genesOpen) setGenesOpen(false);
+        else if (automationOpen) setAutomationOpen(false);
         else if (mobileQrOpen) setMobileQrOpen(false);
         else if (leftDrawerOpen) setLeftDrawerOpen(false);
         else if (rightDrawerOpen) setRightDrawerOpen(false);
@@ -888,6 +904,7 @@ export function App() {
     handoffOpen,
     settingsOpen,
     genesOpen,
+    automationOpen,
     mobileQrOpen,
     leftDrawerOpen,
     rightDrawerOpen,
@@ -956,6 +973,12 @@ export function App() {
         group: '基因仓',
         label: '打开 🧬 百家基因热插拔抽屉',
         run: () => setGenesOpen(true),
+      },
+      {
+        id: 'open-automation',
+        group: '自动化',
+        label: '打开 ⚡ Phase 2 自动化中心 (Worktrees / /reload / Hooks / Recipes / Script)',
+        run: () => setAutomationOpen(true),
       },
       {
         id: 'open-settings',
@@ -1281,6 +1304,7 @@ export function App() {
         onToggleArena={() => setArenaOpen((v) => !v)}
         genes={genes}
         onOpenGenes={() => setGenesOpen(true)}
+        onOpenAutomation={() => setAutomationOpen(true)}
         onOpenMobileQr={() => void handleOpenMobileQr()}
         onOpenSettings={() => setSettingsOpen(true)}
         coldStart={coldStart}
@@ -2004,6 +2028,13 @@ export function App() {
         open={paletteOpen}
         actions={paletteActions}
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <AutomationDrawer
+        open={automationOpen}
+        activeSessionId={activeSessionId}
+        onClose={() => setAutomationOpen(false)}
+        refreshSignal={automationRefreshSignal}
       />
 
       {renderAuthModal()}

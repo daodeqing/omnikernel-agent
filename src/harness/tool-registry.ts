@@ -10,9 +10,14 @@ import type {
   ArtifactCategory,
   ArtifactRecord,
   ColdStartBreakdown,
+  ExtensionSummary,
+  PermissionMode,
+  RecipeRunResult,
+  ScriptRunResult,
   ToolCall,
   ToolDefinition,
   ToolResult,
+  WorktreeInfo,
 } from '../types.js';
 import {
   CORE_TOOL_DEFINITIONS,
@@ -20,6 +25,38 @@ import {
   type CoreToolExecutor,
 } from './core-tools.js';
 import type { HandoffManager } from './handoff.js';
+
+export interface LazyRecipeRunner {
+  runRecipe(input: {
+    recipeId: string;
+    params?: Record<string, string>;
+    sessionId?: string;
+    permissionMode?: PermissionMode;
+    workspaceDir?: string;
+  }): Promise<RecipeRunResult>;
+}
+
+export interface LazyScriptSandbox {
+  runScript(input: {
+    code: string;
+    toolsBridge?: Record<string, (args: Record<string, unknown>) => Promise<unknown> | unknown>;
+    allowedTools?: string[];
+    timeoutMs?: number;
+  }): Promise<ScriptRunResult>;
+}
+
+export interface LazyWorktreeManager {
+  ensureWorktree(input: {
+    sessionId: string;
+    workspaceDir: string;
+    baseBranch?: string;
+    branchName?: string;
+  }): Promise<WorktreeInfo>;
+}
+
+export interface LazyExtensionManager {
+  reload(options?: { sessionId?: string; workspaceDir?: string }): Promise<ExtensionSummary[]>;
+}
 
 export const BASE_SYSTEM_PROMPT =
   'You are OmniKernel Agent, a concise, surgical engineering and visual creation assistant.\n' +
@@ -68,6 +105,10 @@ export class ToolRegistry {
   private readonly emitArtifact?: (sessionId: string, artifact: ArtifactRecord) => void;
   private handoffManager?: HandoffManager;
   private orchestrator?: Orchestrator;
+  private recipeEngine?: LazyRecipeRunner;
+  private scriptSandbox?: LazyScriptSandbox;
+  private worktreeManager?: LazyWorktreeManager;
+  private extensionManager?: LazyExtensionManager;
 
   private readonly lazyTools = new Map<string, RegisteredLazyTool>();
   private readonly sessionActivatedTools = new Map<string, Set<string>>();
@@ -81,6 +122,10 @@ export class ToolRegistry {
     emitArtifact?: (sessionId: string, artifact: ArtifactRecord) => void;
     handoffManager?: HandoffManager;
     orchestrator?: Orchestrator;
+    recipeEngine?: LazyRecipeRunner;
+    scriptSandbox?: LazyScriptSandbox;
+    worktreeManager?: LazyWorktreeManager;
+    extensionManager?: LazyExtensionManager;
   }) {
     this.coreExecutor = deps.coreExecutor;
     this.geneCatalog = deps.geneCatalog;
@@ -90,6 +135,10 @@ export class ToolRegistry {
     this.emitArtifact = deps.emitArtifact;
     this.handoffManager = deps.handoffManager;
     this.orchestrator = deps.orchestrator;
+    this.recipeEngine = deps.recipeEngine;
+    this.scriptSandbox = deps.scriptSandbox;
+    this.worktreeManager = deps.worktreeManager;
+    this.extensionManager = deps.extensionManager;
 
     this.registerBuiltinLazyTools();
   }
@@ -100,6 +149,22 @@ export class ToolRegistry {
 
   setOrchestrator(orchestrator: Orchestrator): void {
     this.orchestrator = orchestrator;
+  }
+
+  setRecipeEngine(engine: LazyRecipeRunner): void {
+    this.recipeEngine = engine;
+  }
+
+  setScriptSandbox(sandbox: LazyScriptSandbox): void {
+    this.scriptSandbox = sandbox;
+  }
+
+  setWorktreeManager(manager: LazyWorktreeManager): void {
+    this.worktreeManager = manager;
+  }
+
+  setExtensionManager(manager: LazyExtensionManager): void {
+    this.extensionManager = manager;
   }
 
   private registerBuiltinLazyTools(): void {
@@ -488,6 +553,220 @@ export class ToolRegistry {
           ok: true,
           output: JSON.stringify(review),
           metadata: { review },
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'run_recipe',
+        description: 'Execute a declarative YAML recipe workflow with optional parameter overrides.',
+        geneId: 'yaml_recipes',
+        category: 'workflow',
+        keywords: ['recipe', 'yaml', 'workflow', 'automation', 'goose'],
+        parameters: {
+          type: 'object',
+          properties: {
+            recipeId: { type: 'string', description: 'Recipe ID or filename' },
+            params: { type: 'object', description: 'Key/value string parameters for {{var}} interpolation' },
+          },
+          required: ['recipeId'],
+        },
+      },
+      async (args, ctx) => {
+        if (!this.recipeEngine) {
+          return {
+            toolCallId: '',
+            name: 'run_recipe',
+            ok: false,
+            output: '',
+            error: 'RecipeEngine not attached',
+          };
+        }
+        const recipeId = typeof args.recipeId === 'string' ? args.recipeId.trim() : '';
+        if (!recipeId) {
+          return {
+            toolCallId: '',
+            name: 'run_recipe',
+            ok: false,
+            output: '',
+            error: 'Missing required argument: recipeId',
+          };
+        }
+        const rawParams =
+          args.params && typeof args.params === 'object' && !Array.isArray(args.params)
+            ? Object.fromEntries(
+                Object.entries(args.params as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+              )
+            : undefined;
+        const result = await this.recipeEngine.runRecipe({
+          recipeId,
+          params: rawParams,
+          sessionId: ctx.sessionId,
+          permissionMode: ctx.permissionMode,
+          workspaceDir: ctx.workspaceDir,
+        });
+        return {
+          toolCallId: '',
+          name: 'run_recipe',
+          ok: result.ok,
+          output: JSON.stringify(result),
+          ...(result.ok ? {} : { error: 'One or more recipe steps failed' }),
+          metadata: { result },
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'run_script_mode',
+        description:
+          'Batch multiple core tool invocations inside an isolated zero-network node:vm JS sandbox.',
+        geneId: 'script_mode',
+        category: 'kernel',
+        keywords: ['script', 'codemode', 'sandbox', 'batch', 'vm', 'javascript'],
+        parameters: {
+          type: 'object',
+          properties: {
+            code: { type: 'string', description: 'Async JS snippet using global `tools.*` helpers' },
+            timeoutMs: { type: 'number', description: 'Execution timeout ms (default 5000)' },
+          },
+          required: ['code'],
+        },
+      },
+      async (args, ctx) => {
+        if (!this.scriptSandbox) {
+          return {
+            toolCallId: '',
+            name: 'run_script_mode',
+            ok: false,
+            output: '',
+            error: 'ScriptSandbox not attached',
+          };
+        }
+        const code = typeof args.code === 'string' ? args.code : '';
+        if (!code.trim()) {
+          return {
+            toolCallId: '',
+            name: 'run_script_mode',
+            ok: false,
+            output: '',
+            error: 'Missing required argument: code',
+          };
+        }
+        const toolsBridge: Record<string, (toolArgs: Record<string, unknown>) => Promise<ToolResult>> = {
+          read_file: (toolArgs) =>
+            this.coreExecutor.execute(
+              { id: 'script_read', name: 'read_file', arguments: toolArgs },
+              ctx,
+            ),
+          write_file: (toolArgs) =>
+            this.coreExecutor.execute(
+              { id: 'script_write', name: 'write_file', arguments: toolArgs },
+              ctx,
+            ),
+          edit_file: (toolArgs) =>
+            this.coreExecutor.execute(
+              { id: 'script_edit', name: 'edit_file', arguments: toolArgs },
+              ctx,
+            ),
+          run_shell: (toolArgs) =>
+            this.coreExecutor.execute(
+              { id: 'script_shell', name: 'run_shell', arguments: toolArgs },
+              ctx,
+            ),
+        };
+        const result = await this.scriptSandbox.runScript({
+          code,
+          toolsBridge,
+          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+        });
+        return {
+          toolCallId: '',
+          name: 'run_script_mode',
+          ok: result.ok,
+          output: JSON.stringify(result),
+          ...(result.error ? { error: result.error } : {}),
+          metadata: { result },
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'create_worktree',
+        description:
+          'Create or reuse an isolated lazy Git worktree with zero-copy node_modules link for the current session.',
+        geneId: 'worktree_isolation',
+        category: 'workflow',
+        keywords: ['worktree', 'git', 'branch', 'isolation', 'sandbox'],
+        parameters: {
+          type: 'object',
+          properties: {
+            baseBranch: { type: 'string', description: 'Optional base branch name' },
+            branchName: { type: 'string', description: 'Optional custom worktree branch name' },
+          },
+        },
+      },
+      async (args, ctx) => {
+        if (!this.worktreeManager) {
+          return {
+            toolCallId: '',
+            name: 'create_worktree',
+            ok: false,
+            output: '',
+            error: 'WorktreeManager not attached',
+          };
+        }
+        const info = await this.worktreeManager.ensureWorktree({
+          sessionId: ctx.sessionId,
+          workspaceDir: ctx.workspaceDir,
+          baseBranch: typeof args.baseBranch === 'string' ? args.baseBranch.trim() : undefined,
+          branchName: typeof args.branchName === 'string' ? args.branchName.trim() : undefined,
+        });
+        return {
+          toolCallId: '',
+          name: 'create_worktree',
+          ok: true,
+          output: JSON.stringify(info),
+          metadata: { worktree: info },
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'reload_extensions',
+        description:
+          'Hot-reload in-process TypeScript extensions mid-session without restarting the daemon.',
+        geneId: 'ts_extensions',
+        category: 'ecosystem',
+        keywords: ['reload', 'extension', 'plugin', 'typescript', 'hot'],
+        parameters: {
+          type: 'object',
+          properties: {},
+        },
+      },
+      async (_args, ctx) => {
+        if (!this.extensionManager) {
+          return {
+            toolCallId: '',
+            name: 'reload_extensions',
+            ok: false,
+            output: '',
+            error: 'ExtensionManager not attached',
+          };
+        }
+        const summaries = await this.extensionManager.reload({
+          sessionId: ctx.sessionId,
+          workspaceDir: ctx.workspaceDir,
+        });
+        return {
+          toolCallId: '',
+          name: 'reload_extensions',
+          ok: true,
+          output: JSON.stringify(summaries),
+          metadata: { extensions: summaries },
         };
       },
     );

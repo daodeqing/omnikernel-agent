@@ -9,20 +9,26 @@ import type {
   CheckpointRecord,
   ColdStartBreakdown,
   CrossReviewResult,
+  ExtensionSummary,
   GatewayEndpoint,
   GeneDefinition,
   HandoffDraft,
+  HookDefinition,
   MessageRecord,
   ModelRole,
   ModelRoutingConfig,
   PermissionMode,
   PlanProposal,
   QueuedMessage,
+  RecipeRunResult,
+  RecipeSummary,
+  ScriptRunResult,
   SendMode,
   SessionInboxItem,
   SessionRecord,
   SpaceRecord,
   UiMode,
+  WorktreeInfo,
 } from '../../../src/types';
 
 export interface TauriDaemonBridge {
@@ -604,5 +610,115 @@ export const api = {
 
   getMobilePairing(): Promise<MobilePairingInfo> {
     return requestJson('/api/mobile/pairing');
+  },
+
+  // --- Phase 2: Worktrees, Extensions (/reload), 3-Layer Hooks, YAML Recipes, Script Mode ---
+
+  async listWorktrees(): Promise<WorktreeInfo[]> {
+    const res = await requestJson<WorktreeInfo[] | { worktrees: WorktreeInfo[] }>('/api/worktrees');
+    return unwrapField<WorktreeInfo[]>(res, 'worktrees');
+  },
+
+  async createWorktree(input: {
+    sessionId: string;
+    baseBranch?: string;
+    branchName?: string;
+  }): Promise<WorktreeInfo> {
+    const res = await requestJson<WorktreeInfo | { worktree: WorktreeInfo }>('/api/worktrees', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return unwrapField<WorktreeInfo>(res, 'worktree');
+  },
+
+  gcWorktrees(input: {
+    maxAgeMs?: number;
+    maxDiskBytes?: number;
+    forceAllIdle?: boolean;
+  } = {}): Promise<{ prunedIds: string[]; reclaimedBytes?: number; remaining?: WorktreeInfo[] }> {
+    return requestJson('/api/worktrees/gc', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async listExtensions(): Promise<ExtensionSummary[]> {
+    const res = await requestJson<ExtensionSummary[] | { extensions: ExtensionSummary[] }>(
+      '/api/extensions',
+    );
+    return unwrapField<ExtensionSummary[]>(res, 'extensions');
+  },
+
+  reloadExtensions(): Promise<{
+    extensions: ExtensionSummary[];
+    reloadedAt?: number;
+    toolsCount?: number;
+  }> {
+    return requestJson('/api/extensions/reload', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async getExtensionGuide(): Promise<string> {
+    const res = await requestJson<string | { markdown?: string; guide?: string; content?: string }>(
+      '/api/extensions/guide',
+    );
+    if (typeof res === 'string') return res;
+    return res.markdown ?? res.guide ?? res.content ?? '';
+  },
+
+  async listHooks(): Promise<HookDefinition[]> {
+    const res = await requestJson<HookDefinition[] | { hooks: HookDefinition[] }>('/api/hooks');
+    return unwrapField<HookDefinition[]>(res, 'hooks');
+  },
+
+  async saveHooks(hooks: HookDefinition[]): Promise<HookDefinition[]> {
+    const res = await requestJson<HookDefinition[] | { hooks: HookDefinition[] }>('/api/hooks', {
+      method: 'PUT',
+      body: JSON.stringify({ hooks }),
+    });
+    return unwrapField<HookDefinition[]>(res, 'hooks');
+  },
+
+  async listRecipes(): Promise<RecipeSummary[]> {
+    const res = await requestJson<RecipeSummary[] | { recipes: RecipeSummary[] }>('/api/recipes');
+    return unwrapField<RecipeSummary[]>(res, 'recipes');
+  },
+
+  async runRecipe(input: {
+    recipeId: string;
+    params?: Record<string, string>;
+    sessionId?: string;
+  }): Promise<RecipeRunResult> {
+    const res = await requestJson<RecipeRunResult | { result: RecipeRunResult }>(
+      '/api/recipes/run',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    if (res && typeof res === 'object' && 'recipeId' in res && 'steps' in res) {
+      return res;
+    }
+    return unwrapField<RecipeRunResult>(res, 'result');
+  },
+
+  async runScriptMode(input: {
+    code: string;
+    sessionId?: string;
+    timeoutMs?: number;
+  }): Promise<ScriptRunResult> {
+    const res = await requestJson<ScriptRunResult | { data: ScriptRunResult }>(
+      '/api/script-mode/run',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    if (res && typeof res === 'object' && 'logs' in res && 'ok' in res) {
+      return res;
+    }
+    return unwrapField<ScriptRunResult>(res, 'data');
   },
 };

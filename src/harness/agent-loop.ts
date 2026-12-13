@@ -648,6 +648,8 @@ export class AgentLoop {
 
             let effectiveCall = tc;
             let hookBlockedReason: string | undefined;
+            let hookBlockedId: string | undefined;
+            let hookBlockedLayer: 'PreToolUse' | 'PostToolUse' | 'TurnEnd' | undefined;
 
             if (this.hookManager) {
               const decision = await this.hookManager.runHooks('PreToolUse', {
@@ -660,6 +662,8 @@ export class AgentLoop {
               });
               if (!decision.allow) {
                 hookBlockedReason = decision.reason || 'Blocked by PreToolUse hook';
+                hookBlockedId = decision.hookId;
+                hookBlockedLayer = 'PreToolUse';
               } else if (decision.modifiedArgs) {
                 effectiveCall = { ...effectiveCall, arguments: decision.modifiedArgs };
               }
@@ -674,6 +678,7 @@ export class AgentLoop {
               });
               if (extDecision?.blocked) {
                 hookBlockedReason = extDecision.reason || 'Blocked by extension hook';
+                hookBlockedLayer = 'PreToolUse';
               } else if (extDecision?.modifiedArgs) {
                 effectiveCall = { ...effectiveCall, arguments: extDecision.modifiedArgs };
               }
@@ -683,6 +688,8 @@ export class AgentLoop {
             if (hookBlockedReason) {
               this.emitEvent(sessionId, 'hook.blocked', {
                 runId,
+                layer: hookBlockedLayer ?? 'PreToolUse',
+                ...(hookBlockedId ? { hookId: hookBlockedId } : {}),
                 toolCallId: effectiveCall.id,
                 toolName: effectiveCall.name,
                 reason: hookBlockedReason,
@@ -728,6 +735,16 @@ export class AgentLoop {
                   toolArgs: effectiveCall.arguments,
                   toolResult,
                 });
+                if (!postDecision.allow) {
+                  this.emitEvent(sessionId, 'hook.blocked', {
+                    runId,
+                    layer: 'PostToolUse',
+                    ...(postDecision.hookId ? { hookId: postDecision.hookId } : {}),
+                    toolCallId: effectiveCall.id,
+                    toolName: effectiveCall.name,
+                    reason: postDecision.reason || 'Blocked by PostToolUse hook',
+                  });
+                }
                 if (postDecision.injectedNote) {
                   runState.steeringBuffer.push({
                     id: `hook_${crypto.randomUUID().slice(0, 8)}`,
@@ -805,20 +822,57 @@ export class AgentLoop {
         }
 
         if (this.hookManager) {
-          await this.hookManager.runHooks('TurnEnd', {
+          const turnDecision = await this.hookManager.runHooks('TurnEnd', {
             layer: 'TurnEnd',
             sessionId,
             spaceId: space?.id,
             workspaceDir,
             turnOutput: finalContent,
           });
+          if (!turnDecision.allow) {
+            this.emitEvent(sessionId, 'hook.blocked', {
+              runId,
+              layer: 'TurnEnd',
+              ...(turnDecision.hookId ? { hookId: turnDecision.hookId } : {}),
+              reason: turnDecision.reason || 'Blocked by TurnEnd hook',
+            });
+          }
+          if (turnDecision.injectedNote) {
+            runState.steeringBuffer.push({
+              id: `hook_${crypto.randomUUID().slice(0, 8)}`,
+              sessionId,
+              content: turnDecision.injectedNote,
+              mode: 'inject',
+              createdAt: Date.now(),
+              status: 'injected',
+            });
+            continue;
+          }
         }
         if (this.extensionRunner) {
-          await this.extensionRunner.runEvent('turn_end', {
+          const extTurn = await this.extensionRunner.runEvent('turn_end', {
             sessionId,
             workspaceDir,
             turnOutput: finalContent,
           });
+          if (extTurn?.blocked) {
+            this.emitEvent(sessionId, 'hook.blocked', {
+              runId,
+              layer: 'TurnEnd',
+              reason: extTurn.reason || 'Blocked by extension TurnEnd hook',
+            });
+          }
+          if (extTurn?.injectedNote) {
+            runState.steeringBuffer.push({
+              id: `ext_${crypto.randomUUID().slice(0, 8)}`,
+              sessionId,
+              content: extTurn.injectedNote,
+              mode: 'inject',
+              createdAt: Date.now(),
+              status: 'injected',
+            });
+            continue;
+          }
         }
 
         break;

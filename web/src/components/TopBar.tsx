@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   Wifi,
   WifiOff,
+  Workflow,
 } from 'lucide-react';
 import type {
   BudgetStatus,
@@ -34,6 +35,7 @@ export interface TopBarProps {
   onToggleArena: () => void;
   genes: GeneDefinition[];
   onOpenGenes: () => void;
+  onOpenAutomation: () => void;
   onOpenMobileQr: () => void;
   onOpenSettings: () => void;
   coldStart: ColdStartBreakdown;
@@ -64,6 +66,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleArena,
   genes,
   onOpenGenes,
+  onOpenAutomation,
   onOpenMobileQr,
   onOpenSettings,
   coldStart,
@@ -294,6 +297,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Dna className="w-3.5 h-3.5 text-[var(--status-info)]" />
           <span className="hidden min-[900px]:inline">基因仓</span>
           <span className="text-[11px] text-[var(--fg-muted)]">({enabledGenesCount})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenAutomation}
+          title="Phase 2 自动化中心 (Worktrees / 扩展 /reload / Hooks / Recipes / Script Mode)"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)] cursor-pointer shrink-0"
+        >
+          <Workflow className="w-3.5 h-3.5 text-[var(--accent)]" />
+          <span className="hidden min-[960px]:inline">自动化</span>
         </button>
       </div>
 

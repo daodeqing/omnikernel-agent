@@ -2,8 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ensureDaemonToken, loadConfig } from '../config.js';
+import { ExtensionManager } from '../extensions/extension-manager.js';
+import { RecipeEngine } from '../recipes/recipe-engine.js';
+import { HookManager } from '../runtime/hook-manager.js';
 import { getBuiltinPalette, parseOmarchyColorsToml } from '../runtime/omarchy-theme.js';
 import { captureScreenshot } from '../runtime/screenshot.js';
+import { ScriptSandbox } from '../runtime/script-sandbox.js';
+import { WorktreeManager } from '../runtime/worktree-manager.js';
 import { createDaemonServer } from './server.js';
 import { StreamBuffer } from './stream-buffer.js';
 
@@ -15,6 +20,11 @@ export {
   parseOmarchyColorsToml,
   getBuiltinPalette,
   StreamBuffer,
+  WorktreeManager,
+  HookManager,
+  ScriptSandbox,
+  ExtensionManager,
+  RecipeEngine,
 };
 
 function isCliEntrypoint(): boolean {

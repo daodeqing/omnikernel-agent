@@ -137,6 +137,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     enabled: true,
     lazy: true,
     tokenCost: 0,
+    tools: ['create_worktree'],
     phase: 2,
   },
   {
@@ -148,6 +149,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     enabled: true,
     lazy: true,
     tokenCost: 0,
+    tools: ['reload_extensions'],
     phase: 2,
   },
   {
@@ -170,6 +172,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     enabled: true,
     lazy: true,
     tokenCost: 0,
+    tools: ['run_recipe'],
     phase: 2,
   },
   {
@@ -181,6 +184,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     enabled: true,
     lazy: true,
     tokenCost: 0,
+    tools: ['run_script_mode'],
     phase: 2,
   },
 

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { type AppConfig, ensureDaemonToken, loadConfig } from '../config.js';
+import { ExtensionManager } from '../extensions/extension-manager.js';
 import { GeneCatalog } from '../genes/gene-catalog.js';
 import { Orchestrator } from '../genes/orchestrator.js';
 import { AgentLoop } from '../harness/agent-loop.js';
@@ -13,10 +14,14 @@ import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
 import { ToolRegistry } from '../harness/tool-registry.js';
 import { GatewayPool } from '../providers/gateway-pool.js';
+import { RecipeEngine } from '../recipes/recipe-engine.js';
+import { HookManager } from '../runtime/hook-manager.js';
 import { OmarchyThemeWatcher } from '../runtime/omarchy-theme.js';
 import { PiiRedactor } from '../runtime/pii-redactor.js';
 import { SafetyGuard } from '../runtime/safety-guard.js';
 import { captureScreenshot } from '../runtime/screenshot.js';
+import { ScriptSandbox } from '../runtime/script-sandbox.js';
+import { WorktreeManager } from '../runtime/worktree-manager.js';
 import { OmniDatabase } from '../storage/database.js';
 import { SessionTree } from '../storage/session-tree.js';
 import type {
@@ -25,6 +30,7 @@ import type {
   ArenaRunRequest,
   ArtifactCategory,
   GatewayEndpoint,
+  HookDefinition,
   ModelRole,
   ModelRoutingConfig,
   PermissionMode,
@@ -384,6 +390,47 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     emitEvent,
   });
 
+  const scriptSandbox = new ScriptSandbox();
+  const hookManager = new HookManager(db, config.workspaceDir, { scriptSandbox });
+  const worktreeManager = new WorktreeManager(db, config.dataDir, {
+    onEvent: (sessionId, worktree) => {
+      emitEvent(sessionId, 'worktree.updated', { worktree });
+    },
+  });
+  const recipeEngine = new RecipeEngine({
+    dataDir: config.dataDir,
+    workspaceDir: config.workspaceDir,
+    safetyGuard,
+    gatewayPool,
+  });
+  const extensionManager = new ExtensionManager({
+    dataDir: config.dataDir,
+    workspaceDir: config.workspaceDir,
+    toolRegistry,
+    emitEvent,
+  });
+
+  toolRegistry.setRecipeEngine(recipeEngine);
+  toolRegistry.setScriptSandbox(scriptSandbox);
+  toolRegistry.setWorktreeManager(worktreeManager);
+  toolRegistry.setExtensionManager(extensionManager);
+
+  agentLoop.setHookManager(hookManager);
+  agentLoop.setExtensionHooks(extensionManager);
+
+  function resolveWorkspaceDir(sessionId?: string): string {
+    if (sessionId) {
+      const sess = db.getSession(sessionId);
+      if (sess) {
+        const space = db.getSpace(sess.space_id);
+        if (space?.workspace_path) {
+          return space.workspace_path;
+        }
+      }
+    }
+    return db.getSpace('default-space')?.workspace_path || config.workspaceDir;
+  }
+
   const omarchyWatcher = new OmarchyThemeWatcher(config.omarchyThemePath, (palette) => {
     emitEvent('*', 'theme.omarchy_updated', palette as unknown as Record<string, unknown>);
   });
@@ -693,6 +740,80 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         const content = typeof body.content === 'string' ? body.content : '';
         if (!content.trim()) {
           throw new HttpRequestError(400, 'content is required');
+        }
+
+        const trimmedContent = content.trim();
+        if (trimmedContent === '/reload' || trimmedContent.startsWith('/reload ')) {
+          const sess = db.getSession(sessionId);
+          if (!sess) {
+            throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+          }
+          const workspaceDir = resolveWorkspaceDir(sessionId);
+          const extensions = await extensionManager.reload({ sessionId, workspaceDir });
+          const summary =
+            extensions.length > 0
+              ? extensions
+                  .map((e) => `${e.name}${e.error ? ` (error: ${e.error})` : ''}`)
+                  .join(', ')
+              : 'none';
+          const summaryText = `Reloaded ${extensions.length} extension(s): ${summary}`;
+          const noteMsg = sessionTree.appendMessage({
+            sessionId,
+            role: 'system_note',
+            branchLabel: 'reload',
+            content: summaryText,
+          });
+          emitEvent(sessionId, 'run.finished', {
+            sessionId,
+            status: sess.status === 'running' ? 'running' : 'idle',
+            reloaded: true,
+          });
+          sendJson(res, 200, {
+            accepted: true,
+            mode: 'normal',
+            reloaded: true,
+            extensions,
+            message: noteMsg,
+          });
+          return;
+        }
+
+        if (trimmedContent.startsWith('/')) {
+          const spaceIdx = trimmedContent.indexOf(' ');
+          const cmdName = (spaceIdx === -1 ? trimmedContent : trimmedContent.slice(0, spaceIdx)).slice(1);
+          const argsText = spaceIdx === -1 ? '' : trimmedContent.slice(spaceIdx + 1).trim();
+          const workspaceDir = resolveWorkspaceDir(sessionId);
+          const cmdRes = await extensionManager.runCommand(cmdName, argsText, {
+            sessionId,
+            workspaceDir,
+          });
+          if (cmdRes.found) {
+            const sess = db.getSession(sessionId);
+            if (!sess) {
+              throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+            }
+            const outText = cmdRes.error
+              ? `/${cmdName} error: ${cmdRes.error}`
+              : cmdRes.output || `Command /${cmdName} completed`;
+            const noteMsg = sessionTree.appendMessage({
+              sessionId,
+              role: 'system_note',
+              branchLabel: cmdName,
+              content: outText,
+            });
+            emitEvent(sessionId, 'run.finished', {
+              sessionId,
+              status: sess.status === 'running' ? 'running' : 'idle',
+            });
+            sendJson(res, 200, {
+              accepted: true,
+              mode: 'normal',
+              command: cmdName,
+              output: outText,
+              message: noteMsg,
+            });
+            return;
+          }
         }
         const mode: SendMode =
           body.mode === 'inject' || body.mode === 'queue' || body.mode === 'normal'
@@ -1159,6 +1280,276 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       return;
     }
 
+    // --- Phase 2: Worktrees, Extensions (/reload), 3-Layer Hooks, YAML Recipes, Script Mode ---
+
+    // GET /api/worktrees
+    if (method === 'GET' && pathname === '/api/worktrees') {
+      const sessionId = url.searchParams.get('sessionId') || undefined;
+      sendJson(res, 200, {
+        worktrees: worktreeManager.listWorktrees(sessionId),
+        diskStats: worktreeManager.getDiskStats(),
+      });
+      return;
+    }
+
+    // POST /api/worktrees
+    if (method === 'POST' && pathname === '/api/worktrees') {
+      const body = await readJsonBody(req);
+      const sessionId =
+        typeof body.sessionId === 'string' && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : 'default-session';
+      const workspaceDir =
+        typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+          ? path.resolve(body.workspaceDir.trim())
+          : resolveWorkspaceDir(sessionId);
+      const worktree = await worktreeManager.createWorktree({
+        sessionId,
+        workspaceDir,
+        ...(typeof body.baseBranch === 'string' && body.baseBranch.trim()
+          ? { baseBranch: body.baseBranch.trim() }
+          : {}),
+        ...(typeof body.branchName === 'string' && body.branchName.trim()
+          ? { branchName: body.branchName.trim() }
+          : {}),
+        ...(typeof body.id === 'string' && body.id.trim() ? { id: body.id.trim() } : {}),
+        ...(typeof body.copyEnv === 'boolean' ? { copyEnv: body.copyEnv } : {}),
+        ...(typeof body.linkNodeModules === 'boolean'
+          ? { linkNodeModules: body.linkNodeModules }
+          : {}),
+      });
+      sendJson(res, 201, worktree);
+      return;
+    }
+
+    // POST /api/worktrees/gc
+    if (method === 'POST' && pathname === '/api/worktrees/gc') {
+      const body = await readJsonBody(req);
+      const ttlMs =
+        typeof body.ttlMs === 'number'
+          ? body.ttlMs
+          : typeof body.maxAgeMs === 'number'
+            ? body.maxAgeMs
+            : undefined;
+      const maxTotalBytes =
+        typeof body.maxTotalBytes === 'number'
+          ? body.maxTotalBytes
+          : typeof body.maxDiskBytes === 'number'
+            ? body.maxDiskBytes
+            : undefined;
+      const maxWorktrees =
+        typeof body.maxWorktrees === 'number' ? body.maxWorktrees : undefined;
+      const forceAllIdle =
+        typeof body.forceAllIdle === 'boolean' ? body.forceAllIdle : undefined;
+      const sessionId =
+        typeof body.sessionId === 'string' && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : undefined;
+      const workspaceDir =
+        typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+          ? path.resolve(body.workspaceDir.trim())
+          : resolveWorkspaceDir(sessionId);
+
+      const gcResult = await worktreeManager.gcWorktrees({
+        ttlMs,
+        maxTotalBytes,
+        maxWorktrees,
+        forceAllIdle,
+        workspaceDir,
+      });
+
+      sendJson(res, 200, {
+        prunedIds: gcResult.pruned.map((p) => p.id),
+        pruned: gcResult.pruned,
+        reclaimedBytes: gcResult.freedBytes,
+        freedBytes: gcResult.freedBytes,
+        remaining: gcResult.remaining,
+      });
+      return;
+    }
+
+    // DELETE /api/worktrees/:id
+    if (method === 'DELETE' && segments.length === 3 && segments[1] === 'worktrees') {
+      const worktreeId = segments[2];
+      const workspaceDir = url.searchParams.get('workspaceDir') || resolveWorkspaceDir();
+      const removed = await worktreeManager.removeWorktree(worktreeId, { workspaceDir });
+      sendJson(res, 200, { removed });
+      return;
+    }
+
+    // GET /api/extensions
+    if (method === 'GET' && pathname === '/api/extensions') {
+      sendJson(res, 200, { extensions: extensionManager.listExtensions() });
+      return;
+    }
+
+    // POST /api/extensions/reload
+    if (method === 'POST' && pathname === '/api/extensions/reload') {
+      const body = await readJsonBody(req);
+      const sessionId =
+        typeof body.sessionId === 'string' && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : undefined;
+      const workspaceDir =
+        typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+          ? path.resolve(body.workspaceDir.trim())
+          : sessionId
+            ? resolveWorkspaceDir(sessionId)
+            : undefined;
+      const extensions = await extensionManager.reload({
+        ...(sessionId ? { sessionId } : {}),
+        ...(workspaceDir ? { workspaceDir } : {}),
+      });
+      const toolsCount = extensions.reduce((sum, ext) => sum + ext.toolsRegistered.length, 0);
+      sendJson(res, 200, {
+        extensions,
+        reloadedAt: Date.now(),
+        toolsCount,
+      });
+      return;
+    }
+
+    // GET /api/extensions/guide
+    if (method === 'GET' && pathname === '/api/extensions/guide') {
+      sendJson(res, 200, { markdown: extensionManager.getExtensionGuide() });
+      return;
+    }
+
+    // GET /api/hooks
+    if (method === 'GET' && pathname === '/api/hooks') {
+      const sessionId = url.searchParams.get('sessionId') || undefined;
+      const workspaceDir = url.searchParams.get('workspaceDir') || resolveWorkspaceDir(sessionId);
+      sendJson(res, 200, { hooks: hookManager.listHooks(workspaceDir) });
+      return;
+    }
+
+    // PUT /api/hooks
+    if (method === 'PUT' && pathname === '/api/hooks') {
+      const body = await readJsonBody(req);
+      const list = Array.isArray(body._value)
+        ? body._value
+        : Array.isArray(body.hooks)
+          ? body.hooks
+          : null;
+      if (!list) {
+        throw new HttpRequestError(400, 'hooks array is required');
+      }
+      const saved = hookManager.saveHooks(list as HookDefinition[]);
+      sendJson(res, 200, { hooks: saved });
+      return;
+    }
+
+    // GET /api/recipes
+    if (method === 'GET' && pathname === '/api/recipes') {
+      const sessionId = url.searchParams.get('sessionId') || undefined;
+      const workspaceDir = url.searchParams.get('workspaceDir') || resolveWorkspaceDir(sessionId);
+      sendJson(res, 200, { recipes: recipeEngine.listRecipes(workspaceDir) });
+      return;
+    }
+
+    // POST /api/recipes/run
+    if (method === 'POST' && pathname === '/api/recipes/run') {
+      const body = await readJsonBody(req);
+      const recipeId = typeof body.recipeId === 'string' ? body.recipeId.trim() : '';
+      if (!recipeId) {
+        throw new HttpRequestError(400, 'recipeId is required');
+      }
+      const sessionId =
+        typeof body.sessionId === 'string' && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : undefined;
+      const workspaceDir =
+        typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+          ? path.resolve(body.workspaceDir.trim())
+          : resolveWorkspaceDir(sessionId);
+      const session = sessionId ? db.getSession(sessionId) : undefined;
+      const permissionMode = isValidPermissionMode(body.permissionMode)
+        ? body.permissionMode
+        : session?.permission_mode ?? getAppSettings().defaultPermissionMode;
+      const params =
+        body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+          ? Object.fromEntries(
+              Object.entries(body.params as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+            )
+          : undefined;
+
+      const result = await recipeEngine.runRecipe({
+        recipeId,
+        params,
+        sessionId,
+        permissionMode,
+        workspaceDir,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    // POST /api/script-mode/run
+    if (method === 'POST' && pathname === '/api/script-mode/run') {
+      const body = await readJsonBody(req);
+      const code = typeof body.code === 'string' ? body.code : '';
+      if (!code.trim()) {
+        throw new HttpRequestError(400, 'code is required');
+      }
+      const sessionId =
+        typeof body.sessionId === 'string' && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : 'default-session';
+      const workspaceDir =
+        typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+          ? path.resolve(body.workspaceDir.trim())
+          : resolveWorkspaceDir(sessionId);
+      const session = db.getSession(sessionId);
+      const permissionMode = session?.permission_mode ?? getAppSettings().defaultPermissionMode;
+
+      const makeBridgeTool =
+        (name: string) => async (toolArgs: Record<string, unknown>) => {
+          const toolRes = await coreExecutor.execute(
+            {
+              id: `script_${name}_${Date.now()}`,
+              name,
+              arguments: toolArgs && typeof toolArgs === 'object' ? toolArgs : {},
+            },
+            {
+              sessionId,
+              workspaceDir,
+              permissionMode,
+            },
+          );
+          if (!toolRes.ok) {
+            throw new Error(toolRes.error || `${name} failed`);
+          }
+          return toolRes.output;
+        };
+
+      const toolsBridge = {
+        read_file: makeBridgeTool('read_file'),
+        write_file: makeBridgeTool('write_file'),
+        edit_file: makeBridgeTool('edit_file'),
+        run_shell: makeBridgeTool('run_shell'),
+      };
+
+      const allowedTools = Array.isArray(body.allowedTools)
+        ? body.allowedTools.filter((t): t is string => typeof t === 'string')
+        : undefined;
+      const timeoutMs =
+        typeof body.timeoutMs === 'number' && body.timeoutMs > 0 ? body.timeoutMs : undefined;
+      const maxToolCalls =
+        typeof body.maxToolCalls === 'number' && body.maxToolCalls > 0
+          ? body.maxToolCalls
+          : undefined;
+
+      const result = await scriptSandbox.runScript({
+        code,
+        toolsBridge,
+        allowedTools,
+        timeoutMs,
+        maxToolCalls,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
     throw new HttpRequestError(404, `API endpoint not found: ${method} ${pathname}`);
   }
 
@@ -1460,6 +1851,16 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
           sendWsEvent(ws, event);
           return;
         }
+        if (event.type === 'extension.reloaded' || event.type === 'worktree.updated') {
+          if (state.sessionId && event.sessionId === state.sessionId) {
+            if (event.seq <= state.lastSentSeq) {
+              return;
+            }
+            state.lastSentSeq = event.seq;
+          }
+          sendWsEvent(ws, event);
+          return;
+        }
         if (!state.sessionId || event.sessionId !== state.sessionId) {
           return;
         }
@@ -1531,6 +1932,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     });
 
     omarchyWatcher.start();
+    await extensionManager.reload({ workspaceDir: resolveWorkspaceDir() });
     isStarted = true;
     return { host: boundHost, port: boundPort, token };
   }
@@ -1599,6 +2001,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     handoff,
     agentLoop,
     streamBuffer,
+    worktreeManager,
+    hookManager,
+    scriptSandbox,
+    extensionManager,
+    recipeEngine,
     start,
     stop,
   };

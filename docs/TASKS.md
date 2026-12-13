@@ -59,11 +59,11 @@
 
 ## Phase 2：并发隔离、自进化扩展、确定性 Hooks 与 Tauri v2 原生桌面打包
 
-- [ ] **惰性 Git Worktree 物理隔离 (`src/runtime/worktree-manager.ts`)**：并发写操作惰性建 Worktree；Windows NTFS Junction / Linux Symlink 秒级零拷贝共享 `node_modules`；安全白名单复制 `.env`；内置磁盘上限与自动 GC 清理
-- [ ] **Pi 式进程内 TS 扩展 + `/reload` 会话中途热重载**：开放精简扩展 API 文档，支持智能体自写扩展与热重载
-- [ ] **Claude Code 3 层确定性 Hooks**（`PreToolUse` / `PostToolUse` / `TurnEnd`）
-- [ ] **Goose 式 Git 版本化 YAML Recipes 工作流引擎**
-- [ ] **Factory / Pi `Script Mode` 无网隔离 JS 沙箱批处理**
+- [x] **惰性 Git Worktree 物理隔离 (`src/runtime/worktree-manager.ts`)**：并发写操作惰性建 Worktree；Windows NTFS Junction / Linux Symlink 秒级零拷贝共享 `node_modules`；安全白名单复制 `.env`；内置磁盘上限与自动 GC 清理
+- [x] **Pi 式进程内 TS 扩展 + `/reload` 会话中途热重载**：开放精简扩展 API 文档，支持智能体自写扩展与热重载
+- [x] **Claude Code 3 层确定性 Hooks**（`PreToolUse` / `PostToolUse` / `TurnEnd`）
+- [x] **Goose 式 Git 版本化 YAML Recipes 工作流引擎**
+- [x] **Factory / Pi `Script Mode` 无网隔离 JS 沙箱批处理**
 - [ ] **Track B — Tauri v2 原生外壳 (`src-tauri/`)**：包装 `web/dist` + 托管 Node 24 Daemon Sidecar，在 Linux/Omarchy 自动配置 Wayland 参数与图标，跑通 `.github/workflows/release-desktop.yml` 自动产出 Windows `.exe`/NSIS 安装包与 Linux `.AppImage`/`.deb` + Arch `PKGBUILD`
 
 ---
