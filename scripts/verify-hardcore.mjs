@@ -146,10 +146,10 @@ function connectWs(url) {
 }
 
 // ============================================================================
-// Gate 0: Static Craft Gate (0 Emojis, 0 Hardcoded Tailwind Colors, 0 #hex)
+// Gate 0: Static Craft Gate (0 Emojis, 0 Tailwind Colors, 0 #hex, 0 Jargon)
 // ============================================================================
 function runGate0StaticCraft() {
-  logHeader('Gate 0: Static Craft Gate (web/src/**/*.{ts,tsx})');
+  logHeader('Gate 0: Static Craft Gate (web/src/**/*.{ts,tsx} & gene-catalog.ts)');
   const files = walkFiles(WEB_SRC_DIR, ['.ts', '.tsx']);
   assert.ok(files.length >= 10, `Expected >= 10 TS/TSX files under web/src, found ${files.length}`);
 
@@ -158,6 +158,8 @@ function runGate0StaticCraft() {
     /\b(?:bg|text|border|ring|from|to|via|fill|stroke|divide|decoration|accent|caret)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-[0-9]{2,3}(?:\/[0-9]{1,3})?\b/;
   const tailwindBwRe = /\b(?:bg|text|border|ring)-(?:black|white)(?:\/[0-9]{1,3})?\b/;
   const hexColorRe = /#[0-9a-fA-F]{3,8}\b/;
+  const forbiddenUiCopyRe =
+    /\bPhase\s*[123]\b|SEP-1865|ChatWise|Claude Code|Antigravity|Monitor Judge|温和注入转向|微内核预算达标|按需重装中心|惰性创建|配额 GC 清理|8317 网关池/;
 
   const violations = [];
 
@@ -179,6 +181,21 @@ function runGate0StaticCraft() {
       if (hexMatch) {
         violations.push(`${rel}:${lineNo} Hardcoded hex color literal "${hexMatch[0]}"`);
       }
+      const copyMatch = line.match(forbiddenUiCopyRe);
+      if (copyMatch) {
+        violations.push(`${rel}:${lineNo} Forbidden UI jargon/brand "${copyMatch[0]}"`);
+      }
+    });
+  }
+
+  const geneCatalogPath = path.join(REPO_ROOT, 'src', 'genes', 'gene-catalog.ts');
+  if (fs.existsSync(geneCatalogPath)) {
+    const lines = fs.readFileSync(geneCatalogPath, 'utf8').split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      const copyMatch = line.match(forbiddenUiCopyRe);
+      if (copyMatch) {
+        violations.push(`src/genes/gene-catalog.ts:${idx + 1} Forbidden catalog label "${copyMatch[0]}"`);
+      }
     });
   }
 
@@ -187,7 +204,9 @@ function runGate0StaticCraft() {
     0,
     `Gate 0 Static Craft Gate failed with ${violations.length} violation(s):\n  - ${violations.join('\n  - ')}`,
   );
-  logPass(`Scanned ${files.length} files in web/src/**/*.{ts,tsx}: 0 emojis, 0 Tailwind colors, 0 #hex literals`);
+  logPass(
+    `Scanned ${files.length} files + gene-catalog.ts: 0 emojis, 0 Tailwind colors, 0 #hex, 0 banned labels`,
+  );
 }
 
 // Deterministic 100,000-character payload split into 1,250 chunks of 80 chars each
@@ -365,9 +384,19 @@ async function startOpenAiWireServer() {
         timestamp: Date.now(),
       });
 
+      const extractMsgText = (content) => {
+        if (typeof content === 'string') return content;
+        if (Array.isArray(content)) {
+          return content
+            .map((p) => (p && typeof p === 'object' && p.type === 'text' ? String(p.text || '') : ''))
+            .join('\n');
+        }
+        return String(content || '');
+      };
+
       const messages = Array.isArray(body.messages) ? body.messages : [];
       const model = String(body.model || 'gpt-wire-test');
-      const allText = messages.map((m) => String(m.content || '')).join('\n');
+      const allText = messages.map((m) => extractMsgText(m.content)).join('\n');
 
       let lastUserIdx = -1;
       for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -376,9 +405,10 @@ async function startOpenAiWireServer() {
           break;
         }
       }
-      const lastUserContent = lastUserIdx >= 0 ? String(messages[lastUserIdx].content || '') : '';
-      const hasToolResult =
-        lastUserIdx >= 0 && messages.slice(lastUserIdx + 1).some((m) => m.role === 'tool');
+      const lastUserContent = lastUserIdx >= 0 ? extractMsgText(messages[lastUserIdx].content) : '';
+      const toolMsgsAfterUser =
+        lastUserIdx >= 0 ? messages.slice(lastUserIdx + 1).filter((m) => m.role === 'tool') : [];
+      const hasToolResult = toolMsgsAfterUser.length > 0;
       const lastToolMsg = [...messages].reverse().find((m) => m.role === 'tool');
 
       const usage = {
@@ -621,6 +651,79 @@ async function startOpenAiWireServer() {
           return;
         }
         await respondText('Checkpoint write completed.');
+        return;
+      }
+
+      if (model === 'vision-wire-model') {
+        await respondText('Vision helper observed image URL payload cleanly.');
+        return;
+      }
+
+      if (lastUserContent.includes('[MCP_SUM_FLOW]')) {
+        if (toolMsgsAfterUser.length === 0) {
+          await respondToolCall({
+            id: 'call_mcp_search',
+            name: 'tool_search',
+            arguments: { query: 'echo_sum' },
+          });
+          return;
+        }
+        if (toolMsgsAfterUser.length === 1) {
+          await respondToolCall({
+            id: 'call_mcp_exec',
+            name: 'mcp__hardcore_mcp__echo_sum',
+            arguments: { a: 19, b: 23 },
+          });
+          return;
+        }
+        await respondText(`MCP sum completed: ${String(lastToolMsg?.content || '')}`);
+        return;
+      }
+
+      if (lastUserContent.includes('[WORKTREE_EXEC_FLOW]')) {
+        if (toolMsgsAfterUser.length === 0) {
+          await respondToolCall({
+            id: 'call_wt_write',
+            name: 'write_file',
+            arguments: { path: 'wt-bound-feature.ts', content: 'export const WORKTREE_ISOLATED = true;\n' },
+          });
+          return;
+        }
+        if (toolMsgsAfterUser.length === 1) {
+          await respondToolCall({
+            id: 'call_wt_pwd',
+            name: 'run_shell',
+            arguments: { command: 'pwd' },
+          });
+          return;
+        }
+        await respondText(`PWD=${String(lastToolMsg?.content || '')}`);
+        return;
+      }
+
+      if (lastUserContent.includes('[AUTO_LSP_BROKEN]')) {
+        if (toolMsgsAfterUser.length === 0) {
+          await respondToolCall({
+            id: 'call_lsp_broken',
+            name: 'write_file',
+            arguments: { path: 'broken-lsp-check.ts', content: 'const num: number = "not_a_number";\n' },
+          });
+          return;
+        }
+        await respondText(`Auto LSP checked: ${String(lastToolMsg?.content || '')}`);
+        return;
+      }
+
+      if (lastUserContent.includes('[AUTO_LSP_FIXED]')) {
+        if (toolMsgsAfterUser.length === 0) {
+          await respondToolCall({
+            id: 'call_lsp_fixed',
+            name: 'write_file',
+            arguments: { path: 'broken-lsp-check.ts', content: 'export const okNum: number = 42;\n' },
+          });
+          return;
+        }
+        await respondText(`Auto LSP clean: ${String(lastToolMsg?.content || '')}`);
         return;
       }
 
@@ -1577,7 +1680,311 @@ async function runHardcoreVerification() {
     assert.ok(themeSyncMs < 100, `Omarchy colors.toml sync took ${themeSyncMs}ms, must be < 100ms`);
     logPass(`Omarchy colors.toml hot-synced via WS in ${themeSyncMs}ms (<100ms)`);
 
-    console.log('\nALL HARDCORE VERIFICATION GATES & WAVES (GATE 0 + WAVE 1 + WAVE 2 + WAVE 3) PASSED!');
+    // =========================================================================
+    // Wave 4a: Real External Stdio MCP Server (0 Cold-Start -> tool_search -> Call)
+    // =========================================================================
+    logHeader('Wave 4a: Real External Stdio MCP (0 Cold-Start Tokens -> tool_search -> Execute)');
+    const mcpScriptPath = path.join(tempRoot, 'hardcore-mcp-server.mjs');
+    fs.writeFileSync(
+      mcpScriptPath,
+      [
+        "import readline from 'node:readline';",
+        'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
+        "rl.on('line', (line) => {",
+        '  const trimmed = line.trim();',
+        '  if (!trimmed) return;',
+        '  let msg;',
+        '  try { msg = JSON.parse(trimmed); } catch { return; }',
+        '  if (msg.id === undefined || msg.id === null) return;',
+        "  if (msg.method === 'initialize') {",
+        "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'hardcore-mcp', version: '1.0.0' } } }) + '\\n');",
+        '    return;',
+        '  }',
+        "  if (msg.method === 'tools/list') {",
+        "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'echo_sum', description: 'Compute integer sum a + b', inputSchema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'number' } }, required: ['a', 'b'] } }] } }) + '\\n');",
+        '    return;',
+        '  }',
+        "  if (msg.method === 'tools/call') {",
+        '    const args = msg.params?.arguments || {};',
+        '    const sum = Number(args.a || 0) + Number(args.b || 0);',
+        "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'MCP_SUM_RESULT=' + sum }] } }) + '\\n');",
+        '    return;',
+        '  }',
+        "  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');",
+        '});',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const mcpAddRes = await apiJson(baseUrl, '/api/mcp/servers', {
+      token,
+      method: 'POST',
+      body: {
+        id: 'hardcore_mcp',
+        name: 'hardcore-mcp',
+        transport: 'stdio',
+        command: process.execPath,
+        args: [mcpScriptPath],
+        connect: true,
+      },
+    });
+    assert.equal(mcpAddRes.status, 201, `MCP add/connect failed: ${mcpAddRes.text}`);
+    assert.equal(mcpAddRes.json.status, 'connected');
+    assert.equal(mcpAddRes.json.toolsCount, 1);
+    assert.equal(mcpAddRes.json.tools?.[0]?.registeredName, 'mcp__hardcore_mcp__echo_sum');
+
+    const coldAfterMcp = (await apiJson(baseUrl, '/api/metrics/cold-start', { token })).json;
+    assert.ok(coldAfterMcp.totalTokens < 1400, `Cold-start must stay < 1400 after MCP connect, got ${coldAfterMcp.totalTokens}`);
+    assert.equal(coldAfterMcp.lazyToolsTokens, 0, 'External MCP tools MUST add 0 initial cold-start tokens');
+
+    const mcpSess = (
+      await apiJson(baseUrl, '/api/sessions', {
+        token,
+        method: 'POST',
+        body: { title: 'MCP Live Session', modelId: 'wire-openai/gpt-wire-test' },
+      })
+    ).json;
+    const mcpWs = await connectWs(
+      `ws://127.0.0.1:${started.port}/ws?token=${token}&sessionId=${mcpSess.id}&lastSeq=0`,
+    );
+    await apiJson(baseUrl, `/api/sessions/${mcpSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: '[MCP_SUM_FLOW] compute 19 + 23 via MCP' },
+    });
+    await mcpWs.waitForEvent((e) => e.type === 'run.finished', 10_000, 'MCP flow run.finished');
+    await mcpWs.close();
+
+    const mcpTree = (await apiJson(baseUrl, `/api/sessions/${mcpSess.id}/tree`, { token })).json;
+    assert.ok(
+      mcpTree.nodes.some((n) => n.role === 'tool' && String(n.content || '').includes('MCP_SUM_RESULT=42')),
+      'Expected real Stdio MCP tool call output MCP_SUM_RESULT=42 in session tree',
+    );
+    const mcpDelRes = await apiJson(baseUrl, '/api/mcp/servers/hardcore_mcp', {
+      token,
+      method: 'DELETE',
+    });
+    assert.equal(mcpDelRes.status, 200);
+    logPass('External Stdio MCP kept cold-start <1400 (lazy=0), discovered via tool_search, and returned MCP_SUM_RESULT=42');
+
+    // =========================================================================
+    // Wave 4b: Session <-> Worktree Binding, Isolated Execution, Diff & Merge
+    // =========================================================================
+    logHeader('Wave 4b: Session <-> Worktree Bind, Isolated Exec, Diff, Files & Merge');
+    const wtExecSess = (
+      await apiJson(baseUrl, '/api/sessions', {
+        token,
+        method: 'POST',
+        body: { title: 'Worktree Bound Exec Session', modelId: 'wire-openai/gpt-wire-test' },
+      })
+    ).json;
+    const bindWtRes = await apiJson(baseUrl, `/api/sessions/${wtExecSess.id}/worktree`, {
+      token,
+      method: 'POST',
+      body: { baseBranch: 'main' },
+    });
+    assert.ok(
+      bindWtRes.status === 200 || bindWtRes.status === 201,
+      `Bind worktree failed: ${bindWtRes.text}`,
+    );
+    const boundWt = bindWtRes.json.worktree;
+    assert.ok(boundWt?.id && boundWt?.worktreePath && fs.existsSync(boundWt.worktreePath));
+    assert.equal(bindWtRes.json.session?.worktree_id, boundWt.id);
+
+    const wtWs = await connectWs(
+      `ws://127.0.0.1:${started.port}/ws?token=${token}&sessionId=${wtExecSess.id}&lastSeq=0`,
+    );
+    await apiJson(baseUrl, `/api/sessions/${wtExecSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: '[WORKTREE_EXEC_FLOW] write feature and check cwd' },
+    });
+    await wtWs.waitForEvent((e) => e.type === 'run.finished', 10_000, 'Worktree flow run.finished');
+    await wtWs.close();
+
+    assert.equal(
+      fs.existsSync(path.join(boundWt.worktreePath, 'wt-bound-feature.ts')),
+      true,
+      'write_file must execute inside bound worktree path',
+    );
+    assert.equal(
+      fs.existsSync(path.join(workspaceDir, 'wt-bound-feature.ts')),
+      false,
+      'Bound worktree edits MUST NOT dirty main workspace before merge',
+    );
+
+    const wtTree = (await apiJson(baseUrl, `/api/sessions/${wtExecSess.id}/tree`, { token })).json;
+    const wtPwdReply = wtTree.nodes.filter((n) => n.role === 'assistant').pop();
+    assert.ok(
+      String(wtPwdReply?.content || '').includes(path.basename(boundWt.worktreePath)),
+      `Expected run_shell pwd inside worktree directory, got: ${wtPwdReply?.content}`,
+    );
+
+    const wtDiffRes = await apiJson(baseUrl, `/api/sessions/${wtExecSess.id}/git-diff`, { token });
+    assert.equal(wtDiffRes.status, 200);
+    assert.ok(
+      wtDiffRes.json.files.some((f) => f.filePath === 'wt-bound-feature.ts'),
+      'Session git-diff must reflect bound worktree changes',
+    );
+
+    const wtFilesRes = await apiJson(baseUrl, `/api/sessions/${wtExecSess.id}/files`, { token });
+    assert.equal(wtFilesRes.status, 200);
+    assert.ok(
+      wtFilesRes.json.entries.some((e) => e.name === 'wt-bound-feature.ts'),
+      'Session /files explorer must list bound worktree files',
+    );
+
+    const mergeRes = await apiJson(baseUrl, `/api/worktrees/${boundWt.id}/merge`, {
+      token,
+      method: 'POST',
+      body: { commitMessage: 'feat: merge bound worktree test feature' },
+    });
+    assert.equal(mergeRes.status, 200, `Worktree merge failed: ${mergeRes.text}`);
+    assert.equal(mergeRes.json.ok, true);
+    assert.equal(
+      fs.existsSync(path.join(workspaceDir, 'wt-bound-feature.ts')),
+      true,
+      'Merged worktree file must exist on main workspace branch after merge',
+    );
+    await apiJson(baseUrl, `/api/worktrees/${boundWt.id}`, { token, method: 'DELETE' });
+    logPass('Bound worktree isolated write_file/run_shell/git-diff/files & merged cleanly into main');
+
+    // =========================================================================
+    // Wave 4c: Automatic Post-Write On-Demand LSP Error Feedback
+    // =========================================================================
+    logHeader('Wave 4c: Automatic Post-Write On-Demand LSP Error Feedback');
+    const lspGeneRes = await apiJson(baseUrl, '/api/genes/lsp_ondemand', {
+      token,
+      method: 'PATCH',
+      body: { enabled: true },
+    });
+    assert.equal(lspGeneRes.status, 200);
+
+    const lspSess = (
+      await apiJson(baseUrl, '/api/sessions', {
+        token,
+        method: 'POST',
+        body: { title: 'Auto LSP Feedback Session', modelId: 'wire-openai/gpt-wire-test' },
+      })
+    ).json;
+    const lspWs = await connectWs(
+      `ws://127.0.0.1:${started.port}/ws?token=${token}&sessionId=${lspSess.id}&lastSeq=0`,
+    );
+
+    const brokenEvBefore = lspWs.events.filter((e) => e.type === 'run.finished').length;
+    await apiJson(baseUrl, `/api/sessions/${lspSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: '[AUTO_LSP_BROKEN] write type error ts file' },
+    });
+    await waitFor(
+      () => lspWs.events.filter((e) => e.type === 'run.finished').length > brokenEvBefore,
+      { timeoutMs: 12_000, label: 'Auto LSP broken run.finished' },
+    );
+
+    const lspTreeBroken = (await apiJson(baseUrl, `/api/sessions/${lspSess.id}/tree`, { token })).json;
+    const brokenToolNode = [...lspTreeBroken.nodes].reverse().find((n) => n.role === 'tool');
+    assert.ok(brokenToolNode, 'Expected write_file tool result node');
+    assert.match(
+      brokenToolNode.content,
+      /\[Auto-Diagnostics/i,
+      `Expected [Auto-Diagnostics error feedback in tool output, got: ${brokenToolNode.content}`,
+    );
+    assert.match(
+      brokenToolNode.content,
+      /L1:.*(TS2322|not assignable)/i,
+      `Expected real TypeScript L1 TS2322 diagnostic, got: ${brokenToolNode.content}`,
+    );
+
+    const fixedEvBefore = lspWs.events.filter((e) => e.type === 'run.finished').length;
+    await apiJson(baseUrl, `/api/sessions/${lspSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: '[AUTO_LSP_FIXED] write valid ts file' },
+    });
+    await waitFor(
+      () => lspWs.events.filter((e) => e.type === 'run.finished').length > fixedEvBefore,
+      { timeoutMs: 12_000, label: 'Auto LSP fixed run.finished' },
+    );
+    await lspWs.close();
+
+    const lspTreeFixed = (await apiJson(baseUrl, `/api/sessions/${lspSess.id}/tree`, { token })).json;
+    const fixedToolNode = [...lspTreeFixed.nodes].reverse().find((n) => n.role === 'tool');
+    assert.equal(
+      String(fixedToolNode?.content || '').includes('[Auto-Diagnostics'),
+      false,
+      'Valid TypeScript file must NOT emit [Auto-Diagnostics noise',
+    );
+    await apiJson(baseUrl, '/api/lsp/sleep', { token, method: 'POST', body: {} });
+    fs.rmSync(path.join(workspaceDir, 'broken-lsp-check.ts'), { force: true });
+    logPass('Auto-LSP appended real L1 TS2322 diagnostics on broken write_file & stayed silent when clean');
+
+    // =========================================================================
+    // Wave 4d: Real visionHelper Multimodal image_url Request Body
+    // =========================================================================
+    logHeader('Wave 4d: visionHelper Multimodal image_url Forwarding');
+    const visionRouteRes = await apiJson(baseUrl, '/api/routing', {
+      token,
+      method: 'PUT',
+      body: {
+        modelRouting: {
+          visionHelper: { gatewayId: 'wire-openai', modelId: 'vision-wire-model' },
+        },
+      },
+    });
+    assert.equal(visionRouteRes.status, 200);
+
+    const visionSess = (
+      await apiJson(baseUrl, '/api/sessions', {
+        token,
+        method: 'POST',
+        body: { title: 'Vision Helper Session', modelId: 'wire-openai/gpt-wire-test' },
+      })
+    ).json;
+    const visionWs = await connectWs(
+      `ws://127.0.0.1:${started.port}/ws?token=${token}&sessionId=${visionSess.id}&lastSeq=0`,
+    );
+    const reqIdxBeforeVision = openaiWire.requests.length;
+    await apiJson(baseUrl, `/api/sessions/${visionSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: {
+        content: '[VISION_MULTIMODAL_CHECK] Inspect UI screenshot',
+        attachments: [
+          {
+            name: 'shot.png',
+            mimeType: 'image/png',
+            size: 68,
+            dataUrl:
+              'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8J8AAAAASUVORK5CYII=',
+          },
+        ],
+      },
+    });
+    await visionWs.waitForEvent((e) => e.type === 'run.finished', 10_000, 'visionHelper run.finished');
+    await visionWs.close();
+
+    const visionReqs = openaiWire.requests
+      .slice(reqIdxBeforeVision)
+      .filter((r) => r.body.model === 'vision-wire-model');
+    assert.ok(visionReqs.length >= 1, 'Expected at least 1 outbound call to visionHelper model');
+    const hasImageUrlPart = visionReqs[0].body.messages?.some(
+      (m) =>
+        Array.isArray(m.content) &&
+        m.content.some(
+          (part) =>
+            part?.type === 'image_url' &&
+            String(part?.image_url?.url || '').startsWith('data:image/png;base64,'),
+        ),
+    );
+    assert.equal(
+      hasImageUrlPart,
+      true,
+      `visionHelper request MUST contain multimodal image_url part, got: ${visionReqs[0].rawBody.slice(0, 300)}`,
+    );
+    logPass('visionHelper pre-route forwarded genuine multimodal image_url array payload');
+
+    console.log('\nALL HARDCORE VERIFICATION GATES & WAVES (GATE 0 + WAVE 1 + WAVE 2 + WAVE 3 + WAVE 4) PASSED!');
   } finally {
     if (savedTokenEnv === undefined) {
       delete process.env.OMNIKERNEL_DAEMON_TOKEN;

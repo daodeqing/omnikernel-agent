@@ -1,0 +1,880 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  AppLocale,
+  AppSettings,
+  ApprovalRecord,
+  ArenaCandidateResult,
+  ArtifactRecord,
+  AttachmentInput,
+  BootstrapPayload,
+  CheckpointRecord,
+  CrossReviewResult,
+  GitDiffResult,
+  MessageRecord,
+  OmarchyPalette,
+  PlanProposal,
+  QueuedMessage,
+  SendMode,
+  SessionInboxItem,
+  StreamEvent,
+  UiMode,
+} from '../../../src/types';
+import { api, ApiAuthError, getAuthToken } from '../lib/api';
+import {
+  getCachedBootstrap,
+  getCachedDraft,
+  getCachedTree,
+  setCachedDraft,
+  setCachedTree,
+} from '../lib/local-cache';
+import { OmniWsClient, type WsConnectionState } from '../lib/ws-client';
+import type { LiveArenaCandidate } from '../components/SplitArenaView';
+
+export interface LiveToolItem {
+  toolCallId: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  output: string;
+  running: boolean;
+  ok?: boolean;
+  exitCode?: number;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface LiveStreamState {
+  running: boolean;
+  text: string;
+  thinking: string;
+  tools: LiveToolItem[];
+}
+
+export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan';
+
+export function computeAncestryChain(
+  nodes: MessageRecord[],
+  activeLeafId: string | null,
+): MessageRecord[] {
+  if (nodes.length === 0) return [];
+  const map = new Map<string, MessageRecord>();
+  for (const n of nodes) map.set(n.id, n);
+
+  let cursor = activeLeafId ? map.get(activeLeafId) : undefined;
+  if (!cursor) {
+    cursor = [...nodes].sort((a, b) => a.created_at - b.created_at)[nodes.length - 1];
+  }
+
+  const chain: MessageRecord[] = [];
+  const visited = new Set<string>();
+  while (cursor && !visited.has(cursor.id)) {
+    visited.add(cursor.id);
+    chain.push(cursor);
+    cursor = cursor.parent_id ? map.get(cursor.parent_id) : undefined;
+  }
+  return chain.reverse();
+}
+
+export interface UseSessionStreamOptions {
+  activeSessionId: string;
+  activeSession?: SessionInboxItem;
+  activeSpaceId: string;
+  bootstrapReady: boolean;
+  locale: AppLocale;
+  settings: AppSettings;
+  onSetSessions: React.Dispatch<React.SetStateAction<SessionInboxItem[]>>;
+  onSetApprovals: React.Dispatch<React.SetStateAction<ApprovalRecord[]>>;
+  onSetBudget: React.Dispatch<React.SetStateAction<BootstrapPayload['budget']>>;
+  onSetOmarchyPalette: React.Dispatch<React.SetStateAction<OmarchyPalette | null>>;
+  onSetError: (err: string | null) => void;
+  onRequireAuth: () => void;
+  onApplyBootstrap: (boot: BootstrapPayload) => void;
+  onRefreshBootstrap: () => Promise<void>;
+  onAutoOpenInspector: (tab?: InspectorTab) => void;
+  onOpenArena: () => void;
+  onOpenHandoff: () => void;
+}
+
+export function useSessionStream(opts: UseSessionStreamOptions) {
+  const {
+    activeSessionId,
+    activeSession,
+    activeSpaceId,
+    bootstrapReady,
+    locale,
+    settings,
+    onSetSessions,
+    onSetApprovals,
+    onSetBudget,
+    onSetOmarchyPalette,
+    onSetError,
+    onRequireAuth,
+    onApplyBootstrap,
+    onRefreshBootstrap,
+    onAutoOpenInspector,
+    onOpenArena,
+    onOpenHandoff,
+  } = opts;
+
+  const [nodes, setNodes] = useState<MessageRecord[]>([]);
+  const [activeLeafId, setActiveLeafId] = useState<string | null>(null);
+  const [checkpoints, setCheckpoints] = useState<CheckpointRecord[]>([]);
+  const [plans, setPlans] = useState<PlanProposal[]>([]);
+  const [artifacts, setArtifacts] = useState<ArtifactRecord[]>([]);
+  const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
+  const [queuedItems, setQueuedItems] = useState<QueuedMessage[]>([]);
+  const [latestReview, setLatestReview] = useState<CrossReviewResult | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [gitDiff, setGitDiff] = useState<GitDiffResult | null>(null);
+  const [gitDiffLoading, setGitDiffLoading] = useState(false);
+  const [liveMap, setLiveMap] = useState<Record<string, LiveStreamState>>({});
+  const [arenaLiveCandidates, setArenaLiveCandidates] = useState<
+    Record<string, LiveArenaCandidate>
+  >({});
+  const [wsState, setWsState] = useState<WsConnectionState>('disconnected');
+  const [composerText, setComposerText] = useState('');
+  const [composerAttachments, setComposerAttachments] = useState<AttachmentInput[]>([]);
+  const [automationRefreshSignal, setAutomationRefreshSignal] = useState(0);
+  const [filesRefreshSignal, setFilesRefreshSignal] = useState(0);
+  const [lastRetryPayload, setLastRetryPayload] = useState<{
+    kind: 'chat' | 'plan';
+    text: string;
+  } | null>(null);
+  const [planningBusy, setPlanningBusy] = useState(false);
+
+  const wsRef = useRef<OmniWsClient | null>(null);
+  const callbacksRef = useRef(opts);
+  callbacksRef.current = opts;
+  const activeSessionRef = useRef(activeSessionId);
+  activeSessionRef.current = activeSessionId;
+  const activeSpaceRef = useRef(activeSpaceId);
+  activeSpaceRef.current = activeSpaceId;
+  const inspectorClosedByUserRef = useRef<Set<string>>(new Set());
+  const autoTabInitializedRef = useRef<Set<string>>(new Set());
+  const onOpenHandoffRef = useRef(onOpenHandoff);
+  onOpenHandoffRef.current = onOpenHandoff;
+  const onAutoOpenInspectorRef = useRef(onAutoOpenInspector);
+  onAutoOpenInspectorRef.current = onAutoOpenInspector;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+
+  const ancestryChain = useMemo(
+    () => computeAncestryChain(nodes, activeLeafId),
+    [nodes, activeLeafId],
+  );
+
+  const sessionLive: LiveStreamState = liveMap[activeSessionId] ?? {
+    running: activeSession?.status === 'running',
+    text: '',
+    thinking: '',
+    tools: [],
+  };
+  const isRunning = sessionLive.running || activeSession?.status === 'running';
+
+  const sessionTokens = useMemo(() => {
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let cachedTokens = 0;
+    for (const m of ancestryChain) {
+      promptTokens += m.prompt_tokens || 0;
+      completionTokens += m.completion_tokens || 0;
+      cachedTokens += m.cached_tokens || 0;
+    }
+    return { promptTokens, completionTokens, cachedTokens };
+  }, [ancestryChain]);
+
+  const refreshGitDiff = useCallback(async (sessionIdOverride?: string) => {
+    const sid = sessionIdOverride ?? activeSessionRef.current;
+    if (!sid) return;
+    setGitDiffLoading(true);
+    try {
+      const diff = await api.getSessionGitDiff(sid);
+      setGitDiff(diff);
+      if (
+        !diff.clean &&
+        diff.files.length > 0 &&
+        !inspectorClosedByUserRef.current.has(sid)
+      ) {
+        onAutoOpenInspectorRef.current();
+      }
+    } catch {
+      // Keep previous diff state gracefully
+    } finally {
+      setGitDiffLoading(false);
+    }
+  }, []);
+
+  const loadSessionDetails = useCallback(
+    async (sessionId: string) => {
+      if (!sessionId) return;
+
+      const [cachedTree, cachedDraft] = await Promise.all([
+        getCachedTree(sessionId),
+        getCachedDraft(sessionId),
+      ]);
+      if (cachedTree && activeSessionRef.current === sessionId) {
+        setNodes(cachedTree.nodes);
+        setActiveLeafId(cachedTree.activeLeafId);
+        setCheckpoints(cachedTree.checkpoints);
+      }
+      if (activeSessionRef.current === sessionId) {
+        setComposerText(cachedDraft);
+      }
+
+      try {
+        const [treeRes, planRes, artRes, queueRes] = await Promise.all([
+          api.getSessionTree(sessionId),
+          api.listPlans(sessionId),
+          api.listArtifacts(sessionId),
+          api.getQueue(sessionId),
+        ]);
+        if (activeSessionRef.current !== sessionId) return;
+        const nextCheckpoints = treeRes.checkpoints ?? [];
+        setNodes(treeRes.nodes);
+        setActiveLeafId(treeRes.activeLeafId);
+        setCheckpoints(nextCheckpoints);
+        setPlans(planRes);
+        setArtifacts(artRes);
+        setActiveArtifactId((prev) =>
+          prev && artRes.some((a) => a.id === prev) ? prev : artRes[artRes.length - 1]?.id ?? null,
+        );
+        setQueuedItems(queueRes.queued ?? []);
+        void setCachedTree({
+          sessionId,
+          activeLeafId: treeRes.activeLeafId,
+          nodes: treeRes.nodes,
+          checkpoints: nextCheckpoints,
+        });
+
+        if (
+          !inspectorClosedByUserRef.current.has(sessionId) &&
+          !autoTabInitializedRef.current.has(sessionId)
+        ) {
+          if (artRes.length > 0) {
+            autoTabInitializedRef.current.add(sessionId);
+            onAutoOpenInspectorRef.current('canvas');
+          } else if (nextCheckpoints.length > 0) {
+            autoTabInitializedRef.current.add(sessionId);
+            onAutoOpenInspectorRef.current('diff');
+          } else if (planRes.length > 0) {
+            autoTabInitializedRef.current.add(sessionId);
+            onAutoOpenInspectorRef.current('plan');
+          }
+        }
+        void refreshGitDiff(sessionId);
+      } catch (err) {
+        if (!(err instanceof ApiAuthError)) {
+          callbacksRef.current.onSetError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+    [refreshGitDiff],
+  );
+
+  // Mount WebSocket + initial cache + bootstrap sync
+  useEffect(() => {
+    const token = getAuthToken();
+    const ws = new OmniWsClient();
+    wsRef.current = ws;
+
+    const unsubState = ws.onStateChange((st) => {
+      setWsState(st);
+      if (st === 'auth_error') {
+        callbacksRef.current.onRequireAuth();
+      }
+    });
+
+    const unsubEvents = ws.onEvent((event: StreamEvent) => {
+      const sid = event.sessionId;
+      const payload = event.payload ?? {};
+
+      if (event.type === 'theme.omarchy_updated') {
+        const pal = (payload.palette ?? payload) as OmarchyPalette;
+        if (pal?.tokens) callbacksRef.current.onSetOmarchyPalette(pal);
+        return;
+      }
+
+      if (event.type === 'arena.started') {
+        const rawCandidates = Array.isArray(payload.candidates)
+          ? (payload.candidates as Array<Record<string, unknown>>)
+          : [];
+        const initMap: Record<string, LiveArenaCandidate> = {};
+        for (const c of rawCandidates) {
+          const cid = String(c.candidateId ?? '');
+          if (!cid) continue;
+          initMap[cid] = {
+            content: '',
+            thinking: '',
+            done: false,
+            modelId: typeof c.modelId === 'string' ? c.modelId : undefined,
+            label: typeof c.label === 'string' ? c.label : undefined,
+          };
+        }
+        setArenaLiveCandidates(initMap);
+        return;
+      }
+
+      if (event.type === 'arena.delta') {
+        const cid = String(payload.candidateId ?? '');
+        if (!cid) return;
+        const delta = typeof payload.delta === 'string' ? payload.delta : '';
+        const thinkingDelta = typeof payload.thinkingDelta === 'string' ? payload.thinkingDelta : '';
+        setArenaLiveCandidates((prev) => {
+          const cur = prev[cid] ?? {
+            content: '',
+            thinking: '',
+            done: false,
+            modelId: typeof payload.modelId === 'string' ? payload.modelId : undefined,
+            label: typeof payload.label === 'string' ? payload.label : undefined,
+          };
+          return {
+            ...prev,
+            [cid]: {
+              ...cur,
+              content: cur.content + delta,
+              thinking: (cur.thinking ?? '') + thinkingDelta,
+              modelId: typeof payload.modelId === 'string' ? payload.modelId : cur.modelId,
+              label: typeof payload.label === 'string' ? payload.label : cur.label,
+            },
+          };
+        });
+        return;
+      }
+
+      if (event.type === 'arena.candidate_done') {
+        const cand = (payload.candidate ?? payload) as Partial<ArenaCandidateResult>;
+        const cid = String(cand.candidateId ?? payload.candidateId ?? '');
+        if (!cid) return;
+        setArenaLiveCandidates((prev) => {
+          const cur = prev[cid] ?? { content: '', thinking: '' };
+          return {
+            ...prev,
+            [cid]: {
+              ...cur,
+              content: typeof cand.content === 'string' && cand.content ? cand.content : cur.content,
+              thinking:
+                typeof cand.reasoningContent === 'string' && cand.reasoningContent
+                  ? cand.reasoningContent
+                  : cur.thinking,
+              done: true,
+              modelId: cand.modelId ?? cur.modelId,
+              label: cand.label ?? cur.label,
+              latencyMs: cand.latencyMs ?? cur.latencyMs,
+              error: cand.error ?? cur.error,
+            },
+          };
+        });
+        return;
+      }
+
+      if (event.type === 'approval.requested') {
+        const apr = (payload.approval ?? payload) as ApprovalRecord;
+        if (apr?.id) {
+          callbacksRef.current.onSetApprovals((prev) => [apr, ...prev.filter((x) => x.id !== apr.id)]);
+          callbacksRef.current.onSetSessions((prev) =>
+            prev.map((s) =>
+              s.id === apr.session_id
+                ? {
+                    ...s,
+                    status: 'awaiting_approval',
+                    pending_approvals: (s.pending_approvals ?? 0) + 1,
+                  }
+                : s,
+            ),
+          );
+        }
+        return;
+      }
+
+      if (event.type === 'approval.resolved') {
+        const apr = (payload.approval ?? payload) as ApprovalRecord;
+        if (apr?.id) {
+          callbacksRef.current.onSetApprovals((prev) => prev.map((x) => (x.id === apr.id ? apr : x)));
+          void callbacksRef.current.onRefreshBootstrap();
+        }
+        return;
+      }
+
+      if (event.type === 'plan.proposed') {
+        const plan = (payload.plan ?? payload) as PlanProposal;
+        if (plan?.id && sid === activeSessionRef.current) {
+          setPlans((prev) => {
+            const idx = prev.findIndex((p) => p.id === plan.id);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = plan;
+              return next;
+            }
+            return [...prev, plan];
+          });
+          inspectorClosedByUserRef.current.delete(sid);
+          autoTabInitializedRef.current.add(sid);
+          onAutoOpenInspectorRef.current('plan');
+          void loadSessionDetails(sid);
+        }
+        return;
+      }
+
+      if (event.type === 'artifact.updated') {
+        const art = (payload.artifact ?? payload) as ArtifactRecord;
+        if (art?.id && sid === activeSessionRef.current) {
+          setArtifacts((prev) => {
+            const idx = prev.findIndex((a) => a.id === art.id);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = art;
+              return next;
+            }
+            return [...prev, art];
+          });
+          setActiveArtifactId(art.id);
+          inspectorClosedByUserRef.current.delete(sid);
+          autoTabInitializedRef.current.add(sid);
+          onAutoOpenInspectorRef.current('canvas');
+        }
+        return;
+      }
+
+      if (event.type === 'metrics.tokens') {
+        if (payload.budget) {
+          callbacksRef.current.onSetBudget(payload.budget as BootstrapPayload['budget']);
+        }
+        return;
+      }
+
+      if (event.type === 'queue.updated') {
+        if (sid === activeSessionRef.current) {
+          setQueuedItems((payload.queued as QueuedMessage[]) ?? []);
+        }
+        return;
+      }
+
+      if (event.type === 'run.started') {
+        callbacksRef.current.onSetSessions((prev) =>
+          prev.map((s) => (s.id === sid ? { ...s, status: 'running' } : s)),
+        );
+        setLiveMap((prev) => ({
+          ...prev,
+          [sid]: { running: true, text: '', thinking: '', tools: [] },
+        }));
+        return;
+      }
+
+      if (event.type === 'text.delta') {
+        const delta = typeof payload.delta === 'string' ? payload.delta : '';
+        if (!delta) return;
+        setLiveMap((prev) => {
+          const cur = prev[sid] ?? { running: true, text: '', thinking: '', tools: [] };
+          return { ...prev, [sid]: { ...cur, running: true, text: cur.text + delta } };
+        });
+        return;
+      }
+
+      if (event.type === 'thinking.delta') {
+        const delta = typeof payload.delta === 'string' ? payload.delta : '';
+        if (!delta) return;
+        setLiveMap((prev) => {
+          const cur = prev[sid] ?? { running: true, text: '', thinking: '', tools: [] };
+          return { ...prev, [sid]: { ...cur, running: true, thinking: cur.thinking + delta } };
+        });
+        return;
+      }
+
+      if (event.type === 'tool.started') {
+        const callId = String(payload.toolCallId ?? `tc_${Date.now()}`);
+        const name = String(payload.name ?? 'tool');
+        const args = (payload.arguments as Record<string, unknown>) ?? {};
+        setLiveMap((prev) => {
+          const cur = prev[sid] ?? { running: true, text: '', thinking: '', tools: [] };
+          return {
+            ...prev,
+            [sid]: {
+              ...cur,
+              tools: [
+                ...cur.tools,
+                { toolCallId: callId, name, arguments: args, output: '', running: true },
+              ],
+            },
+          };
+        });
+        return;
+      }
+
+      if (event.type === 'tool.output') {
+        const callId = String(payload.toolCallId ?? '');
+        const chunk = String(payload.chunk ?? '');
+        if (!callId || !chunk) return;
+        setLiveMap((prev) => {
+          const cur = prev[sid];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [sid]: {
+              ...cur,
+              tools: cur.tools.map((t) =>
+                t.toolCallId === callId ? { ...t, output: t.output + chunk } : t,
+              ),
+            },
+          };
+        });
+        return;
+      }
+
+      if (event.type === 'tool.finished') {
+        const callId = String(payload.toolCallId ?? '');
+        const toolName = String(payload.name ?? '');
+        setLiveMap((prev) => {
+          const cur = prev[sid];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [sid]: {
+              ...cur,
+              tools: cur.tools.map((t) =>
+                t.toolCallId === callId
+                  ? {
+                      ...t,
+                      running: false,
+                      ok: Boolean(payload.ok),
+                      exitCode:
+                        typeof payload.exitCode === 'number' ? payload.exitCode : undefined,
+                      durationMs:
+                        typeof payload.durationMs === 'number' ? payload.durationMs : undefined,
+                      output:
+                        typeof payload.output === 'string' && payload.output
+                          ? payload.output
+                          : t.output,
+                      error: typeof payload.error === 'string' ? payload.error : undefined,
+                    }
+                  : t,
+              ),
+            },
+          };
+        });
+        if (payload.checkpointId && sid === activeSessionRef.current) {
+          inspectorClosedByUserRef.current.delete(sid);
+          autoTabInitializedRef.current.add(sid);
+          onAutoOpenInspectorRef.current('diff');
+          setFilesRefreshSignal((n) => n + 1);
+          void loadSessionDetails(sid);
+        } else if (
+          sid === activeSessionRef.current &&
+          (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'run_shell')
+        ) {
+          setFilesRefreshSignal((n) => n + 1);
+          void refreshGitDiff(sid);
+        }
+        return;
+      }
+
+      if (event.type === 'extension.reloaded' || event.type === 'worktree.updated') {
+        setAutomationRefreshSignal((n) => n + 1);
+        setFilesRefreshSignal((n) => n + 1);
+        return;
+      }
+
+      if (event.type === 'hook.blocked') {
+        const toolName = String(payload.toolName ?? 'tool');
+        const reason = String(payload.reason ?? 'Blocked by trigger rule');
+        callbacksRef.current.onSetError(`${toolName}: ${reason}`);
+        return;
+      }
+
+      if (event.type === 'run.finished' || event.type === 'run.error') {
+        const status =
+          event.type === 'run.error'
+            ? 'error'
+            : ((payload.status as SessionInboxItem['status']) ?? 'completed');
+        if (event.type === 'run.error' && typeof payload.message === 'string') {
+          callbacksRef.current.onSetError(payload.message);
+        }
+        callbacksRef.current.onSetSessions((prev) =>
+          prev.map((s) => (s.id === sid ? { ...s, status } : s)),
+        );
+        setLiveMap((prev) => {
+          const next = { ...prev };
+          delete next[sid];
+          return next;
+        });
+        if (sid === activeSessionRef.current) {
+          void loadSessionDetails(sid);
+          void refreshGitDiff(sid);
+          setFilesRefreshSignal((n) => n + 1);
+        }
+        void callbacksRef.current.onRefreshBootstrap();
+      }
+    });
+
+    if (token && activeSessionRef.current) {
+      ws.connect(activeSessionRef.current);
+    }
+
+    void (async () => {
+      const cached = await getCachedBootstrap();
+      if (cached) {
+        callbacksRef.current.onApplyBootstrap(cached);
+      }
+      if (!token) {
+        callbacksRef.current.onRequireAuth();
+        return;
+      }
+      await callbacksRef.current.onRefreshBootstrap();
+    })();
+
+    return () => {
+      unsubState();
+      unsubEvents();
+      ws.disconnect();
+    };
+  }, [loadSessionDetails, refreshGitDiff]);
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    void loadSessionDetails(activeSessionId);
+    if (getAuthToken()) {
+      wsRef.current?.connect(activeSessionId);
+    }
+  }, [activeSessionId, loadSessionDetails]);
+
+  useEffect(() => {
+    if (!bootstrapReady || !activeSessionId) return;
+    void refreshGitDiff(activeSessionId);
+  }, [bootstrapReady, activeSessionId, activeSession?.worktree_path, refreshGitDiff]);
+
+  const handleComposerChange = useCallback(
+    (val: string) => {
+      setComposerText(val);
+      void setCachedDraft(activeSessionId, val);
+    },
+    [activeSessionId],
+  );
+
+  const handleForkFromNode = useCallback(
+    async (nodeId: string) => {
+      if (!activeSessionId) return;
+      try {
+        await api.forkSession(
+          activeSessionId,
+          nodeId,
+          `branch-${Date.now().toString(36).slice(-4)}`,
+        );
+        await loadSessionDetails(activeSessionId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSessionId, loadSessionDetails, onSetError],
+  );
+
+  const handleForkLatest = useCallback(() => {
+    const targetId = activeLeafId || ancestryChain[ancestryChain.length - 1]?.id;
+    if (targetId) {
+      void handleForkFromNode(targetId);
+    }
+  }, [activeLeafId, ancestryChain, handleForkFromNode]);
+
+  const handleSelectLeaf = useCallback(
+    async (leafId: string) => {
+      if (!activeSessionId) return;
+      setActiveLeafId(leafId);
+      try {
+        await api.selectLeaf(activeSessionId, leafId);
+        await loadSessionDetails(activeSessionId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSessionId, loadSessionDetails, onSetError],
+  );
+
+  const handlePruneNode = useCallback(
+    async (nodeId: string) => {
+      if (!activeSessionId) return;
+      try {
+        await api.deleteNode(activeSessionId, nodeId);
+        await loadSessionDetails(activeSessionId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSessionId, loadSessionDetails, onSetError],
+  );
+
+  const handleToggleUiMode = useCallback(
+    (nextMode: UiMode, setUiModeState: (m: UiMode) => void) => {
+      setUiModeState(nextMode);
+      if (activeSessionId) {
+        void api.updateSession(activeSessionId, { ui_mode: nextMode }).catch(() => {});
+      }
+    },
+    [activeSessionId],
+  );
+
+  const handleRevertGitFile = useCallback(
+    async (filePath: string) => {
+      if (!activeSessionId) return;
+      await api.revertSessionGitFile(activeSessionId, filePath);
+      await refreshGitDiff(activeSessionId);
+      setFilesRefreshSignal((n) => n + 1);
+      await loadSessionDetails(activeSessionId);
+    },
+    [activeSessionId, refreshGitDiff, loadSessionDetails],
+  );
+
+  const handleProposePlan = useCallback(
+    async (goalText?: string) => {
+      const defaultGoal =
+        localeRef.current === 'en'
+          ? 'Draft an execution plan for this task'
+          : '制定当前任务分步执行方案';
+      const goal = (goalText ?? composerText).trim() || activeSession?.title || defaultGoal;
+      if (!activeSessionId) return;
+      if (!goalText && composerText.trim()) {
+        setComposerText('');
+        void setCachedDraft(activeSessionId, '');
+      }
+      onSetError(null);
+      setPlanningBusy(true);
+      try {
+        const plan = await api.proposePlan(activeSessionId, {
+          goal,
+          locale: localeRef.current,
+        });
+        setPlans((prev) => [...prev, plan]);
+        setLastRetryPayload(null);
+        inspectorClosedByUserRef.current.delete(activeSessionId);
+        onAutoOpenInspectorRef.current('plan');
+        await loadSessionDetails(activeSessionId);
+      } catch (err) {
+        setLastRetryPayload({ kind: 'plan', text: goal });
+        onSetError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setPlanningBusy(false);
+      }
+    },
+    [composerText, activeSession?.title, activeSessionId, loadSessionDetails, onSetError],
+  );
+
+  const handleSend = useCallback(
+    async (mode: SendMode, explicitText?: string) => {
+      const rawContent = (explicitText ?? composerText).trim();
+      const outgoingAttachments = !explicitText && mode === 'normal' ? composerAttachments : [];
+      const fallbackAttachPrompt =
+        localeRef.current === 'en'
+          ? 'Please analyze the attached file(s).'
+          : '请分析随附的文件与图片内容。';
+      const content = rawContent || (outgoingAttachments.length > 0 ? fallbackAttachPrompt : '');
+      if (!content || !activeSessionId) return;
+
+      if (!explicitText) {
+        setComposerText('');
+        void setCachedDraft(activeSessionId, '');
+        if (mode === 'normal' && composerAttachments.length > 0) {
+          setComposerAttachments([]);
+        }
+      }
+      onSetError(null);
+      setLastRetryPayload(null);
+
+      if (content === '/arena') {
+        onOpenArena();
+        return;
+      }
+      if (content === '/handoff') {
+        onOpenHandoffRef.current();
+        return;
+      }
+
+      try {
+        const res = await api.sendMessage(activeSessionId, {
+          content,
+          mode,
+          modelOverride: activeSession?.model_id || undefined,
+          piiRedaction: settings.piiRedaction,
+          locale: localeRef.current,
+          attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
+        });
+        if (!res.accepted && res.error) {
+          setLastRetryPayload({ kind: 'chat', text: content });
+          onSetError(res.error);
+        }
+        if (res.command === 'fork' || res.command === 'clear') {
+          await onRefreshBootstrap();
+        }
+        if (mode === 'normal') {
+          await loadSessionDetails(activeSessionId);
+        }
+      } catch (err) {
+        setLastRetryPayload({ kind: 'chat', text: content });
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [
+      composerText,
+      composerAttachments,
+      activeSessionId,
+      activeSession?.model_id,
+      settings.piiRedaction,
+      loadSessionDetails,
+      onRefreshBootstrap,
+      onOpenArena,
+      onSetError,
+    ],
+  );
+
+  const handleRetryLast = useCallback(async () => {
+    if (!lastRetryPayload) return;
+    if (lastRetryPayload.kind === 'plan') {
+      await handleProposePlan(lastRetryPayload.text);
+    } else {
+      await handleSend('normal', lastRetryPayload.text);
+    }
+  }, [lastRetryPayload, handleProposePlan, handleSend]);
+
+  return {
+    wsRef,
+    wsState,
+    nodes,
+    activeLeafId,
+    checkpoints,
+    plans,
+    setPlans,
+    artifacts,
+    activeArtifactId,
+    setActiveArtifactId,
+    queuedItems,
+    setQueuedItems,
+    latestReview,
+    setLatestReview,
+    reviewing,
+    setReviewing,
+    gitDiff,
+    gitDiffLoading,
+    arenaLiveCandidates,
+    setArenaLiveCandidates,
+    composerText,
+    composerAttachments,
+    setComposerAttachments,
+    automationRefreshSignal,
+    filesRefreshSignal,
+    setFilesRefreshSignal,
+    planningBusy,
+    lastRetryPayload,
+    ancestryChain,
+    sessionLive,
+    isRunning,
+    sessionTokens,
+    inspectorClosedByUserRef,
+    refreshGitDiff,
+    loadSessionDetails,
+    handleComposerChange,
+    handleSend,
+    handleRetryLast,
+    handleForkFromNode,
+    handleForkLatest,
+    handleSelectLeaf,
+    handlePruneNode,
+    handleToggleUiMode,
+    handleRevertGitFile,
+    handleProposePlan,
+  };
+}

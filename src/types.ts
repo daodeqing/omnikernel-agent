@@ -38,6 +38,8 @@ export type ArtifactCategory =
   | 'motion'
   | 'blueprint';
 
+export type AppLocale = 'zh-CN' | 'en';
+
 export type SendMode = 'normal' | 'inject' | 'queue';
 
 export type UsageRoleTag = ModelRole | 'arena';
@@ -62,6 +64,8 @@ export interface SessionRecord {
   ui_mode: UiMode;
   permission_mode: PermissionMode;
   model_id: string | null;
+  worktree_id?: string | null;
+  worktree_path?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -426,6 +430,7 @@ export interface AttachmentInput {
 }
 
 export interface AppSettings {
+  locale?: AppLocale;
   themeMode: ThemeMode;
   uiMode: UiMode;
   defaultPermissionMode: PermissionMode;
@@ -668,3 +673,46 @@ export interface GitDiffResult {
   totalDeletions: number;
   error?: string;
 }
+
+// --- External MCP Servers & Workspace File Explorer ---
+
+export type McpTransport = 'stdio' | 'http';
+
+export interface McpToolSummary {
+  name: string;
+  description?: string;
+  registeredName: string;
+}
+
+export interface McpServerRecord {
+  id: string;
+  name: string;
+  transport: McpTransport;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  enabled: boolean;
+  status: 'disconnected' | 'connecting' | 'connected' | 'error';
+  toolsCount: number;
+  tools?: McpToolSummary[];
+  lastError?: string;
+  lastConnectedAt?: number;
+}
+
+export interface WorkspaceFileEntry {
+  name: string;
+  path: string;
+  type: 'file' | 'dir';
+  size?: number;
+}
+
+export interface WorkspaceFileContent {
+  path: string;
+  content: string;
+  size: number;
+  truncated: boolean;
+  binary?: boolean;
+}
+

@@ -8,6 +8,7 @@ import {
   Cpu,
   Dna,
   Globe,
+  Languages,
   LayoutPanelLeft,
   LayoutPanelTop,
   PanelRight,
@@ -27,6 +28,7 @@ import type {
   SpaceRecord,
   UiMode,
 } from '../../../src/types';
+import { localizeDefaultName, useI18n } from '../lib/i18n';
 import type { WsConnectionState } from '../lib/ws-client';
 
 export interface TopBarProps {
@@ -51,6 +53,7 @@ export interface TopBarProps {
   sessionTokens: { promptTokens: number; completionTokens: number; cachedTokens: number };
   routing: ModelRoutingConfig;
   activeModelId: string;
+  hasRealModel: boolean;
   gatewayLabel: string;
   localPlaygroundEnabled?: boolean;
   wsState: WsConnectionState;
@@ -88,6 +91,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   sessionTokens,
   routing,
   activeModelId,
+  hasRealModel,
   gatewayLabel,
   localPlaygroundEnabled = false,
   wsState,
@@ -97,6 +101,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   inspectorBadgeCount = 0,
   pendingApprovalsCount,
 }) => {
+  const { locale, toggleLocale, t } = useI18n();
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [creatingSpace, setCreatingSpace] = useState(false);
   const [newSpaceName, setNewSpaceName] = useState('');
@@ -153,18 +158,29 @@ export const TopBar: React.FC<TopBarProps> = ({
     setSpaceMenuOpen(false);
   };
 
+  const connectionStatusText =
+    wsState !== 'connected'
+      ? t.topbar.statusReconnecting
+      : hasRealModel
+        ? gatewayLabel
+          ? `${t.topbar.statusConnected} · ${gatewayLabel}`
+          : t.topbar.statusConnected
+        : localPlaygroundEnabled
+          ? t.topbar.statusDemo
+          : t.topbar.statusNoModel;
+
   return (
     <header
       className="relative z-30 flex items-center justify-between gap-2 px-3 h-[var(--topbar-height)] min-h-[44px] border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] select-none shrink-0"
       style={{ maxWidth: '100vw' }}
     >
-      {/* Left: Tiling Drawer Button + Clean Dot Brand + Soft Space Dropdown */}
+      {/* Left: Drawer Button + Brand + Workspace Dropdown */}
       <div className="flex items-center gap-2 min-w-0 shrink-0">
         <button
           type="button"
           onClick={onToggleLeftDrawer}
-          title="切换左侧收件箱与分支树 (Alt+1)"
-          aria-label="切换左侧收件箱与分支树"
+          title={t.topbar.toggleLeftDrawer}
+          aria-label={t.topbar.toggleLeftDrawer}
           className="inline-flex min-[1440px]:hidden items-center justify-center w-8 h-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer relative transition-colors"
         >
           <LayoutPanelLeft className="w-4 h-4" strokeWidth={1.5} />
@@ -185,16 +201,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           </span>
         </div>
 
-        {/* Soft Space Dropdown */}
         <div className="relative" ref={spaceMenuRef}>
           <button
             type="button"
             onClick={() => setSpaceMenuOpen((v) => !v)}
-            aria-label="切换项目工作空间"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-md)] text-xs bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] max-w-[132px] min-[960px]:max-w-[180px] cursor-pointer transition-colors"
+            aria-label={t.topbar.switchWorkspace}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-md)] text-xs bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] max-w-[140px] min-[960px]:max-w-[190px] cursor-pointer transition-colors"
           >
             <span className="truncate font-medium text-[var(--fg-primary)]">
-              {activeSpace?.name ?? 'Default'}
+              {localizeDefaultName(activeSpace?.name ?? 'Default Workspace', locale)}
             </span>
             <ChevronDown className="w-3.5 h-3.5 text-[var(--fg-muted)] shrink-0" strokeWidth={1.5} />
           </button>
@@ -202,14 +217,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           {spaceMenuOpen && (
             <div className="absolute left-0 top-full mt-1.5 w-72 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-lg)] p-1.5 z-50">
               <div className="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)] flex items-center justify-between">
-                <span>项目工作空间 (Spaces)</span>
+                <span>{t.topbar.workspacesHeading}</span>
                 <button
                   type="button"
                   onClick={() => setCreatingSpace((v) => !v)}
                   className="inline-flex items-center gap-0.5 text-[var(--accent)] hover:underline cursor-pointer"
                 >
                   <Plus className="w-3 h-3" strokeWidth={1.5} />
-                  <span>新建</span>
+                  <span>{t.topbar.newWorkspace}</span>
                 </button>
               </div>
 
@@ -231,7 +246,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                       }}
                       className="flex-1 min-w-0 text-left flex flex-col cursor-pointer"
                     >
-                      <span className="font-medium truncate">{sp.name}</span>
+                      <span className="font-medium truncate">
+                        {localizeDefaultName(sp.name, locale)}
+                      </span>
                       <span className="text-[11px] text-[var(--fg-muted)] omni-mono truncate">
                         {sp.workspace_path}
                       </span>
@@ -239,8 +256,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                     {onDeleteSpace && spaces.length > 1 && (
                       <button
                         type="button"
-                        title={`删除工作空间 ${sp.name}`}
-                        aria-label={`删除工作空间 ${sp.name}`}
+                        title={t.topbar.deleteWorkspaceLabel}
+                        aria-label={`${t.topbar.deleteWorkspaceLabel} ${sp.name}`}
                         onClick={() => void onDeleteSpace(sp.id)}
                         className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer shrink-0"
                       >
@@ -260,14 +277,14 @@ export const TopBar: React.FC<TopBarProps> = ({
                     type="text"
                     value={newSpaceName}
                     onChange={(e) => setNewSpaceName(e.target.value)}
-                    placeholder="空间名称 (如: api-service)"
+                    placeholder={t.topbar.workspaceNamePlaceholder}
                     className="w-full px-2 py-1 text-xs rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   <input
                     type="text"
                     value={newSpacePath}
                     onChange={(e) => setNewSpacePath(e.target.value)}
-                    placeholder="工作目录绝对路径"
+                    placeholder={t.topbar.workspacePathPlaceholder}
                     className="w-full px-2 py-1 text-xs omni-mono rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   <div className="flex justify-end gap-1">
@@ -276,13 +293,13 @@ export const TopBar: React.FC<TopBarProps> = ({
                       onClick={() => setCreatingSpace(false)}
                       className="px-2 py-1 text-[11px] rounded-[var(--radius-sm)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] cursor-pointer"
                     >
-                      取消
+                      {t.common.cancel}
                     </button>
                     <button
                       type="submit"
                       className="px-2 py-1 text-[11px] rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium cursor-pointer"
                     >
-                      创建
+                      {t.common.create}
                     </button>
                   </div>
                 </form>
@@ -292,17 +309,18 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Center: Clean Segmented Control / Visual Mode Switcher */}
+      {/* Center: Code / Canvas Mode Switcher */}
       <div className="flex items-center min-w-0">
         <div
           role="group"
-          aria-label="界面工作模式切换"
+          aria-label={t.topbar.modeCodeTitle}
           className="inline-flex items-center p-0.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] shrink-0"
         >
           <button
             type="button"
+            data-testid="mode-control"
             onClick={() => onToggleUiMode('control')}
-            title="掌控态 (Ctrl+Shift+M)"
+            title={t.topbar.modeCodeTitle}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               uiMode === 'control'
                 ? 'bg-[var(--bg-elevated)] text-[var(--fg-primary)] shadow-[var(--shadow-sm)]'
@@ -310,12 +328,13 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <TerminalSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>掌控</span>
+            <span>{t.topbar.modeCode}</span>
           </button>
           <button
             type="button"
+            data-testid="mode-visual"
             onClick={() => onToggleUiMode('visual')}
-            title="创造态 (Ctrl+Shift+M)"
+            title={t.topbar.modeCanvasTitle}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               uiMode === 'visual'
                 ? 'bg-[var(--bg-elevated)] text-[var(--fg-primary)] shadow-[var(--shadow-sm)]'
@@ -323,16 +342,16 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <LayoutPanelTop className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>创造</span>
+            <span>{t.topbar.modeCanvas}</span>
           </button>
         </div>
       </div>
 
-      {/* Right: Quiet Token/Cost Trigger + Tools/More Dropdown + Settings + Right Inspector Toggle */}
+      {/* Right: Context & Cost, Language Toggle, Tools Menu, Status/Settings, Inspector Toggle */}
       <div className="flex items-center gap-1.5 shrink-0">
-        {/* Token / Cost Microscope Trigger */}
+        {/* Context & Cost Trigger */}
         <div
-          className="relative hidden min-[720px]:block"
+          className="relative hidden min-[740px]:block"
           ref={microRef}
           onMouseEnter={() => setMicroOpen(true)}
           onMouseLeave={() => setMicroOpen(false)}
@@ -340,7 +359,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={() => setMicroOpen((v) => !v)}
-            aria-label="Token 与算力透明度显微镜"
+            aria-label={t.topbar.contextCostTitle}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-md)] border text-[11px] tabular-nums cursor-pointer transition-colors ${
               coldStartOverBudget
                 ? 'border-[var(--status-warn)]/60 bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[var(--status-warn)]'
@@ -371,7 +390,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
                 <span className="font-semibold flex items-center gap-1.5">
                   <Cpu className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-                  <span>Token 与算力透明度显微镜</span>
+                  <span>{t.topbar.contextCostTitle}</span>
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 text-[11px] font-medium ${
@@ -383,7 +402,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                   ) : (
                     <Check className="w-3 h-3" strokeWidth={1.5} />
                   )}
-                  <span>{coldStartOverBudget ? '超出冷启动预算' : 'Pi 微内核预算达标'}</span>
+                  <span>
+                    {coldStartOverBudget ? t.topbar.budgetExceeded : t.topbar.budgetHealthy}
+                  </span>
                 </span>
               </div>
 
@@ -391,25 +412,25 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <div className="flex justify-between">
                   <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
                     <span className="w-2 h-2 rounded-xs bg-[var(--accent)]" />
-                    Base System Prompt
+                    {t.topbar.systemPrompt}
                   </span>
                   <span>{coldStart.systemPromptTokens} tok</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
                     <span className="w-2 h-2 rounded-xs bg-[var(--status-info)]" />
-                    4 Core Tools + Search
+                    {t.topbar.coreTools}
                   </span>
                   <span>{coldStart.coreToolsTokens} tok</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[var(--fg-muted)]">Cold-Start Total</span>
+                  <span className="text-[var(--fg-muted)]">{t.topbar.coldStartTotal}</span>
                   <span className={coldStartOverBudget ? 'text-[var(--status-warn)] font-semibold' : ''}>
                     {coldStart.totalTokens} / {coldStart.budgetLimit} tok
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[var(--fg-muted)]">Lazy Genes Initial Schema</span>
+                  <span className="text-[var(--fg-muted)]">{t.topbar.onDemandTools}</span>
                   <span className="text-[var(--status-ok)] font-medium">
                     {coldStart.lazyToolsTokens} tok
                   </span>
@@ -417,14 +438,14 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <div className="flex justify-between">
                   <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
                     <span className="w-2 h-2 rounded-xs bg-[var(--status-warn)]" />
-                    Session History
+                    {t.topbar.historyMessages}
                   </span>
                   <span>{historyTokens.toLocaleString()} tok</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
                     <span className="w-2 h-2 rounded-xs bg-[var(--status-ok)]" />
-                    Prompt Cache Hit
+                    {t.topbar.cacheHit}
                   </span>
                   <span>{cacheHitPct}%</span>
                 </div>
@@ -432,15 +453,15 @@ export const TopBar: React.FC<TopBarProps> = ({
 
               <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1 text-[11px]">
                 <div className="flex justify-between">
-                  <span className="text-[var(--fg-muted)]">今日消费 / 熔断上限</span>
+                  <span className="text-[var(--fg-muted)]">{t.topbar.todaySpend}</span>
                   <span className={budget.exceeded ? 'text-[var(--status-danger)] font-semibold' : ''}>
                     ${budget.todaySpendUsd.toFixed(4)} / ${budget.dailyBudgetUsd.toFixed(2)}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <span className="text-[var(--fg-muted)] shrink-0">显式当前对话模型</span>
+                  <span className="text-[var(--fg-muted)] shrink-0">{t.topbar.activeModel}</span>
                   <span className="omni-mono truncate text-[var(--accent)]">
-                    {activeModelId || routing.chat?.modelId || 'unset'}
+                    {activeModelId || routing.chat?.modelId || t.composer.noModelOption}
                   </span>
                 </div>
               </div>
@@ -448,14 +469,33 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
-        {/* Compact Tools / More Dropdown */}
+        {/* Language Quick Switch (中 / EN) */}
+        <button
+          type="button"
+          data-testid="locale-toggle"
+          onClick={toggleLocale}
+          title={t.topbar.langToggleTitle}
+          aria-label={t.topbar.langToggleTitle}
+          className="inline-flex items-center gap-1 px-2 h-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] text-[11px] font-medium cursor-pointer transition-colors shrink-0"
+        >
+          <Languages className="w-3.5 h-3.5 text-[var(--fg-muted)] hidden min-[860px]:inline" strokeWidth={1.5} />
+          <span className={locale === 'zh-CN' ? 'text-[var(--fg-primary)] font-semibold' : 'text-[var(--fg-muted)]'}>
+            中
+          </span>
+          <span className="text-[var(--fg-muted)]">/</span>
+          <span className={locale === 'en' ? 'text-[var(--fg-primary)] font-semibold' : 'text-[var(--fg-muted)]'}>
+            EN
+          </span>
+        </button>
+
+        {/* Compact Tools Dropdown */}
         <div className="relative" ref={moreMenuRef}>
           <button
             type="button"
             onClick={() => setMoreMenuOpen((v) => !v)}
-            aria-label="更多功能与扩展"
+            aria-label={t.topbar.extensionsMenu}
             aria-expanded={moreMenuOpen}
-            title="更多功能与扩展"
+            title={t.topbar.extensionsMenu}
             className={`inline-flex items-center gap-1 px-2 h-8 rounded-[var(--radius-md)] border text-xs cursor-pointer transition-colors ${
               moreMenuOpen || arenaOpen
                 ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -463,7 +503,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <Blocks className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span className="hidden min-[1024px]:inline">扩展</span>
+            <span className="hidden min-[1024px]:inline">{t.topbar.extensionsMenu}</span>
             <ChevronDown className="w-3 h-3 opacity-75" strokeWidth={1.5} />
           </button>
 
@@ -483,7 +523,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <Swords className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-                  <span>多模型盲测</span>
+                  <span>{t.topbar.arena}</span>
                 </span>
                 {arenaOpen && (
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
@@ -500,7 +540,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <Dna className="w-3.5 h-3.5 text-[var(--status-info)]" strokeWidth={1.5} />
-                  <span>基因扩展仓</span>
+                  <span>{t.topbar.capabilities}</span>
                 </span>
                 <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
                   {enabledGenesCount}
@@ -517,7 +557,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <Workflow className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-                  <span>自动化中心</span>
+                  <span>{t.topbar.automation}</span>
                 </span>
               </button>
 
@@ -531,7 +571,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <Globe className="w-3.5 h-3.5 text-[var(--status-ok)]" strokeWidth={1.5} />
-                  <span>开放生态</span>
+                  <span>{t.topbar.integrations}</span>
                 </span>
               </button>
 
@@ -545,7 +585,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <Smartphone className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
-                  <span>手机扫码遥控</span>
+                  <span>{t.topbar.mobileRemote}</span>
                 </span>
               </button>
 
@@ -565,7 +605,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <Command className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
-                  <span>命令面板</span>
+                  <span>{t.topbar.commandPalette}</span>
                 </span>
                 <kbd className="px-1.5 py-0.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10px] omni-mono text-[var(--fg-muted)]">
                   Ctrl+K
@@ -578,30 +618,37 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Settings Button */}
         <button
           type="button"
+          data-testid="open-settings"
+          data-ws-state={wsState}
           onClick={onOpenSettings}
-          title="网关池、显式角色路由与主题设置 (Ctrl+,)"
-          aria-label="网关与设置"
+          title={t.topbar.openSettings}
+          aria-label={t.topbar.openSettings}
           className="inline-flex items-center gap-1.5 px-2 h-8 rounded-[var(--radius-md)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] cursor-pointer tabular-nums transition-colors"
         >
           <span
             aria-hidden="true"
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              wsState === 'connected' ? 'bg-[var(--status-ok)]' : 'bg-[var(--status-warn)]'
+              wsState !== 'connected'
+                ? 'bg-[var(--status-warn)]'
+                : hasRealModel
+                  ? 'bg-[var(--status-ok)]'
+                  : 'bg-[var(--fg-muted)]'
             }`}
           />
           <Settings className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
-          <span className="hidden min-[900px]:inline omni-mono text-[11px] text-[var(--fg-muted)]">
-            {localPlaygroundEnabled ? '演练' : gatewayLabel}
+          <span className="hidden min-[900px]:inline text-[11px] text-[var(--fg-muted)]">
+            {connectionStatusText}
           </span>
         </button>
 
-        {/* Right Inspector Toggle (always available in Control Mode) */}
+        {/* Right Inspector Toggle */}
         {uiMode === 'control' && (
           <button
             type="button"
+            data-testid="toggle-inspector"
             onClick={onToggleRightDrawer}
-            title="检视面板 (Alt+3)"
-            aria-label="切换右侧检视面板"
+            title={t.topbar.toggleInspector}
+            aria-label={t.topbar.toggleInspector}
             aria-pressed={rightInspectorOpen}
             className={`relative inline-flex items-center justify-center w-8 h-8 rounded-[var(--radius-md)] border cursor-pointer transition-colors ${
               rightInspectorOpen

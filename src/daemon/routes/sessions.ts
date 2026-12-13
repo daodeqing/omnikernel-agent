@@ -1,0 +1,1051 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  GitDiffError,
+  getWorkspaceGitDiff,
+  revertWorkspaceGitFile,
+} from '../../runtime/git-diff.js';
+import { captureScreenshot } from '../../runtime/screenshot.js';
+import type {
+  AppLocale,
+  ApprovalStatus,
+  ArenaRunRequest,
+  ArtifactCategory,
+  AttachmentInput,
+  ModelRole,
+  PlanStep,
+  SendMode,
+  WorkspaceFileEntry,
+} from '../../types.js';
+import {
+  type DaemonRouteContext,
+  HttpRequestError,
+  isValidLocale,
+  isValidPermissionMode,
+  isValidUiMode,
+  readJsonBody,
+  sendJson,
+  VALID_ARTIFACT_CATEGORIES,
+} from './context.js';
+
+const SKIPPED_EXPLORER_DIRS = new Set(['node_modules', '.git', '.turbo', '.cache']);
+const MAX_EXPLORER_ENTRIES = 300;
+const MAX_FILE_VIEW_BYTES = 256 * 1024;
+
+function resolveSafeWorkspaceChild(rootDir: string, relPath: string): { resolved: string; relNormalized: string } {
+  const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  const base = path.resolve(rootDir);
+  const resolved = cleanRel ? path.resolve(base, cleanRel) : base;
+  const rel = path.relative(base, resolved);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new HttpRequestError(403, 'Path outside workspace is forbidden');
+  }
+  return {
+    resolved,
+    relNormalized: rel.replace(/\\/g, '/'),
+  };
+}
+
+export async function handleSessionRoutes(
+  ctx: DaemonRouteContext,
+  method: string,
+  pathname: string,
+  segments: string[],
+  url: URL,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<boolean> {
+  // GET /api/bootstrap
+  if (method === 'GET' && pathname === '/api/bootstrap') {
+    sendJson(res, 200, {
+      spaces: ctx.db.listSpaces(),
+      sessions: ctx.db.listSessions(),
+      genes: ctx.geneCatalog.listGenes(),
+      settings: ctx.getAppSettings(),
+      omarchyPalette: ctx.omarchyWatcher.getCurrentPalette(),
+      budget: ctx.agentLoop.getBudgetStatus(),
+      coldStart: ctx.toolRegistry.getColdStartBreakdown(),
+      approvals: ctx.safetyGuard.listPending(),
+    });
+    return true;
+  }
+
+  // POST /api/spaces
+  if (method === 'POST' && pathname === '/api/spaces') {
+    const body = await readJsonBody(req);
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const workspacePath =
+      typeof body.workspacePath === 'string' ? body.workspacePath.trim() : '';
+    if (!name || !workspacePath) {
+      throw new HttpRequestError(400, 'Both name and workspacePath are required');
+    }
+    const space = ctx.db.createSpace({
+      name,
+      workspacePath,
+      memoryBankMd: typeof body.memoryBankMd === 'string' ? body.memoryBankMd : undefined,
+    });
+    sendJson(res, 201, space);
+    return true;
+  }
+
+  // PATCH /api/spaces/:id
+  if (method === 'PATCH' && segments.length === 3 && segments[1] === 'spaces') {
+    const spaceId = segments[2];
+    const body = await readJsonBody(req);
+    const updated = ctx.db.updateSpace(spaceId, {
+      ...(typeof body.name === 'string' ? { name: body.name.trim() } : {}),
+      ...(typeof body.workspacePath === 'string'
+        ? { workspacePath: body.workspacePath.trim() }
+        : {}),
+      ...(typeof body.memoryBankMd === 'string' ? { memoryBankMd: body.memoryBankMd } : {}),
+    });
+    if (!updated) {
+      throw new HttpRequestError(404, `Space not found: ${spaceId}`);
+    }
+    sendJson(res, 200, updated);
+    return true;
+  }
+
+  // DELETE /api/spaces/:id
+  if (method === 'DELETE' && segments.length === 3 && segments[1] === 'spaces') {
+    const spaceId = segments[2];
+    const result = ctx.db.deleteSpace(spaceId);
+    if (!result.deleted) {
+      throw new HttpRequestError(400, result.reason || `Unable to delete space: ${spaceId}`);
+    }
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  // GET /api/spaces/:id/git-diff
+  if (
+    method === 'GET' &&
+    segments.length === 4 &&
+    segments[1] === 'spaces' &&
+    segments[3] === 'git-diff'
+  ) {
+    const spaceId = segments[2];
+    const space = ctx.db.getSpace(spaceId);
+    if (!space) {
+      throw new HttpRequestError(404, `Space not found: ${spaceId}`);
+    }
+    const diff = await getWorkspaceGitDiff(space.workspace_path);
+    sendJson(res, 200, diff);
+    return true;
+  }
+
+  // POST /api/spaces/:id/git-revert
+  if (
+    method === 'POST' &&
+    segments.length === 4 &&
+    segments[1] === 'spaces' &&
+    segments[3] === 'git-revert'
+  ) {
+    const spaceId = segments[2];
+    const space = ctx.db.getSpace(spaceId);
+    if (!space) {
+      throw new HttpRequestError(404, `Space not found: ${spaceId}`);
+    }
+    const body = await readJsonBody(req);
+    const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : '';
+    if (!filePath) {
+      throw new HttpRequestError(400, 'filePath is required');
+    }
+    try {
+      const result = await revertWorkspaceGitFile(space.workspace_path, filePath);
+      sendJson(res, 200, result);
+    } catch (err) {
+      if (err instanceof GitDiffError) {
+        throw new HttpRequestError(err.status, err.message);
+      }
+      throw err;
+    }
+    return true;
+  }
+
+  // GET /api/sessions
+  if (method === 'GET' && pathname === '/api/sessions') {
+    const spaceId = url.searchParams.get('spaceId') || undefined;
+    sendJson(res, 200, { sessions: ctx.db.listSessions(spaceId) });
+    return true;
+  }
+
+  // POST /api/sessions
+  if (method === 'POST' && pathname === '/api/sessions') {
+    const body = await readJsonBody(req);
+    const requestedSpaceId =
+      typeof body.spaceId === 'string' && body.spaceId.trim()
+        ? body.spaceId.trim()
+        : ctx.db.listSpaces()[0]?.id || 'default-space';
+    const space = ctx.db.getSpace(requestedSpaceId);
+    if (!space) {
+      throw new HttpRequestError(404, `Space not found: ${requestedSpaceId}`);
+    }
+    const settings = ctx.getAppSettings();
+    const defaultTitle = settings.locale === 'en' ? 'New Chat' : '新对话';
+    const title =
+      typeof body.title === 'string' && body.title.trim() ? body.title.trim() : defaultTitle;
+    const session = ctx.db.createSession({
+      spaceId: requestedSpaceId,
+      title,
+      uiMode: isValidUiMode(body.uiMode) ? body.uiMode : settings.uiMode,
+      permissionMode: isValidPermissionMode(body.permissionMode)
+        ? body.permissionMode
+        : settings.defaultPermissionMode,
+      modelId:
+        body.modelId === null
+          ? null
+          : typeof body.modelId === 'string' && body.modelId.trim()
+            ? body.modelId.trim()
+            : null,
+    });
+    sendJson(res, 201, session);
+    return true;
+  }
+
+  // /api/sessions/:id/...
+  if (segments.length >= 3 && segments[1] === 'sessions') {
+    const sessionId = segments[2];
+
+    // DELETE /api/sessions/:id
+    if (method === 'DELETE' && segments.length === 3) {
+      if (ctx.agentLoop.isRunning(sessionId)) {
+        ctx.agentLoop.abortRun(sessionId);
+      }
+      const result = ctx.db.deleteSession(sessionId);
+      if (!result.deleted) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    // PATCH /api/sessions/:id
+    if (method === 'PATCH' && segments.length === 3) {
+      const body = await readJsonBody(req);
+      const updated = ctx.db.updateSession(sessionId, {
+        ...(typeof body.title === 'string' ? { title: body.title } : {}),
+        ...(typeof body.status === 'string'
+          ? { status: body.status as 'idle' | 'running' | 'awaiting_approval' | 'completed' | 'error' }
+          : {}),
+        ...(body.active_leaf_id !== undefined
+          ? {
+              active_leaf_id:
+                typeof body.active_leaf_id === 'string' ? body.active_leaf_id : null,
+            }
+          : {}),
+        ...(isValidUiMode(body.ui_mode) ? { ui_mode: body.ui_mode } : {}),
+        ...(isValidUiMode(body.uiMode) ? { ui_mode: body.uiMode } : {}),
+        ...(isValidPermissionMode(body.permission_mode)
+          ? { permission_mode: body.permission_mode }
+          : {}),
+        ...(isValidPermissionMode(body.permissionMode)
+          ? { permission_mode: body.permissionMode }
+          : {}),
+        ...(body.model_id !== undefined
+          ? { model_id: typeof body.model_id === 'string' ? body.model_id : null }
+          : body.modelId !== undefined
+            ? { model_id: typeof body.modelId === 'string' ? body.modelId : null }
+            : {}),
+        ...(body.worktree_id !== undefined
+          ? { worktree_id: typeof body.worktree_id === 'string' ? body.worktree_id : null }
+          : {}),
+        ...(body.worktree_path !== undefined
+          ? { worktree_path: typeof body.worktree_path === 'string' ? body.worktree_path : null }
+          : {}),
+      });
+      if (!updated) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      sendJson(res, 200, updated);
+      return true;
+    }
+
+    // POST /api/sessions/:id/worktree (bind existing / create & bind / unbind)
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'worktree') {
+      const sess = ctx.db.getSession(sessionId);
+      if (!sess) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const body = await readJsonBody(req);
+      if (body.unbind === true || body.worktreeId === null) {
+        const updated = ctx.db.updateSession(sessionId, {
+          worktree_id: null,
+          worktree_path: null,
+        });
+        sendJson(res, 200, { session: updated, worktree: null });
+        return true;
+      }
+
+      if (typeof body.worktreeId === 'string' && body.worktreeId.trim()) {
+        const wt = ctx.worktreeManager
+          .listWorktrees()
+          .find((w) => w.id === body.worktreeId);
+        if (!wt) {
+          throw new HttpRequestError(404, `Worktree not found: ${body.worktreeId}`);
+        }
+        const updated = ctx.db.updateSession(sessionId, {
+          worktree_id: wt.id,
+          worktree_path: wt.worktreePath,
+        });
+        sendJson(res, 200, { session: updated, worktree: wt });
+        return true;
+      }
+
+      const space = ctx.db.getSpace(sess.space_id);
+      const baseRepoDir = space?.workspace_path || ctx.config.workspaceDir;
+      const wt = await ctx.worktreeManager.createWorktree({
+        sessionId,
+        workspaceDir: baseRepoDir,
+        ...(typeof body.baseBranch === 'string' && body.baseBranch.trim()
+          ? { baseBranch: body.baseBranch.trim() }
+          : {}),
+        ...(typeof body.branchName === 'string' && body.branchName.trim()
+          ? { branchName: body.branchName.trim() }
+          : {}),
+      });
+      const updated = ctx.db.updateSession(sessionId, {
+        worktree_id: wt.id,
+        worktree_path: wt.worktreePath,
+      });
+      sendJson(res, 201, { session: updated, worktree: wt });
+      return true;
+    }
+
+    // GET /api/sessions/:id/git-diff (uses bound worktree if active, else space root)
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'git-diff') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const dir = ctx.resolveWorkspaceDir(sessionId);
+      const diff = await getWorkspaceGitDiff(dir);
+      sendJson(res, 200, diff);
+      return true;
+    }
+
+    // POST /api/sessions/:id/git-revert
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'git-revert') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const body = await readJsonBody(req);
+      const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : '';
+      if (!filePath) {
+        throw new HttpRequestError(400, 'filePath is required');
+      }
+      try {
+        const result = await revertWorkspaceGitFile(ctx.resolveWorkspaceDir(sessionId), filePath);
+        sendJson(res, 200, result);
+      } catch (err) {
+        if (err instanceof GitDiffError) {
+          throw new HttpRequestError(err.status, err.message);
+        }
+        throw err;
+      }
+      return true;
+    }
+
+    // GET /api/sessions/:id/files (read-only workspace/worktree explorer)
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'files') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const rootDir = ctx.resolveWorkspaceDir(sessionId);
+      const relDir = url.searchParams.get('dir') || '';
+      const { resolved, relNormalized } = resolveSafeWorkspaceChild(rootDir, relDir);
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+        throw new HttpRequestError(404, `Directory not found: ${relNormalized || '.'}`);
+      }
+      const dirents = fs.readdirSync(resolved, { withFileTypes: true });
+      const entries: WorkspaceFileEntry[] = [];
+      for (const d of dirents) {
+        if (SKIPPED_EXPLORER_DIRS.has(d.name)) continue;
+        const entryType = d.isDirectory() ? 'dir' : d.isFile() ? 'file' : null;
+        if (!entryType) continue;
+        const relEntryPath = relNormalized ? `${relNormalized}/${d.name}` : d.name;
+        let size: number | undefined;
+        if (entryType === 'file') {
+          try {
+            size = fs.statSync(path.join(resolved, d.name)).size;
+          } catch {
+            size = undefined;
+          }
+        }
+        entries.push({
+          name: d.name,
+          path: relEntryPath,
+          type: entryType,
+          ...(size !== undefined ? { size } : {}),
+        });
+      }
+      entries.sort((a, b) => {
+        if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+      sendJson(res, 200, {
+        workspacePath: rootDir,
+        dir: relNormalized,
+        entries: entries.slice(0, MAX_EXPLORER_ENTRIES),
+      });
+      return true;
+    }
+
+    // GET /api/sessions/:id/file-content
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'file-content') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const relFile = url.searchParams.get('path') || '';
+      if (!relFile.trim()) {
+        throw new HttpRequestError(400, 'path query param is required');
+      }
+      const rootDir = ctx.resolveWorkspaceDir(sessionId);
+      const { resolved, relNormalized } = resolveSafeWorkspaceChild(rootDir, relFile);
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+        throw new HttpRequestError(404, `File not found: ${relNormalized}`);
+      }
+      const stat = fs.statSync(resolved);
+      const readBytes = Math.min(stat.size, MAX_FILE_VIEW_BYTES);
+      const fd = fs.openSync(resolved, 'r');
+      const buf = Buffer.alloc(readBytes);
+      try {
+        fs.readSync(fd, buf, 0, readBytes, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const isBinary = buf.includes(0);
+      sendJson(res, 200, {
+        path: relNormalized,
+        content: isBinary ? '' : buf.toString('utf8'),
+        size: stat.size,
+        truncated: stat.size > MAX_FILE_VIEW_BYTES,
+        ...(isBinary ? { binary: true } : {}),
+      });
+      return true;
+    }
+
+    // GET /api/sessions/:id/tree
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'tree') {
+      const tree = ctx.sessionTree.getSessionTree(sessionId);
+      const checkpoints = ctx.db.listCheckpoints(sessionId);
+      sendJson(res, 200, {
+        sessionId: tree.sessionId,
+        activeLeafId: tree.activeLeafId,
+        nodes: tree.nodes,
+        checkpoints,
+      });
+      return true;
+    }
+
+    // POST /api/sessions/:id/fork
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'fork') {
+      const body = await readJsonBody(req);
+      const fromMessageId =
+        typeof body.fromMessageId === 'string' ? body.fromMessageId.trim() : '';
+      if (!fromMessageId) {
+        throw new HttpRequestError(400, 'fromMessageId is required');
+      }
+      const branchLabel =
+        typeof body.branchLabel === 'string' ? body.branchLabel : undefined;
+      const result = ctx.sessionTree.forkSession(sessionId, fromMessageId, branchLabel);
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    // POST /api/sessions/:id/select-leaf
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'select-leaf') {
+      const body = await readJsonBody(req);
+      const leafId = typeof body.leafId === 'string' ? body.leafId.trim() : '';
+      if (!leafId) {
+        throw new HttpRequestError(400, 'leafId is required');
+      }
+      const updated = ctx.sessionTree.selectLeaf(sessionId, leafId);
+      sendJson(res, 200, updated);
+      return true;
+    }
+
+    // DELETE /api/sessions/:id/nodes/:nodeId
+    if (method === 'DELETE' && segments.length === 5 && segments[3] === 'nodes') {
+      const nodeId = segments[4];
+      const result = ctx.sessionTree.pruneSubtree(sessionId, nodeId);
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    // POST /api/sessions/:id/send
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'send') {
+      const body = await readJsonBody(req);
+      const content = typeof body.content === 'string' ? body.content : '';
+      const attachments = Array.isArray(body.attachments)
+        ? (body.attachments as AttachmentInput[]).filter(
+            (a) => a && typeof a.name === 'string' && typeof a.mimeType === 'string',
+          )
+        : undefined;
+      if (!content.trim() && (!attachments || attachments.length === 0)) {
+        throw new HttpRequestError(400, 'content or attachments is required');
+      }
+
+      const settings = ctx.getAppSettings();
+      const activeLocale: AppLocale = isValidLocale(body.locale)
+        ? body.locale
+        : (settings.locale ?? 'zh-CN');
+
+      const effectiveContent = content.trim()
+        ? content
+        : activeLocale === 'en'
+          ? `Please analyze the attached file(s): ${attachments!.map((a) => a.name).join(', ')}`
+          : `请结合附件进行分析：${attachments!.map((a) => a.name).join('、')}`;
+      const trimmedContent = effectiveContent.trim();
+
+      if (trimmedContent === '/reload' || trimmedContent.startsWith('/reload ')) {
+        const sess = ctx.db.getSession(sessionId);
+        if (!sess) {
+          throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+        }
+        const workspaceDir = ctx.resolveWorkspaceDir(sessionId);
+        const extensions = await ctx.extensionManager.reload({ sessionId, workspaceDir });
+        const summary =
+          extensions.length > 0
+            ? extensions
+                .map((e) => `${e.name}${e.error ? ` (error: ${e.error})` : ''}`)
+                .join(', ')
+            : activeLocale === 'en'
+              ? 'none'
+              : '无';
+        const summaryText =
+          activeLocale === 'en'
+            ? `Reloaded ${extensions.length} extension(s): ${summary}`
+            : `已重新加载 ${extensions.length} 个扩展：${summary}`;
+        const noteMsg = ctx.sessionTree.appendMessage({
+          sessionId,
+          role: 'system_note',
+          branchLabel: 'reload',
+          content: summaryText,
+        });
+        ctx.emitEvent(sessionId, 'run.finished', {
+          sessionId,
+          status: sess.status === 'running' ? 'running' : 'idle',
+          reloaded: true,
+        });
+        sendJson(res, 200, {
+          accepted: true,
+          mode: 'normal',
+          reloaded: true,
+          extensions,
+          message: noteMsg,
+        });
+        return true;
+      }
+
+      if (trimmedContent.startsWith('/')) {
+        const spaceIdx = trimmedContent.indexOf(' ');
+        const cmdName = (spaceIdx === -1 ? trimmedContent : trimmedContent.slice(0, spaceIdx))
+          .slice(1)
+          .toLowerCase();
+        const argsText = spaceIdx === -1 ? '' : trimmedContent.slice(spaceIdx + 1).trim();
+        const sess = ctx.db.getSession(sessionId);
+        if (!sess) {
+          throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+        }
+
+        if (cmdName === 'help') {
+          const helpMarkdown =
+            activeLocale === 'en'
+              ? [
+                  '### Available Commands',
+                  '- `/plan <goal>` — Generate a reviewable step-by-step plan',
+                  '- `/fork [name]` — Create an isolated branch from the current turn',
+                  '- `/review` — Audit recent code changes and report findings',
+                  '- `/clear` — Reset the active context from root (earlier branches preserved)',
+                  '- `/reload` — Hot-reload workspace local extensions',
+                ].join('\n')
+              : [
+                  '### 可用快捷命令',
+                  '- `/plan <目标>` — 生成可批注的分步实施计划',
+                  '- `/fork [分支名]` — 从当前对话节点新建独立分支',
+                  '- `/review` — 审查当前工作区代码变更并给出检查结论',
+                  '- `/clear` — 开启全新洁净上下文（原分支历史仍保留）',
+                  '- `/reload` — 热重载工作区扩展脚本',
+                ].join('\n');
+          const helpMsg = ctx.sessionTree.appendMessage({
+            sessionId,
+            role: 'system_note',
+            branchLabel: 'help',
+            content: helpMarkdown,
+          });
+          sendJson(res, 200, { accepted: true, mode: 'normal', command: 'help', message: helpMsg });
+          return true;
+        }
+
+        if (cmdName === 'clear') {
+          const updated = ctx.db.updateSession(sessionId, { active_leaf_id: null, status: 'idle' });
+          ctx.emitEvent(sessionId, 'run.finished', { sessionId, status: 'idle', cleared: true });
+          sendJson(res, 200, {
+            accepted: true,
+            mode: 'normal',
+            command: 'clear',
+            session: updated,
+          });
+          return true;
+        }
+
+        if (cmdName === 'fork') {
+          const leafId = sess.active_leaf_id;
+          if (!leafId) {
+            throw new HttpRequestError(
+              400,
+              activeLocale === 'en'
+                ? 'No message nodes available to branch from yet.'
+                : '当前对话暂无消息节点可创建分支',
+            );
+          }
+          const forked = ctx.sessionTree.forkSession(
+            sessionId,
+            leafId,
+            argsText || `branch-${Date.now().toString(36).slice(-4)}`,
+          );
+          ctx.emitEvent(sessionId, 'run.finished', { sessionId, status: 'idle', forked: true });
+          sendJson(res, 200, {
+            accepted: true,
+            mode: 'normal',
+            command: 'fork',
+            fork: forked,
+            message: forked.branchNode,
+          });
+          return true;
+        }
+
+        if (cmdName === 'plan') {
+          const goal =
+            argsText ||
+            sess.title ||
+            (activeLocale === 'en' ? 'Draft task execution plan' : '制定当前任务执行方案');
+          const plan = await ctx.orchestrator.proposePlan(sessionId, goal, undefined, activeLocale);
+          sendJson(res, 200, { accepted: true, mode: 'normal', command: 'plan', plan });
+          return true;
+        }
+
+        if (cmdName === 'review') {
+          const review = await ctx.orchestrator.runCrossReview(sessionId);
+          const reviewMsg = ctx.sessionTree.appendMessage({
+            sessionId,
+            role: 'system_note',
+            branchLabel: 'review',
+            content:
+              activeLocale === 'en'
+                ? `Code Review (${review.reviewerModelId}) [${review.verdict}]: ${review.summary}`
+                : `代码审查 (${review.reviewerModelId}) [${review.verdict}]：${review.summary}`,
+          });
+          sendJson(res, 200, {
+            accepted: true,
+            mode: 'normal',
+            command: 'review',
+            review,
+            message: reviewMsg,
+          });
+          return true;
+        }
+
+        const workspaceDir = ctx.resolveWorkspaceDir(sessionId);
+        const cmdRes = await ctx.extensionManager.runCommand(cmdName, argsText, {
+          sessionId,
+          workspaceDir,
+        });
+        if (cmdRes.found) {
+          const outText = cmdRes.error
+            ? `/${cmdName} error: ${cmdRes.error}`
+            : cmdRes.output || `Command /${cmdName} completed`;
+          const noteMsg = ctx.sessionTree.appendMessage({
+            sessionId,
+            role: 'system_note',
+            branchLabel: cmdName,
+            content: outText,
+          });
+          ctx.emitEvent(sessionId, 'run.finished', {
+            sessionId,
+            status: sess.status === 'running' ? 'running' : 'idle',
+          });
+          sendJson(res, 200, {
+            accepted: true,
+            mode: 'normal',
+            command: cmdName,
+            output: outText,
+            message: noteMsg,
+          });
+          return true;
+        }
+      }
+
+      const mode: SendMode =
+        body.mode === 'inject' || body.mode === 'queue' || body.mode === 'normal'
+          ? body.mode
+          : 'normal';
+      const roleOverride =
+        typeof body.roleOverride === 'string' ? (body.roleOverride as ModelRole) : undefined;
+      const modelOverride =
+        typeof body.modelOverride === 'string' ? body.modelOverride : undefined;
+      const piiRedaction =
+        typeof body.piiRedaction === 'boolean' ? body.piiRedaction : undefined;
+
+      const result = await ctx.agentLoop.sendMessage({
+        sessionId,
+        content: effectiveContent,
+        mode,
+        roleOverride,
+        modelOverride,
+        piiRedaction,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      });
+
+      if (!result.accepted) {
+        const status =
+          result.error === 'DAILY_BUDGET_EXCEEDED'
+            ? 402
+            : result.error?.includes('not found')
+              ? 404
+              : 400;
+        sendJson(res, status, result);
+        return true;
+      }
+
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    // GET /api/sessions/:id/queue
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'queue') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      sendJson(res, 200, ctx.agentLoop.getQueueState(sessionId));
+      return true;
+    }
+
+    // DELETE /api/sessions/:id/queue/:itemId
+    if (method === 'DELETE' && segments.length === 5 && segments[3] === 'queue') {
+      const itemId = segments[4];
+      sendJson(res, 200, { ok: ctx.agentLoop.cancelQueued(sessionId, itemId) });
+      return true;
+    }
+
+    // POST /api/sessions/:id/abort
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'abort') {
+      sendJson(res, 200, { aborted: ctx.agentLoop.abortRun(sessionId) });
+      return true;
+    }
+
+    // GET /api/sessions/:id/plans
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'plans') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      sendJson(res, 200, { plans: ctx.orchestrator.getSessionPlans(sessionId) });
+      return true;
+    }
+
+    // POST /api/sessions/:id/plan
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'plan') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const body = await readJsonBody(req);
+      const goal = typeof body.goal === 'string' ? body.goal.trim() : '';
+      if (!goal) {
+        throw new HttpRequestError(400, 'goal is required');
+      }
+      const modelOverride =
+        typeof body.modelOverride === 'string' ? body.modelOverride : undefined;
+      const locale: AppLocale = isValidLocale(body.locale)
+        ? body.locale
+        : (ctx.getAppSettings().locale ?? 'zh-CN');
+      const plan = await ctx.orchestrator.proposePlan(sessionId, goal, modelOverride, locale);
+      sendJson(res, 200, plan);
+      return true;
+    }
+
+    // POST /api/sessions/:id/plan/annotate
+    if (
+      method === 'POST' &&
+      segments.length === 5 &&
+      segments[3] === 'plan' &&
+      segments[4] === 'annotate'
+    ) {
+      const body = await readJsonBody(req);
+      const planId = typeof body.planId === 'string' ? body.planId.trim() : '';
+      const stepId = typeof body.stepId === 'string' ? body.stepId.trim() : String(body.stepId ?? '');
+      const note = typeof body.note === 'string' ? body.note : '';
+      if (!planId || !stepId) {
+        throw new HttpRequestError(400, 'planId and stepId are required');
+      }
+      const plan = ctx.orchestrator.annotatePlanStep(sessionId, planId, stepId, note);
+      sendJson(res, 200, plan);
+      return true;
+    }
+
+    // POST /api/sessions/:id/plan/step
+    if (
+      method === 'POST' &&
+      segments.length === 5 &&
+      segments[3] === 'plan' &&
+      segments[4] === 'step'
+    ) {
+      const body = await readJsonBody(req);
+      const planId = typeof body.planId === 'string' ? body.planId.trim() : '';
+      const stepId = typeof body.stepId === 'string' ? body.stepId.trim() : String(body.stepId ?? '');
+      const rawStatus = body.status;
+      const validStatuses = new Set(['pending', 'approved', 'revised', 'completed', 'skipped']);
+      if (!planId || !stepId || typeof rawStatus !== 'string' || !validStatuses.has(rawStatus)) {
+        throw new HttpRequestError(400, 'Valid planId, stepId, and status are required');
+      }
+      const plan = ctx.orchestrator.updatePlanStepStatus(
+        sessionId,
+        planId,
+        stepId,
+        rawStatus as NonNullable<PlanStep['status']>,
+      );
+      sendJson(res, 200, plan);
+      return true;
+    }
+
+    // POST /api/sessions/:id/plan/approve
+    if (
+      method === 'POST' &&
+      segments.length === 5 &&
+      segments[3] === 'plan' &&
+      segments[4] === 'approve'
+    ) {
+      const body = await readJsonBody(req);
+      const planId = typeof body.planId === 'string' ? body.planId.trim() : '';
+      if (!planId) {
+        throw new HttpRequestError(400, 'planId is required');
+      }
+      const mode: 'execute' | 'revise' = body.mode === 'revise' ? 'revise' : 'execute';
+      const plan = await ctx.orchestrator.approvePlan(sessionId, planId, mode);
+      sendJson(res, 200, plan);
+      return true;
+    }
+
+    // POST /api/sessions/:id/handoff/draft
+    if (
+      method === 'POST' &&
+      segments.length === 5 &&
+      segments[3] === 'handoff' &&
+      segments[4] === 'draft'
+    ) {
+      const body = await readJsonBody(req);
+      const target =
+        typeof body.suggestedTargetModelId === 'string'
+          ? body.suggestedTargetModelId
+          : undefined;
+      const draft = await ctx.handoff.draftHandoff(sessionId, target);
+      sendJson(res, 200, draft);
+      return true;
+    }
+
+    // POST /api/sessions/:id/handoff/commit
+    if (
+      method === 'POST' &&
+      segments.length === 5 &&
+      segments[3] === 'handoff' &&
+      segments[4] === 'commit'
+    ) {
+      const body = await readJsonBody(req);
+      const markdown = typeof body.markdown === 'string' ? body.markdown : '';
+      if (!markdown.trim()) {
+        throw new HttpRequestError(400, 'markdown is required');
+      }
+      const committed = ctx.handoff.commitHandoff({
+        sourceSessionId: sessionId,
+        markdown,
+        targetModelId: typeof body.targetModelId === 'string' ? body.targetModelId : undefined,
+        targetSpaceId: typeof body.targetSpaceId === 'string' ? body.targetSpaceId : undefined,
+        title: typeof body.title === 'string' ? body.title : undefined,
+      });
+      sendJson(res, 201, committed);
+      return true;
+    }
+
+    // POST /api/sessions/:id/review
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'review') {
+      const body = await readJsonBody(req);
+      const reviewerModelId =
+        typeof body.reviewerModelId === 'string' ? body.reviewerModelId : undefined;
+      const review = await ctx.orchestrator.runCrossReview(sessionId, reviewerModelId);
+      sendJson(res, 200, review);
+      return true;
+    }
+
+    // GET /api/sessions/:id/checkpoints
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'checkpoints') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      sendJson(res, 200, { checkpoints: ctx.db.listCheckpoints(sessionId) });
+      return true;
+    }
+
+    // GET /api/sessions/:id/artifacts
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'artifacts') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      sendJson(res, 200, { artifacts: ctx.db.listArtifacts(sessionId) });
+      return true;
+    }
+
+    // POST /api/sessions/:id/artifacts
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'artifacts') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const body = await readJsonBody(req);
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      const html = typeof body.html === 'string' ? body.html : '';
+      if (!title || !html) {
+        throw new HttpRequestError(400, 'Both title and html are required');
+      }
+      const rawCat = typeof body.category === 'string' ? body.category.trim() : 'web';
+      const category: ArtifactCategory = VALID_ARTIFACT_CATEGORIES.has(rawCat as ArtifactCategory)
+        ? (rawCat as ArtifactCategory)
+        : 'web';
+
+      const existing = ctx.db.listArtifacts(sessionId);
+      const stepIndex = existing.length + 1;
+      const artifactId = `art_${crypto.randomUUID().slice(0, 10)}`;
+      const artifactsDir = path.join(ctx.config.dataDir, 'artifacts', sessionId);
+      await fs.promises.mkdir(artifactsDir, { recursive: true });
+      const entryFile = path.join(artifactsDir, `${artifactId}.html`);
+      await fs.promises.writeFile(entryFile, html, 'utf8');
+
+      const artifact = ctx.db.createArtifact({
+        id: artifactId,
+        session_id: sessionId,
+        title,
+        category,
+        entry_file: entryFile,
+        step_index: stepIndex,
+        step_caption:
+          typeof body.stepCaption === 'string' && body.stepCaption.trim()
+            ? body.stepCaption.trim()
+            : `Step ${stepIndex}: ${title}`,
+        snapshot_path: null,
+      });
+
+      ctx.emitEvent(sessionId, 'artifact.updated', { artifact });
+      sendJson(res, 201, artifact);
+      return true;
+    }
+  }
+
+  // POST /api/arena/run
+  if (method === 'POST' && pathname === '/api/arena/run') {
+    const body = await readJsonBody(req);
+    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    const modelIds = Array.isArray(body.modelIds)
+      ? body.modelIds.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+      : [];
+    if (!prompt.trim() || modelIds.length === 0) {
+      throw new HttpRequestError(400, 'prompt and non-empty modelIds are required');
+    }
+    const arenaReq: ArenaRunRequest = {
+      prompt,
+      modelIds,
+      blind: Boolean(body.blind),
+      ...(typeof body.judgeModelId === 'string' && body.judgeModelId.trim()
+        ? { judgeModelId: body.judgeModelId.trim() }
+        : {}),
+      ...(typeof body.sessionId === 'string' && body.sessionId.trim()
+        ? { sessionId: body.sessionId.trim() }
+        : {}),
+      ...(typeof body.systemPrompt === 'string' && body.systemPrompt.trim()
+        ? { systemPrompt: body.systemPrompt }
+        : {}),
+    };
+    const result = await ctx.orchestrator.runArena(arenaReq);
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  // GET /api/approvals
+  if (method === 'GET' && pathname === '/api/approvals') {
+    const sessionId = url.searchParams.get('sessionId') || undefined;
+    const statusParam = url.searchParams.get('status') || undefined;
+    const status: ApprovalStatus | undefined =
+      statusParam === 'pending' || statusParam === 'approved' || statusParam === 'rejected'
+        ? statusParam
+        : undefined;
+    sendJson(res, 200, { approvals: ctx.db.listApprovals(sessionId, status) });
+    return true;
+  }
+
+  // POST /api/approvals/:id/decide
+  if (
+    method === 'POST' &&
+    segments.length === 4 &&
+    segments[1] === 'approvals' &&
+    segments[3] === 'decide'
+  ) {
+    const approvalId = segments[2];
+    const body = await readJsonBody(req);
+    const decision = body.decision;
+    if (decision !== 'approved' && decision !== 'rejected') {
+      throw new HttpRequestError(400, "decision must be 'approved' or 'rejected'");
+    }
+    const note = typeof body.note === 'string' ? body.note : undefined;
+    const updated = ctx.safetyGuard.decideApproval(approvalId, decision, note);
+    sendJson(res, 200, updated);
+    return true;
+  }
+
+  // POST /api/checkpoints/:id/undo
+  if (
+    method === 'POST' &&
+    segments.length === 4 &&
+    segments[1] === 'checkpoints' &&
+    segments[3] === 'undo'
+  ) {
+    const checkpointId = segments[2];
+    const result = ctx.sessionTree.undoCheckpoint(checkpointId);
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  // POST /api/artifacts/:id/snapshot
+  if (
+    method === 'POST' &&
+    segments.length === 4 &&
+    segments[1] === 'artifacts' &&
+    segments[3] === 'snapshot'
+  ) {
+    const artifactId = segments[2];
+    const artifact = ctx.db.getArtifact(artifactId);
+    if (!artifact) {
+      throw new HttpRequestError(404, `Artifact not found: ${artifactId}`);
+    }
+
+    const boundHost = ctx.getBoundHost();
+    const boundPort = ctx.getBoundPort();
+    const connectHost = boundHost === '0.0.0.0' || boundHost === '::' ? '127.0.0.1' : boundHost;
+    const targetUrl =
+      boundPort > 0
+        ? `http://${connectHost}:${boundPort}/sandbox/${encodeURIComponent(artifact.id)}?token=${encodeURIComponent(ctx.token)}`
+        : pathToFileURL(path.resolve(artifact.entry_file)).href;
+
+    const shot = await captureScreenshot({
+      url: targetUrl,
+      outputDir: path.join(ctx.config.dataDir, 'snapshots'),
+      title: artifact.title,
+      timeoutMs: 8000,
+    });
+
+    const updated = ctx.db.updateArtifactSnapshot(artifact.id, shot.filePath) ?? artifact;
+    ctx.emitEvent(updated.session_id, 'artifact.updated', { artifact: updated });
+    sendJson(res, 200, { artifact: updated, snapshot: shot });
+    return true;
+  }
+
+  return false;
+}

@@ -1,33 +1,58 @@
 import React, { useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Loader2, Terminal, Wrench, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Loader2,
+  Terminal,
+  Wrench,
+  XCircle,
+} from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 
 export interface CommandBlockProps {
   command: string;
+  output?: string;
   exitCode?: number;
   durationMs?: number;
-  output?: string;
   running?: boolean;
   onAskFix?: (command: string, exitCode: number, output: string) => void;
 }
 
 export const CommandBlock: React.FC<CommandBlockProps> = ({
   command,
+  output = '',
   exitCode,
   durationMs,
-  output = '',
   running = false,
   onAskFix,
 }) => {
-  const isFailure = !running && exitCode !== undefined && exitCode !== 0;
-  const [expanded, setExpanded] = useState(isFailure);
+  const { locale, t } = useI18n();
+  const [expanded, setExpanded] = useState(
+    running || (exitCode !== undefined && exitCode !== 0),
+  );
+  const [copied, setCopied] = useState(false);
+
+  const isFailed = !running && exitCode !== undefined && exitCode !== 0;
+
+  const handleCopyCommand = () => {
+    navigator.clipboard?.writeText(command).catch(() => {});
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1400);
+  };
 
   return (
-    <div className="my-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-      <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+    <div
+      className={`mt-2 rounded-xl border overflow-hidden text-xs bg-[var(--bg-surface)] ${
+        isFailed ? 'border-[var(--status-danger)]/55' : 'border-[var(--border-subtle)]'
+      }`}
+    >
+      <div className="px-3 py-2 flex items-center justify-between gap-2 bg-[var(--bg-elevated)]/60">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer hover:text-[var(--fg-primary)]"
+          className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
         >
           {expanded ? (
             <ChevronDown className="w-3.5 h-3.5 text-[var(--fg-muted)] shrink-0" strokeWidth={1.5} />
@@ -35,53 +60,76 @@ export const CommandBlock: React.FC<CommandBlockProps> = ({
             <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-muted)] shrink-0" strokeWidth={1.5} />
           )}
           <Terminal className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
-          <span className="omni-mono truncate text-[var(--fg-primary)]">{command}</span>
+          <code className="omni-mono text-[11.5px] text-[var(--fg-primary)] truncate">
+            {command || (locale === 'en' ? '(empty command)' : '(空命令)')}
+          </code>
         </button>
 
-        <div className="flex items-center gap-2 shrink-0 tabular-nums">
-          {durationMs !== undefined && (
-            <span className="text-[11px] text-[var(--fg-muted)]">
-              {durationMs >= 1000 ? `${(durationMs / 1000).toFixed(2)}s` : `${durationMs}ms`}
-            </span>
+        <div className="flex items-center gap-1.5 shrink-0 tabular-nums text-[11px]">
+          {durationMs !== undefined && durationMs > 0 && (
+            <span className="text-[var(--fg-muted)] omni-mono">{durationMs}ms</span>
           )}
+
           {running ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[11px] bg-[var(--accent-soft)] text-[var(--accent)]">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] text-[var(--accent)]">
               <Loader2 className="w-3 h-3 animate-spin" strokeWidth={1.5} />
-              <span>运行中</span>
+              <span>{t.common.running}</span>
+            </span>
+          ) : isFailed ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)]">
+              <XCircle className="w-3 h-3" strokeWidth={1.5} />
+              <span>{locale === 'en' ? `exit ${exitCode}` : `退出 ${exitCode}`}</span>
             </span>
           ) : exitCode !== undefined ? (
-            <span
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-medium omni-mono ${
-                exitCode === 0
-                  ? 'bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]'
-                  : 'bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-[var(--status-danger)]'
-              }`}
-            >
-              {exitCode === 0 ? (
-                <Check className="w-3 h-3" strokeWidth={1.5} />
-              ) : (
-                <X className="w-3 h-3" strokeWidth={1.5} />
-              )}
-              <span>{exitCode}</span>
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]">
+              <Check className="w-3 h-3" strokeWidth={1.5} />
+              <span>{t.common.done}</span>
             </span>
           ) : null}
+
+          <button
+            type="button"
+            onClick={handleCopyCommand}
+            title={t.chat.copyMessage}
+            aria-label={t.chat.copyMessage}
+            className="p-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            {copied ? (
+              <Check className="w-3 h-3 text-[var(--status-ok)]" strokeWidth={1.5} />
+            ) : (
+              <Copy className="w-3 h-3" strokeWidth={1.5} />
+            )}
+          </button>
         </div>
       </div>
 
       {expanded && (
-        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-          <pre className="p-3 text-xs omni-mono text-[var(--fg-primary)] max-h-72 overflow-auto whitespace-pre-wrap break-all m-0 leading-relaxed">
-            {output || '(无标准输出)'}
-          </pre>
-          {isFailure && onAskFix && (
-            <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex justify-end">
+        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 space-y-2">
+          {output ? (
+            <pre className="omni-mono text-[11px] leading-relaxed text-[var(--fg-primary)] whitespace-pre-wrap break-all max-h-64 overflow-y-auto m-0">
+              {output}
+            </pre>
+          ) : (
+            <div className="text-[11px] text-[var(--fg-muted)]">
+              {running
+                ? locale === 'en'
+                  ? 'Waiting for command output...'
+                  : '等待命令输出...'
+                : locale === 'en'
+                  ? '(no output)'
+                  : '(无输出)'}
+            </div>
+          )}
+
+          {isFailed && onAskFix && (
+            <div className="pt-1 flex justify-end">
               <button
                 type="button"
                 onClick={() => onAskFix(command, exitCode ?? 1, output)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-[var(--status-danger)] border border-[var(--status-danger)]/40 hover:opacity-90 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/40 hover:opacity-90 text-[11px] font-medium cursor-pointer"
               >
-                <Wrench className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>让模型分析并修复</span>
+                <Wrench className="w-3 h-3" strokeWidth={1.5} />
+                <span>{locale === 'en' ? 'Ask AI to Fix' : '交给 AI 分析修复'}</span>
               </button>
             </div>
           )}

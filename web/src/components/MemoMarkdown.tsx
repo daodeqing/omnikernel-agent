@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 
 /**
  * Splits Markdown into stable block chunks so finalized blocks remain frozen
@@ -152,6 +153,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 }
 
 const FencedCodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -174,7 +176,7 @@ const FencedCodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code 
           ) : (
             <Copy className="w-3 h-3" strokeWidth={1.5} />
           )}
-          <span>{copied ? '已复制' : '复制'}</span>
+          <span>{copied ? t.chat.copiedMessage : t.chat.copyMessage}</span>
         </button>
       </div>
       <pre className="p-3.5 overflow-x-auto text-[12.5px] leading-[1.6] omni-mono text-[var(--fg-primary)] m-0">
@@ -320,13 +322,14 @@ export interface MemoMarkdownProps {
 
 export const MemoMarkdown: React.FC<MemoMarkdownProps> = React.memo(
   ({ content, streaming = false, className = '' }) => {
+    const { t } = useI18n();
     const blocks = useMemo(() => splitMarkdownBlocks(content), [content]);
 
     if (blocks.length === 0) {
       return streaming ? (
         <span className="inline-flex items-center gap-1.5 text-xs text-[var(--fg-muted)]">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
-          <span>思考与生成中...</span>
+          <span>{t.chat.generating}</span>
         </span>
       ) : null;
     }

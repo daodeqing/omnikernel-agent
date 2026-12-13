@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { MessageRecord, SessionInboxItem, SpaceRecord } from '../../../src/types';
+import { localizeDefaultName, useI18n, type AppLocale } from '../lib/i18n';
 
 export interface InboxTreeSidebarProps {
   activeSpace?: SpaceRecord;
@@ -37,23 +38,96 @@ export interface InboxTreeSidebarProps {
 
 interface TreeItem {
   node: MessageRecord;
+  label: string;
+  badgeText?: string;
   depth: number;
   hasChildren: boolean;
   isBranchStart: boolean;
 }
 
-function buildFlattenedTree(nodes: MessageRecord[]): TreeItem[] {
-  const byParent = new Map<string, MessageRecord[]>();
-  const idSet = new Set(nodes.map((n) => n.id));
-  const roots: MessageRecord[] = [];
+function isMeaningfulTreeNode(node: MessageRecord): boolean {
+  if (node.role === 'tool' || node.role === 'system_note') return false;
+  if (node.branch_label) return true;
+  if (node.role === 'plan') return true;
+  const trimmed = (node.content || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('{') && (trimmed.includes('"activated"') || trimmed.includes('"artifactId"'))) {
+    return false;
+  }
+  return node.role === 'user' || node.role === 'assistant';
+}
 
-  for (const node of nodes) {
-    if (!node.parent_id || !idSet.has(node.parent_id)) {
+function formatTreeNodeLabel(node: MessageRecord, locale: AppLocale, planPrefix: string): string {
+  const trimmed = (node.content || '').trim();
+  if (node.role === 'plan') {
+    try {
+      const parsed = JSON.parse(trimmed) as { title?: unknown };
+      if (typeof parsed?.title === 'string' && parsed.title.trim()) {
+        return `${planPrefix}：${parsed.title.trim()}`;
+      }
+    } catch {
+      // ignore parse failure
+    }
+    return planPrefix;
+  }
+  const clean = trimmed
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (clean) return clean.slice(0, 64);
+  if (node.branch_label) {
+    return node.branch_label;
+  }
+  return locale === 'en' ? 'Message' : '消息';
+}
+
+function localizePreview(preview: string | undefined, locale: AppLocale, planWord: string): string | undefined {
+  if (!preview) return undefined;
+  const trimmed = preview.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('{') && (trimmed.includes('"id"') || trimmed.includes('"artifactId"') || trimmed.includes('"activated"'))) {
+    return undefined;
+  }
+  if (trimmed.startsWith('方案：') && locale === 'en') {
+    return `${planWord}: ${trimmed.slice(3)}`;
+  }
+  return trimmed;
+}
+
+function buildFlattenedTree(
+  nodes: MessageRecord[],
+  locale: AppLocale,
+  planPrefix: string,
+): TreeItem[] {
+  const rawMap = new Map<string, MessageRecord>();
+  for (const n of nodes) rawMap.set(n.id, n);
+
+  const visibleNodes = nodes.filter(isMeaningfulTreeNode);
+  const visibleIds = new Set(visibleNodes.map((n) => n.id));
+
+  const findVisibleParent = (node: MessageRecord): string | null => {
+    let cursor = node.parent_id;
+    const seen = new Set<string>();
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      if (visibleIds.has(cursor)) return cursor;
+      cursor = rawMap.get(cursor)?.parent_id ?? null;
+    }
+    return null;
+  };
+
+  const byParent = new Map<string, MessageRecord[]>();
+  const roots: MessageRecord[] = [];
+  for (const node of visibleNodes) {
+    const vp = findVisibleParent(node);
+    if (!vp) {
       roots.push(node);
     } else {
-      const arr = byParent.get(node.parent_id) ?? [];
+      const arr = byParent.get(vp) ?? [];
       arr.push(node);
-      byParent.set(node.parent_id, arr);
+      byParent.set(vp, arr);
     }
   }
 
@@ -67,6 +141,8 @@ function buildFlattenedTree(nodes: MessageRecord[]): TreeItem[] {
     const children = byParent.get(node.id) ?? [];
     result.push({
       node,
+      label: formatTreeNodeLabel(node, locale, planPrefix),
+      badgeText: node.role === 'user' ? (locale === 'en' ? 'You' : '我') : node.role === 'plan' ? planPrefix : undefined,
       depth,
       hasChildren: children.length > 0,
       isBranchStart: siblingCount > 1 || Boolean(node.branch_label),
@@ -97,21 +173,6 @@ function statusDotClass(status: SessionInboxItem['status']): string {
   }
 }
 
-function statusLabel(status: SessionInboxItem['status']): string {
-  switch (status) {
-    case 'running':
-      return '运行中';
-    case 'awaiting_approval':
-      return '待审批';
-    case 'completed':
-      return '已完成';
-    case 'error':
-      return '异常';
-    default:
-      return '空闲';
-  }
-}
-
 export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   activeSpace,
   sessions,
@@ -130,6 +191,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   compactRail = false,
   onExpandRail,
 }) => {
+  const { locale, t } = useI18n();
   const [inboxOpen, setInboxOpen] = useState(true);
   const [treeOpen, setTreeOpen] = useState(true);
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -139,18 +201,36 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
 
-  const treeItems = useMemo(() => buildFlattenedTree(nodes), [nodes]);
+  const statusLabel = (status: SessionInboxItem['status']): string => {
+    switch (status) {
+      case 'running':
+        return t.sidebar.statusRunning;
+      case 'awaiting_approval':
+        return t.sidebar.statusApproval;
+      case 'completed':
+        return t.sidebar.statusCompleted;
+      case 'error':
+        return t.sidebar.statusError;
+      default:
+        return t.sidebar.statusIdle;
+    }
+  };
+
+  const treeItems = useMemo(
+    () => buildFlattenedTree(nodes, locale, t.sidebar.branchLabelPlan),
+    [nodes, locale, t.sidebar.branchLabelPlan],
+  );
   const memoryText = memoryDraft ?? activeSpace?.memory_bank_md ?? '';
 
   const filteredSessions = useMemo(() => {
     const q = sessionFilter.trim().toLowerCase();
     if (!q) return sessions;
-    return sessions.filter(
-      (s) =>
-        s.title.toLowerCase().includes(q) ||
-        (s.last_message_preview && s.last_message_preview.toLowerCase().includes(q)),
-    );
-  }, [sessions, sessionFilter]);
+    return sessions.filter((s) => {
+      const displayTitle = localizeDefaultName(s.title, locale).toLowerCase();
+      const preview = localizePreview(s.last_message_preview, locale, t.sidebar.branchLabelPlan);
+      return displayTitle.includes(q) || Boolean(preview && preview.toLowerCase().includes(q));
+    });
+  }, [sessions, sessionFilter, locale, t.sidebar.branchLabelPlan]);
 
   const commitRename = async () => {
     if (!editingSessionId || !onRenameSession) {
@@ -181,8 +261,8 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
         <button
           type="button"
           onClick={onCreateSession}
-          title="新建任务"
-          aria-label="新建任务"
+          title={t.sidebar.newChat}
+          aria-label={t.sidebar.newChat}
           className="w-9 h-9 rounded-[var(--radius-md)] bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center cursor-pointer hover:opacity-90 transition-opacity"
         >
           <Plus className="w-4 h-4" strokeWidth={1.5} />
@@ -190,44 +270,47 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
         <button
           type="button"
           onClick={onOpenCommandPalette}
-          title="命令面板 (Ctrl+K)"
-          aria-label="打开命令面板"
+          title={t.topbar.commandPalette}
+          aria-label={t.topbar.commandPalette}
           className="w-9 h-9 rounded-[var(--radius-md)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] flex items-center justify-center cursor-pointer transition-colors"
         >
           <Command className="w-4 h-4" strokeWidth={1.5} />
         </button>
         <div className="w-6 border-t border-[var(--border-subtle)] my-0.5" />
         <div className="flex-1 w-full overflow-y-auto flex flex-col items-center gap-1.5 px-1">
-          {sessions.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => onSelectSession(s.id)}
-              title={`${s.title} (${statusLabel(s.status)})`}
-              className={`relative w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center text-xs font-medium border cursor-pointer transition-colors ${
-                s.id === activeSessionId
-                  ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'border-transparent bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--border-subtle)]'
-              }`}
-            >
-              <span>{s.title.slice(0, 1).toUpperCase()}</span>
-              <span
-                className={`absolute bottom-0.5 right-0.5 w-2 h-2 rounded-full ${statusDotClass(s.status)}`}
-              />
-              {(s.pending_approvals ?? 0) > 0 && (
-                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[var(--status-warn)] text-[var(--bg-canvas)] text-[9px] leading-3.5 font-semibold">
-                  {s.pending_approvals}
-                </span>
-              )}
-            </button>
-          ))}
+          {sessions.map((s) => {
+            const displayTitle = localizeDefaultName(s.title, locale);
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => onSelectSession(s.id)}
+                title={`${displayTitle} (${statusLabel(s.status)})`}
+                className={`relative w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center text-xs font-medium border cursor-pointer transition-colors ${
+                  s.id === activeSessionId
+                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-transparent bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--border-subtle)]'
+                }`}
+              >
+                <span>{displayTitle.slice(0, 1).toUpperCase()}</span>
+                <span
+                  className={`absolute bottom-0.5 right-0.5 w-2 h-2 rounded-full ${statusDotClass(s.status)}`}
+                />
+                {(s.pending_approvals ?? 0) > 0 && (
+                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[var(--status-warn)] text-[var(--bg-canvas)] text-[9px] leading-3.5 font-semibold">
+                    {s.pending_approvals}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
         {onExpandRail && (
           <button
             type="button"
             onClick={onExpandRail}
-            title="展开收件箱与分叉树 (Alt+1)"
-            aria-label="展开收件箱与分叉树"
+            title={t.sidebar.expandRail}
+            aria-label={t.sidebar.expandRail}
             className="w-9 h-9 rounded-[var(--radius-md)] border border-[var(--border-subtle)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] flex items-center justify-center cursor-pointer transition-colors"
           >
             <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
@@ -247,13 +330,13 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-md)] text-xs font-medium bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--fg-primary)] hover:border-[var(--accent)]/50 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-          <span>新建任务</span>
+          <span>{t.sidebar.newChat}</span>
         </button>
         <button
           type="button"
           onClick={onOpenCommandPalette}
-          title="打开全局命令面板 (Ctrl+K)"
-          aria-label="打开全局命令面板"
+          title={t.topbar.commandPalette}
+          aria-label={t.topbar.commandPalette}
           className="inline-flex items-center gap-1 px-2 py-1.5 rounded-[var(--radius-md)] text-[11px] omni-mono border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
         >
           <span>Ctrl+K</span>
@@ -261,14 +344,16 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
-        {/* Section 1: Agent Manager Inbox */}
+        {/* Section 1: Chats */}
         <section className="p-2.5">
           <button
             type="button"
             onClick={() => setInboxOpen((v) => !v)}
             className="w-full flex items-center justify-between text-[11px] font-medium text-[var(--fg-muted)] hover:text-[var(--fg-primary)] py-1 px-1 cursor-pointer transition-colors"
           >
-            <span>任务收件箱 ({sessions.length})</span>
+            <span>
+              {t.sidebar.chats} ({sessions.length})
+            </span>
             {inboxOpen ? (
               <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
             ) : (
@@ -287,15 +372,15 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                     type="text"
                     value={sessionFilter}
                     onChange={(e) => setSessionFilter(e.target.value)}
-                    placeholder="过滤会话..."
-                    aria-label="过滤会话列表"
+                    placeholder={t.sidebar.filterPlaceholder}
+                    aria-label={t.sidebar.filterPlaceholder}
                     className="w-full pl-7 pr-6 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   {sessionFilter && (
                     <button
                       type="button"
                       onClick={() => setSessionFilter('')}
-                      aria-label="清空会话过滤"
+                      aria-label={t.common.close}
                       className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
                     >
                       <X className="w-3 h-3" strokeWidth={1.5} />
@@ -306,19 +391,24 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
 
               {filteredSessions.length === 0 ? (
                 <div className="px-2 py-3 text-[11px] text-[var(--fg-muted)] text-center">
-                  无匹配会话
+                  {t.sidebar.noMatches}
                 </div>
               ) : (
                 filteredSessions.map((s) => {
                   const active = s.id === activeSessionId;
                   const isEditing = editingSessionId === s.id;
+                  const displayTitle = localizeDefaultName(s.title, locale);
+                  const cleanPreview = localizePreview(
+                    s.last_message_preview,
+                    locale,
+                    t.sidebar.branchLabelPlan,
+                  );
+
                   return (
                     <div
                       key={s.id}
                       className={`group rounded-[var(--radius-md)] transition-colors ${
-                        active
-                          ? 'bg-[var(--bg-elevated)]'
-                          : 'hover:bg-[var(--bg-hover)]'
+                        active ? 'bg-[var(--bg-elevated)]' : 'hover:bg-[var(--bg-hover)]'
                       }`}
                     >
                       {isEditing ? (
@@ -337,13 +427,13 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                             onKeyDown={(e) => {
                               if (e.key === 'Escape') setEditingSessionId(null);
                             }}
-                            aria-label="重命名会话标题"
+                            aria-label={t.sidebar.renameChat}
                             className="flex-1 min-w-0 px-2 py-0.5 text-xs rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none"
                           />
                           <button
                             type="submit"
-                            title="保存标题"
-                            aria-label="保存标题"
+                            title={t.common.save}
+                            aria-label={t.common.save}
                             className="p-1 text-[var(--status-ok)] cursor-pointer"
                           >
                             <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -351,8 +441,8 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                           <button
                             type="button"
                             onClick={() => setEditingSessionId(null)}
-                            title="取消"
-                            aria-label="取消重命名"
+                            title={t.common.cancel}
+                            aria-label={t.common.cancel}
                             className="p-1 text-[var(--fg-muted)] cursor-pointer"
                           >
                             <X className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -377,7 +467,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                                       : 'text-[var(--fg-primary)]/85'
                                   }`}
                                 >
-                                  {s.title}
+                                  {displayTitle}
                                 </span>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
@@ -391,9 +481,12 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                                 </span>
                               </div>
                             </div>
-                            {s.last_message_preview && (
-                              <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] truncate pl-3.5">
-                                {s.last_message_preview}
+                            {cleanPreview && (
+                              <div
+                                data-testid="session-preview"
+                                className="mt-0.5 text-[11px] text-[var(--fg-muted)] truncate pl-3.5"
+                              >
+                                {cleanPreview}
                               </div>
                             )}
                           </button>
@@ -403,12 +496,12 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                               {onRenameSession && (
                                 <button
                                   type="button"
-                                  title="重命名会话"
-                                  aria-label={`重命名会话 ${s.title}`}
+                                  title={t.sidebar.renameChat}
+                                  aria-label={t.sidebar.renameChat}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setEditingSessionId(s.id);
-                                    setEditingTitle(s.title);
+                                    setEditingTitle(displayTitle);
                                   }}
                                   className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--accent)] cursor-pointer"
                                 >
@@ -418,8 +511,8 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                               {onDeleteSession && (
                                 <button
                                   type="button"
-                                  title="删除会话"
-                                  aria-label={`删除会话 ${s.title}`}
+                                  title={t.sidebar.deleteChat}
+                                  aria-label={`${t.sidebar.deleteChat} ${displayTitle}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     void onDeleteSession(s.id);
@@ -441,7 +534,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           )}
         </section>
 
-        {/* Section 2: Pi Session Tree (/fork) */}
+        {/* Section 2: Purified Branches Tree */}
         <section className="p-2.5">
           <button
             type="button"
@@ -450,7 +543,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           >
             <span className="inline-flex items-center gap-1.5">
               <GitBranch className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-              <span>会话分叉树 (/fork)</span>
+              <span>{t.sidebar.branches}</span>
             </span>
             {treeOpen ? (
               <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -460,86 +553,72 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           </button>
 
           {treeOpen && (
-            <div className="mt-1.5 space-y-0.5">
+            <div className="mt-1.5 space-y-0.5" data-testid="branch-tree">
               {treeItems.length === 0 ? (
-                <div className="text-xs text-[var(--fg-muted)] py-2 px-1">
-                  尚无消息节点，发送首条指令开始建树。
+                <div className="px-2 py-3 text-[11px] text-[var(--fg-muted)]">
+                  {t.sidebar.noBranchNodes}
                 </div>
               ) : (
-                treeItems.map(({ node, depth, isBranchStart }) => {
+                treeItems.map(({ node, label, badgeText, depth, isBranchStart }) => {
                   const isActiveLeaf = node.id === activeLeafId;
-                  const snippet =
-                    node.branch_label ||
-                    node.content.replace(/\s+/g, ' ').slice(0, 30) ||
-                    `[${node.role}]`;
                   return (
                     <div
                       key={node.id}
-                      style={{ paddingLeft: `${Math.min(depth, 5) * 12 + 6}px` }}
-                      className={`group relative flex items-center justify-between gap-1 py-1 pr-1 rounded-[var(--radius-sm)] text-xs transition-colors ${
+                      data-testid="branch-node"
+                      className={`group flex items-center gap-1.5 px-1.5 py-1 rounded-[var(--radius-sm)] text-[11px] transition-colors ${
                         isActiveLeaf
-                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                          : 'hover:bg-[var(--bg-hover)] text-[var(--fg-primary)]'
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                          : 'hover:bg-[var(--bg-hover)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
                       }`}
+                      style={{ paddingLeft: `${8 + depth * 12}px` }}
                     >
-                      {depth > 0 && (
-                        <span
-                          aria-hidden="true"
-                          style={{ left: `${Math.min(depth, 5) * 12 - 1}px` }}
-                          className="absolute top-0 bottom-0 w-px bg-[var(--border-subtle)]"
-                        />
-                      )}
                       <button
                         type="button"
                         onClick={() => onSelectLeaf(node.id)}
-                        title={`切换到节点 ${node.role}: ${node.content.slice(0, 80)}`}
-                        className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                        className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
                       >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 border ${
-                            isActiveLeaf
-                              ? 'bg-[var(--accent)] border-[var(--accent)]'
-                              : isBranchStart
-                                ? 'bg-[var(--status-info)] border-[var(--status-info)]'
-                                : 'bg-[var(--bg-canvas)] border-[var(--fg-muted)]'
-                          }`}
-                        />
-                        <span className="text-[10px] uppercase omni-mono text-[var(--fg-muted)] shrink-0">
-                          {node.role === 'user'
-                            ? 'U'
-                            : node.role === 'assistant'
-                              ? 'A'
-                              : node.role === 'tool'
-                                ? 'T'
+                        {isActiveLeaf ? (
+                          <Star className="w-3 h-3 shrink-0 fill-current" strokeWidth={1.5} />
+                        ) : (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              node.role === 'user'
+                                ? 'bg-[var(--accent)]'
                                 : node.role === 'plan'
-                                  ? 'P'
-                                  : 'N'}
-                        </span>
-                        <span className="truncate">{snippet}</span>
-                        {isActiveLeaf && (
-                          <Star
-                            className="w-3 h-3 text-[var(--accent)] fill-[var(--accent)] shrink-0"
-                            strokeWidth={1.5}
+                                  ? 'bg-[var(--status-info)]'
+                                  : 'bg-[var(--fg-muted)]/60'
+                            }`}
                           />
+                        )}
+                        {badgeText && (
+                          <span className="px-1 py-0.2 rounded text-[10px] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--fg-muted)] shrink-0">
+                            {badgeText}
+                          </span>
+                        )}
+                        <span className="truncate">{label}</span>
+                        {isBranchStart && node.branch_label && (
+                          <span className="px-1 py-0.2 rounded-[4px] text-[10px] bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[var(--status-info)] shrink-0">
+                            {node.branch_label}
+                          </span>
                         )}
                       </button>
 
                       <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
                         <button
                           type="button"
+                          title={t.sidebar.branchButton}
+                          aria-label={t.sidebar.branchButton}
                           onClick={() => onForkFromNode(node.id)}
-                          title="从此节点分叉 (/fork)"
-                          aria-label="从此节点分叉"
-                          className="p-1 rounded hover:bg-[var(--bg-surface)] text-[var(--status-ok)] cursor-pointer"
+                          className="p-0.5 rounded hover:text-[var(--status-ok)] cursor-pointer"
                         >
                           <GitBranch className="w-3 h-3" strokeWidth={1.5} />
                         </button>
                         <button
                           type="button"
+                          title={t.sidebar.pruneNode}
+                          aria-label={t.sidebar.pruneNode}
                           onClick={() => onPruneNode(node.id)}
-                          title="剪枝删除此子树"
-                          aria-label="剪枝删除此子树"
-                          className="p-1 rounded hover:bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                          className="p-0.5 rounded hover:text-[var(--status-danger)] cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" strokeWidth={1.5} />
                         </button>
@@ -552,7 +631,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           )}
         </section>
 
-        {/* Section 3: Collapsible Memory Bank Markdown Editor */}
+        {/* Section 3: Project Memory */}
         <section className="p-2.5">
           <button
             type="button"
@@ -560,8 +639,8 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
             className="w-full flex items-center justify-between text-[11px] font-medium text-[var(--fg-muted)] hover:text-[var(--fg-primary)] py-1 px-1 cursor-pointer transition-colors"
           >
             <span className="inline-flex items-center gap-1.5">
-              <FileText className="w-3.5 h-3.5 text-[var(--status-info)]" strokeWidth={1.5} />
-              <span>Memory Bank</span>
+              <FileText className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
+              <span>{t.sidebar.projectMemory}</span>
             </span>
             {memoryOpen ? (
               <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -569,25 +648,24 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
               <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
             )}
           </button>
-          {memoryOpen && activeSpace && (
-            <div className="mt-1.5 space-y-1.5">
+          {memoryOpen && (
+            <div className="mt-2 space-y-2 px-0.5">
               <textarea
+                rows={4}
                 value={memoryText}
                 onChange={(e) => setMemoryDraft(e.target.value)}
-                rows={5}
-                placeholder="记录本 Space 的架构红线、接口约定或目录说明（Markdown）..."
-                className="w-full p-2 text-xs omni-mono rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)] resize-y"
+                placeholder={t.sidebar.memoryPlaceholder}
+                className="w-full p-2 text-xs rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)] resize-y"
               />
-              <div className="flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
-                <span className="tabular-nums">{memoryText.length} chars</span>
+              <div className="flex justify-end">
                 <button
                   type="button"
                   disabled={savingMemory || memoryDraft === null}
                   onClick={handleSaveMemory}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] text-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] text-[11px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--fg-primary)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
                 >
                   <Save className="w-3 h-3" strokeWidth={1.5} />
-                  <span>{savingMemory ? '保存中...' : '保存 Memory'}</span>
+                  <span>{memoryDraft === null ? t.sidebar.memorySaved : t.sidebar.saveMemory}</span>
                 </button>
               </div>
             </div>

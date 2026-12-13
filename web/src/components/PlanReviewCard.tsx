@@ -1,57 +1,67 @@
 import React, { useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Circle,
   ClipboardList,
   MessageSquare,
   MessageSquarePlus,
   Play,
   RefreshCw,
 } from 'lucide-react';
-import type { PlanProposal } from '../../../src/types';
+import type { PlanProposal, PlanStep } from '../../../src/types';
+import { useI18n } from '../lib/i18n';
 
 export interface PlanReviewCardProps {
   plan: PlanProposal;
   onAnnotateStep: (planId: string, stepId: string, note: string) => Promise<void>;
+  onToggleStepStatus?: (
+    planId: string,
+    stepId: string,
+    status: NonNullable<PlanStep['status']>,
+  ) => Promise<void>;
   onApprovePlan: (planId: string, mode: 'execute' | 'revise') => Promise<void>;
 }
-
-const STATUS_BADGE: Record<PlanProposal['status'], { label: string; colorClass: string }> = {
-  draft: {
-    label: '草稿待审',
-    colorClass: 'bg-[var(--bg-elevated)] text-[var(--fg-muted)] border border-[var(--border-subtle)]',
-  },
-  awaiting_approval: {
-    label: '待批注放行',
-    colorClass:
-      'bg-[color-mix(in_srgb,var(--status-warn)_14%,transparent)] text-[var(--status-warn)] border border-[color-mix(in_srgb,var(--status-warn)_30%,transparent)]',
-  },
-  revised: {
-    label: '已按批注修订',
-    colorClass:
-      'bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[var(--status-info)] border border-[color-mix(in_srgb,var(--status-info)_30%,transparent)]',
-  },
-  approved: {
-    label: '已批准执行',
-    colorClass:
-      'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] border border-[color-mix(in_srgb,var(--status-ok)_30%,transparent)]',
-  },
-  rejected: {
-    label: '已驳回',
-    colorClass:
-      'bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)] border border-[color-mix(in_srgb,var(--status-danger)_30%,transparent)]',
-  },
-};
 
 export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
   plan,
   onAnnotateStep,
+  onToggleStepStatus,
   onApprovePlan,
 }) => {
+  const { t } = useI18n();
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  const badge = STATUS_BADGE[plan.status] ?? STATUS_BADGE.awaiting_approval;
+  const badgeMap: Record<PlanProposal['status'], { label: string; colorClass: string }> = {
+    draft: {
+      label: t.planCard.draft,
+      colorClass: 'bg-[var(--bg-elevated)] text-[var(--fg-muted)] border border-[var(--border-subtle)]',
+    },
+    awaiting_approval: {
+      label: t.planCard.awaitingApproval,
+      colorClass:
+        'bg-[color-mix(in_srgb,var(--status-warn)_14%,transparent)] text-[var(--status-warn)] border border-[color-mix(in_srgb,var(--status-warn)_30%,transparent)]',
+    },
+    revised: {
+      label: t.planCard.revised,
+      colorClass:
+        'bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[var(--status-info)] border border-[color-mix(in_srgb,var(--status-info)_30%,transparent)]',
+    },
+    approved: {
+      label: t.planCard.approved,
+      colorClass:
+        'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] border border-[color-mix(in_srgb,var(--status-ok)_30%,transparent)]',
+    },
+    rejected: {
+      label: t.planCard.rejected,
+      colorClass:
+        'bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)] border border-[color-mix(in_srgb,var(--status-danger)_30%,transparent)]',
+    },
+  };
+
+  const badge = badgeMap[plan.status] ?? badgeMap.awaiting_approval;
   const isFinalized = plan.status === 'approved' || plan.status === 'rejected';
 
   const openEditor = (stepId: string, existing?: string) => {
@@ -74,6 +84,18 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
     setBusyAction(mode);
     try {
       await onApprovePlan(plan.id, mode);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleStepCheckToggle = async (step: PlanStep) => {
+    if (!onToggleStepStatus) return;
+    const next: NonNullable<PlanStep['status']> =
+      step.status === 'completed' ? (plan.status === 'approved' ? 'approved' : 'pending') : 'completed';
+    setBusyAction(`check-${step.id}`);
+    try {
+      await onToggleStepStatus(plan.id, step.id, next);
     } finally {
       setBusyAction(null);
     }
@@ -109,29 +131,49 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
       <div className="divide-y divide-[var(--border-subtle)]">
         {plan.steps.map((step) => {
           const isEditing = editingStepId === step.id;
+          const isCompleted = step.status === 'completed';
           return (
             <div key={step.id} className="px-3.5 py-2.5 space-y-2">
               <div className="flex items-start justify-between gap-2.5">
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--fg-primary)]">
-                    <span className="omni-mono text-[var(--accent)] tabular-nums">
+                  <div className="flex items-center gap-2 text-xs font-medium text-[var(--fg-primary)]">
+                    {onToggleStepStatus && (
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={isCompleted}
+                        aria-label={`${t.planCard.markComplete}: ${step.title}`}
+                        disabled={busyAction === `check-${step.id}`}
+                        onClick={() => void handleStepCheckToggle(step)}
+                        className="text-[var(--accent)] hover:opacity-80 cursor-pointer shrink-0 flex items-center justify-center"
+                      >
+                        {isCompleted ? (
+                          <CheckCircle2 className="w-4 h-4 text-[var(--status-ok)]" strokeWidth={1.75} />
+                        ) : (
+                          <Circle className="w-4 h-4 text-[var(--fg-muted)]" strokeWidth={1.5} />
+                        )}
+                      </button>
+                    )}
+                    <span className="omni-mono text-[var(--accent)] tabular-nums shrink-0">
                       {step.index}.
                     </span>
-                    <span>{step.title}</span>
-                    {step.status === 'completed' && (
-                      <CheckCircle2
+                    <span className={isCompleted ? 'line-through text-[var(--fg-muted)]' : ''}>
+                      {step.title}
+                    </span>
+                    {!onToggleStepStatus && isCompleted && (
+                      <Check
                         className="w-3.5 h-3.5 text-[var(--status-ok)] shrink-0"
                         strokeWidth={1.5}
                       />
                     )}
                   </div>
                   {step.description && (
-                    <p className="text-xs text-[var(--fg-muted)] mt-1 pl-4 leading-relaxed">
+                    <p className="text-xs text-[var(--fg-muted)] mt-1 pl-6 leading-relaxed">
                       {step.description}
                     </p>
                   )}
                   {step.targetFiles && step.targetFiles.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-1.5 pl-4">
+                    <div className="flex flex-wrap gap-1.5 mt-1.5 pl-6">
                       {step.targetFiles.map((f) => (
                         <span
                           key={f}
@@ -156,20 +198,23 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
                       className="w-3 h-3 text-[var(--status-warn)]"
                       strokeWidth={1.5}
                     />
-                    <span>批注</span>
+                    <span>{t.planCard.annotate}</span>
                   </button>
                 )}
               </div>
 
               {step.annotation && !isEditing && (
-                <div className="ml-4 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[color-mix(in_srgb,var(--status-warn)_45%,transparent)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-xs text-[var(--status-warn)] flex items-start gap-1.5">
+                <div className="ml-6 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[color-mix(in_srgb,var(--status-warn)_45%,transparent)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-xs text-[var(--status-warn)] flex items-start gap-1.5">
                   <MessageSquare className="w-3.5 h-3.5 shrink-0 mt-0.5" strokeWidth={1.5} />
-                  <span>批注：{step.annotation}</span>
+                  <span>
+                    {t.planCard.annotationPrefix}
+                    {step.annotation}
+                  </span>
                 </div>
               )}
 
               {isEditing && (
-                <div className="ml-4 flex items-center gap-1.5">
+                <div className="ml-6 flex items-center gap-1.5">
                   <input
                     type="text"
                     value={draftNote}
@@ -180,7 +225,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
                         void handleSaveNote(step.id);
                       }
                     }}
-                    placeholder="输入对此步骤的修改意见或约束..."
+                    placeholder={t.planCard.annotationPlaceholder}
                     className="flex-1 px-2.5 py-1 text-xs rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none"
                   />
                   <button
@@ -189,7 +234,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
                     onClick={() => handleSaveNote(step.id)}
                     className="px-2.5 py-1 rounded-[var(--radius-sm)] text-xs bg-[var(--accent)] text-[var(--bg-canvas)] font-medium cursor-pointer"
                   >
-                    保存
+                    {t.planCard.saveNote}
                   </button>
                 </div>
               )}
@@ -207,7 +252,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border border-[color-mix(in_srgb,var(--status-warn)_45%,transparent)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[var(--status-warn)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>按批注修订计划</span>
+            <span>{t.planCard.reviseBtn}</span>
           </button>
           <button
             type="button"
@@ -216,7 +261,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--status-ok)] text-[var(--bg-canvas)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
-            <span>带着批注放行执行</span>
+            <span>{t.planCard.executeBtn}</span>
           </button>
         </div>
       )}

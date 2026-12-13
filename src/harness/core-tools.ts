@@ -80,10 +80,16 @@ const MAX_READ_CHARS = 80_000;
 const MAX_SHELL_OUTPUT_CHARS = 64_000;
 const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
 
+export type AutoDiagnoseFn = (
+  filePath: string,
+  workspaceDir: string,
+) => Promise<string | null>;
+
 export class CoreToolExecutor {
   private readonly db: OmniDatabase;
   private readonly sessionTree: SessionTree;
   private readonly safetyGuard: SafetyGuard;
+  private autoDiagnose?: AutoDiagnoseFn;
 
   constructor(deps: {
     db: OmniDatabase;
@@ -93,6 +99,10 @@ export class CoreToolExecutor {
     this.db = deps.db;
     this.sessionTree = deps.sessionTree;
     this.safetyGuard = deps.safetyGuard;
+  }
+
+  setAutoDiagnose(fn: AutoDiagnoseFn): void {
+    this.autoDiagnose = fn;
   }
 
   async execute(call: ToolCall, ctx: CoreExecutionContext): Promise<ToolResult> {
@@ -290,11 +300,19 @@ export class CoreToolExecutor {
       await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
       await fs.promises.writeFile(targetPath, content, 'utf8');
 
+      let diagNote = '';
+      if (this.autoDiagnose && /\.(?:tsx?|jsx?|mjs|cjs|json)$/i.test(targetPath)) {
+        const diagResult = await this.autoDiagnose(targetPath, ctx.workspaceDir).catch(() => null);
+        if (diagResult) {
+          diagNote = `\n\n${diagResult}`;
+        }
+      }
+
       return {
         toolCallId,
         name: 'write_file',
         ok: true,
-        output: `Wrote ${targetPath} (${content.length} bytes)`,
+        output: `Wrote ${targetPath} (${content.length} bytes)${diagNote}`,
         checkpointId: checkpoint.id,
         metadata: { filePath: targetPath, existedBefore },
       };
@@ -380,11 +398,19 @@ export class CoreToolExecutor {
 
       await fs.promises.writeFile(targetPath, newContent, 'utf8');
 
+      let diagNote = '';
+      if (this.autoDiagnose && /\.(?:tsx?|jsx?|mjs|cjs|json)$/i.test(targetPath)) {
+        const diagResult = await this.autoDiagnose(targetPath, ctx.workspaceDir).catch(() => null);
+        if (diagResult) {
+          diagNote = `\n\n${diagResult}`;
+        }
+      }
+
       return {
         toolCallId,
         name: 'edit_file',
         ok: true,
-        output: `Edited ${targetPath}`,
+        output: `Edited ${targetPath}${diagNote}`,
         checkpointId: checkpoint.id,
         metadata: { filePath: targetPath },
       };

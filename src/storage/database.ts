@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   ui_mode TEXT NOT NULL DEFAULT 'control',
   permission_mode TEXT NOT NULL DEFAULT 'workspace',
   model_id TEXT,
+  worktree_id TEXT,
+  worktree_path TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -179,19 +181,57 @@ function mapSessionRow(row: SqlRow): SessionRecord {
     ui_mode: asString(row.ui_mode, 'control') as UiMode,
     permission_mode: asString(row.permission_mode, 'workspace') as PermissionMode,
     model_id: asNullableString(row.model_id),
+    worktree_id: asNullableString(row.worktree_id),
+    worktree_path: asNullableString(row.worktree_path),
     created_at: asNumber(row.created_at),
     updated_at: asNumber(row.updated_at),
   };
 }
 
+const PREVIEW_DELIM = '::OMNI_PREVIEW::';
+
+function formatSessionMessagePreview(raw: string | null): string | undefined {
+  if (!raw) return undefined;
+  const delimIdx = raw.indexOf(PREVIEW_DELIM);
+  const role = delimIdx >= 0 ? raw.slice(0, delimIdx) : '';
+  const body = (delimIdx >= 0 ? raw.slice(delimIdx + PREVIEW_DELIM.length) : raw).trim();
+  if (!body) return undefined;
+
+  if (role === 'plan') {
+    try {
+      const parsed = JSON.parse(body) as { title?: unknown };
+      if (typeof parsed?.title === 'string' && parsed.title.trim()) {
+        return `方案：${parsed.title.trim().slice(0, 100)}`;
+      }
+    } catch {
+      const titleMatch = /"title"\s*:\s*"([^"]+)"/.exec(body);
+      if (titleMatch?.[1]?.trim()) {
+        return `方案：${titleMatch[1].trim().slice(0, 100)}`;
+      }
+    }
+    return '方案：执行方案';
+  }
+
+  if (body.startsWith('{') && (body.includes('"id"') || body.includes('"artifactId"') || body.includes('"activated"'))) {
+    return undefined;
+  }
+
+  const singleLine = body
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[#>*`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return singleLine ? singleLine.slice(0, 110) : undefined;
+}
+
 function mapSessionInboxRow(row: SqlRow): SessionInboxItem {
   const base = mapSessionRow(row);
-  const preview = asNullableString(row.last_message_preview);
+  const preview = formatSessionMessagePreview(asNullableString(row.last_message_preview));
   return {
     ...base,
     pending_approvals: asNumber(row.pending_approvals, 0),
     message_count: asNumber(row.message_count, 0),
-    ...(preview !== null ? { last_message_preview: preview } : {}),
+    ...(preview !== undefined ? { last_message_preview: preview } : {}),
   };
 }
 
@@ -272,8 +312,20 @@ export class OmniDatabase {
     const dbPath = isMemory ? ':memory:' : path.join(this.dataDir, 'omnikernel.db');
     this.db = new DatabaseSync(dbPath, { timeout: 5000 });
     this.db.exec(SCHEMA_DDL);
+    this.ensureSchemaMigrations();
 
     this.seedDefaultsIfEmpty(defaultWorkspaceDir);
+  }
+
+  private ensureSchemaMigrations(): void {
+    const cols = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name?: string }>;
+    const colNames = new Set(cols.map((c) => String(c.name || '')));
+    if (!colNames.has('worktree_id')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN worktree_id TEXT');
+    }
+    if (!colNames.has('worktree_path')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+    }
   }
 
   private seedDefaultsIfEmpty(defaultWorkspaceDir?: string): void {
@@ -407,7 +459,13 @@ export class OmniDatabase {
         s.*,
         (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.id AND a.status = 'pending') AS pending_approvals,
         (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count,
-        (SELECT substr(m.content, 1, 140) FROM messages m WHERE m.session_id = s.id ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_message_preview
+        (SELECT m.role || '${PREVIEW_DELIM}' || substr(m.content, 1, 320)
+         FROM messages m
+         WHERE m.session_id = s.id
+           AND m.role IN ('user', 'assistant', 'plan')
+           AND trim(m.content) != ''
+         ORDER BY m.created_at DESC, m.rowid DESC
+         LIMIT 1) AS last_message_preview
       FROM sessions s
     `;
 
@@ -434,20 +492,37 @@ export class OmniDatabase {
     uiMode?: UiMode;
     permissionMode?: PermissionMode;
     modelId?: string | null;
+    worktreeId?: string | null;
+    worktreePath?: string | null;
   }): SessionRecord {
     const id = input.id?.trim() || crypto.randomUUID();
     const now = Date.now();
     const uiMode: UiMode = input.uiMode ?? 'control';
     const permissionMode: PermissionMode = input.permissionMode ?? 'workspace';
     const modelId = input.modelId ?? null;
+    const worktreeId = input.worktreeId ?? null;
+    const worktreePath = input.worktreePath ?? null;
 
     this.db
       .prepare(
         `INSERT INTO sessions (
-           id, space_id, title, status, active_leaf_id, ui_mode, permission_mode, model_id, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           id, space_id, title, status, active_leaf_id, ui_mode, permission_mode, model_id, worktree_id, worktree_path, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, input.spaceId, input.title, 'idle', null, uiMode, permissionMode, modelId, now, now);
+      .run(
+        id,
+        input.spaceId,
+        input.title,
+        'idle',
+        null,
+        uiMode,
+        permissionMode,
+        modelId,
+        worktreeId,
+        worktreePath,
+        now,
+        now,
+      );
 
     return this.getSession(id)!;
   }
@@ -455,7 +530,17 @@ export class OmniDatabase {
   updateSession(
     id: string,
     patch: Partial<
-      Pick<SessionRecord, 'title' | 'status' | 'active_leaf_id' | 'ui_mode' | 'permission_mode' | 'model_id'>
+      Pick<
+        SessionRecord,
+        | 'title'
+        | 'status'
+        | 'active_leaf_id'
+        | 'ui_mode'
+        | 'permission_mode'
+        | 'model_id'
+        | 'worktree_id'
+        | 'worktree_path'
+      >
     >,
   ): SessionRecord | undefined {
     const existing = this.getSession(id);
@@ -471,15 +556,30 @@ export class OmniDatabase {
     const permissionMode =
       patch.permission_mode !== undefined ? patch.permission_mode : existing.permission_mode;
     const modelId = patch.model_id !== undefined ? patch.model_id : existing.model_id;
+    const worktreeId =
+      patch.worktree_id !== undefined ? patch.worktree_id : (existing.worktree_id ?? null);
+    const worktreePath =
+      patch.worktree_path !== undefined ? patch.worktree_path : (existing.worktree_path ?? null);
     const updatedAt = Date.now();
 
     this.db
       .prepare(
         `UPDATE sessions
-         SET title = ?, status = ?, active_leaf_id = ?, ui_mode = ?, permission_mode = ?, model_id = ?, updated_at = ?
+         SET title = ?, status = ?, active_leaf_id = ?, ui_mode = ?, permission_mode = ?, model_id = ?, worktree_id = ?, worktree_path = ?, updated_at = ?
          WHERE id = ?`,
       )
-      .run(title, status, activeLeafId, uiMode, permissionMode, modelId, updatedAt, id);
+      .run(
+        title,
+        status,
+        activeLeafId,
+        uiMode,
+        permissionMode,
+        modelId,
+        worktreeId,
+        worktreePath,
+        updatedAt,
+        id,
+      );
 
     return this.getSession(id);
   }

@@ -540,6 +540,113 @@ export class WorktreeManager {
     };
   }
 
+  async mergeWorktreeToBase(
+    id: string,
+    repoPathHint?: string,
+    commitMessage?: string,
+  ): Promise<{
+    ok: boolean;
+    mergedBranch: string;
+    baseBranch: string;
+    summary: string;
+  }> {
+    const worktrees = this.loadWorktrees();
+    const target = worktrees.find((w) => w.id === id);
+    if (!target) {
+      throw new Error(`Worktree not found: ${id}`);
+    }
+    if (!fs.existsSync(target.worktreePath)) {
+      throw new Error(`Worktree directory missing: ${target.worktreePath}`);
+    }
+
+    const meta = this.loadMeta();
+    let baseRepoDir = repoPathHint
+      ? path.resolve(repoPathHint)
+      : meta[target.id]?.repoRoot || inferRepoRootFromWorktreeDir(target.worktreePath);
+
+    if (!baseRepoDir || !fs.existsSync(baseRepoDir)) {
+      try {
+        const commonDirRaw = await runGit(target.worktreePath, ['rev-parse', '--git-common-dir']);
+        const resolvedCommon = path.isAbsolute(commonDirRaw)
+          ? commonDirRaw
+          : path.resolve(target.worktreePath, commonDirRaw);
+        baseRepoDir = path.dirname(resolvedCommon);
+      } catch {
+        throw new Error(`Unable to locate base repository for worktree ${target.id}`);
+      }
+    }
+
+    const dirtyStatus = await runGit(target.worktreePath, ['status', '--porcelain']);
+    let committedWorktreeChanges = false;
+    if (dirtyStatus.length > 0) {
+      await runGit(target.worktreePath, ['add', '-A']);
+      await runGit(target.worktreePath, [
+        '-c',
+        'user.name=OmniKernel Agent',
+        '-c',
+        'user.email=agent@omnikernel.local',
+        'commit',
+        '-m',
+        commitMessage?.trim() || `Worktree changes (${target.branchName})`,
+      ]);
+      committedWorktreeChanges = true;
+    }
+
+    const aheadCountRaw = await runGit(baseRepoDir, [
+      'rev-list',
+      '--count',
+      `${target.baseBranch}..${target.branchName}`,
+    ]).catch(() => '1');
+    const aheadCount = Number(aheadCountRaw) || 0;
+    if (aheadCount === 0 && !committedWorktreeChanges) {
+      target.lastAccessedAt = Date.now();
+      this.saveWorktrees(worktrees);
+      return {
+        ok: true,
+        mergedBranch: target.branchName,
+        baseBranch: target.baseBranch,
+        summary: `Branch ${target.branchName} has no new changes compared to ${target.baseBranch}.`,
+      };
+    }
+
+    const currentBaseBranch = await runGit(baseRepoDir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (currentBaseBranch !== target.baseBranch && target.baseBranch && target.baseBranch !== 'HEAD') {
+      await runGit(baseRepoDir, ['checkout', target.baseBranch]);
+    }
+
+    try {
+      await runGit(baseRepoDir, [
+        '-c',
+        'user.name=OmniKernel Agent',
+        '-c',
+        'user.email=agent@omnikernel.local',
+        'merge',
+        '--no-ff',
+        target.branchName,
+        '-m',
+        `Merge ${target.branchName} into ${target.baseBranch}`,
+      ]);
+    } catch (err) {
+      await runGit(baseRepoDir, ['merge', '--abort']).catch(() => '');
+      throw new Error(
+        `Git merge conflict merging ${target.branchName} into ${target.baseBranch}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+
+    target.lastAccessedAt = Date.now();
+    this.saveWorktrees(worktrees);
+    this.onEvent?.(target.sessionId, target);
+
+    return {
+      ok: true,
+      mergedBranch: target.branchName,
+      baseBranch: target.baseBranch,
+      summary: `Merged ${target.branchName} (${Math.max(1, aheadCount)} commit(s)) into ${target.baseBranch}.`,
+    };
+  }
+
   getDiskStats(): {
     totalBytes: number;
     count: number;

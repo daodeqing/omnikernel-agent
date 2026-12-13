@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FlaskConical,
   GitFork,
@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  AppLocale,
   AppSettings,
   GatewayEndpoint,
   GatewayProtocol,
@@ -24,6 +25,7 @@ import type {
   ThemeMode,
 } from '../../../src/types';
 import { api } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 
 export interface GatewaySettingsProps {
   open: boolean;
@@ -47,16 +49,6 @@ export interface GatewaySettingsProps {
 
 type SettingsTab = 'providers' | 'routing' | 'safety' | 'diagnostics';
 
-const ROLE_META: Array<{ role: ModelRole; label: string; desc: string }> = [
-  { role: 'chat', label: '主力对话 (Chat)', desc: '常规问答与主会话执行' },
-  { role: 'planner', label: '规划架构师 (Planner)', desc: 'Antigravity Plan 生成与修订' },
-  { role: 'executor', label: '极速执行器 (Executor)', desc: '高频编码与工具调用' },
-  { role: 'reviewer', label: '交叉审查官 (Reviewer)', desc: '异构模型 /review 抓虫挑刺' },
-  { role: 'visionHelper', label: '辅助识图 (Vision Helper)', desc: 'ChatWise 视觉前置分析' },
-  { role: 'reasoningHelper', label: '辅助推理 (Reasoning Helper)', desc: '复杂难题前置思考' },
-  { role: 'judge', label: '旁听裁判 (Monitor Judge)', desc: 'Split Arena 客观打分裁判' },
-];
-
 export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   open,
   settings,
@@ -67,6 +59,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   onSaveAll,
   onClose,
 }) => {
+  const { locale, setLocale, t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTab>('providers');
   const [gateways, setGateways] = useState<GatewayEndpoint[]>(settings.gateways);
   const [routing, setRouting] = useState<ModelRoutingConfig>(settings.modelRouting);
@@ -77,6 +70,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [piiRedaction, setPiiRedaction] = useState<boolean>(settings.piiRedaction);
   const [themeMode, setThemeMode] = useState<ThemeMode>(settings.themeMode);
   const [allowLanRemote, setAllowLanRemote] = useState<boolean>(settings.allowLanRemote);
+  const [selectedLocale, setSelectedLocale] = useState<AppLocale>(locale);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
@@ -86,21 +80,29 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [daemonLogPath, setDaemonLogPath] = useState('');
   const [daemonLogs, setDaemonLogs] = useState<string[]>([]);
 
+  const prevOpenRef = useRef(false);
+
+  // Sync props ONLY on open transition for activeTab so background settings updates NEVER hijack selected tab
   useEffect(() => {
-    if (open) {
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!open) return;
+
+    if (justOpened) {
       setActiveTab('providers');
-      setGateways(settings.gateways);
-      setRouting(settings.modelRouting);
-      setDailyBudgetUsd(settings.dailyBudgetUsd);
-      setDefaultPermissionMode(settings.defaultPermissionMode);
-      setPiiRedaction(settings.piiRedaction);
-      setThemeMode(settings.themeMode);
-      setAllowLanRemote(settings.allowLanRemote);
-      setDiscoveredModels(probedModels);
       setProbeError(null);
       setProbeNotice(null);
     }
-  }, [open, settings, probedModels]);
+    setGateways(settings.gateways);
+    setRouting(settings.modelRouting);
+    setDailyBudgetUsd(settings.dailyBudgetUsd);
+    setDefaultPermissionMode(settings.defaultPermissionMode);
+    setPiiRedaction(settings.piiRedaction);
+    setThemeMode(settings.themeMode);
+    setAllowLanRemote(settings.allowLanRemote);
+    setSelectedLocale(settings.locale ?? locale);
+    setDiscoveredModels(probedModels);
+  }, [open, settings, probedModels, locale]);
 
   if (!open) return null;
 
@@ -120,10 +122,10 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       ...prev,
       {
         id,
-        name: 'Custom OpenAI Endpoint',
-        baseUrl: 'http://127.0.0.1:8317/v1',
+        name: locale === 'en' ? 'Custom Endpoint' : '自定义模型接口',
+        baseUrl: 'http://127.0.0.1:11434/v1',
         protocol: 'openai',
-        apiKeys: ['sk-local-gateway'],
+        apiKeys: ['sk-key'],
         enabled: true,
       },
     ]);
@@ -145,7 +147,11 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       const res = await onProbeModels();
       if (res.endpoints?.length) setGateways(res.endpoints);
       if (res.models?.length) setDiscoveredModels(res.models);
-      setProbeNotice(`探测完成：发现 ${res.models?.length ?? 0} 个可用模型。`);
+      setProbeNotice(
+        locale === 'en'
+          ? `Probe complete: found ${res.models?.length ?? 0} model(s).`
+          : `探测完成：发现 ${res.models?.length ?? 0} 个可用模型。`,
+      );
     } catch (err) {
       setProbeError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -165,8 +171,12 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       if (res.routing) setRouting(res.routing);
       setProbeNotice(
         res.discoveredProviders.length > 0
-          ? `已发现本地服务：${res.discoveredProviders.join('、')}（共 ${res.models.length} 个模型）`
-          : '未探测到在线的本地 8317 或 Ollama (11434) 服务，可填入 BYOK Key 或开启本地演练模式。',
+          ? locale === 'en'
+            ? `Detected local service: ${res.discoveredProviders.join(', ')} (${res.models.length} models)`
+            : `已发现本地服务：${res.discoveredProviders.join('、')}（共 ${res.models.length} 个模型）`
+          : locale === 'en'
+            ? 'No active local model service detected. Add an API key or base URL below.'
+            : '未探测到在线的本地模型服务，请在下方填入接口地址或 API 密钥。',
       );
     } catch (err) {
       setProbeError(err instanceof Error ? err.message : String(err));
@@ -183,7 +193,15 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     try {
       const next = !settings.localPlaygroundEnabled;
       await onTogglePlayground(next);
-      setProbeNotice(next ? '已开启本地零成本交互演练模式 (Playground)。' : '已关闭本地演练模式。');
+      setProbeNotice(
+        next
+          ? locale === 'en'
+            ? 'Offline demo mode enabled.'
+            : '已开启离线模拟体验。'
+          : locale === 'en'
+            ? 'Offline demo mode disabled.'
+            : '已退出离线模拟体验。',
+      );
     } catch (err) {
       setProbeError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -215,10 +233,12 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     e.preventDefault();
     setSaving(true);
     try {
+      setLocale(selectedLocale);
       await onSaveAll({
         gateways,
         routing,
         settings: {
+          locale: selectedLocale,
           dailyBudgetUsd: Number(dailyBudgetUsd) || 10,
           defaultPermissionMode,
           piiRedaction,
@@ -232,11 +252,21 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     }
   };
 
+  const ROLE_META: Array<{ role: ModelRole; label: string; desc: string }> = [
+    { role: 'chat', label: t.settings.roleChat, desc: t.settings.roleChatDesc },
+    { role: 'planner', label: t.settings.rolePlanner, desc: t.settings.rolePlannerDesc },
+    { role: 'executor', label: t.settings.roleExecutor, desc: t.settings.roleExecutorDesc },
+    { role: 'reviewer', label: t.settings.roleReviewer, desc: t.settings.roleReviewerDesc },
+    { role: 'visionHelper', label: t.settings.roleVision, desc: t.settings.roleVisionDesc },
+    { role: 'reasoningHelper', label: t.settings.roleReasoning, desc: t.settings.roleReasoningDesc },
+    { role: 'judge', label: t.settings.roleJudge, desc: t.settings.roleJudgeDesc },
+  ];
+
   const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
-    { id: 'providers', label: '模型渠道', icon: <Server className="w-3.5 h-3.5" strokeWidth={1.5} /> },
-    { id: 'routing', label: '角色路由', icon: <GitFork className="w-3.5 h-3.5" strokeWidth={1.5} /> },
-    { id: 'safety', label: '安全与外观', icon: <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.5} /> },
-    { id: 'diagnostics', label: '诊断日志', icon: <ScrollText className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    { id: 'providers', label: t.settings.tabProviders, icon: <Server className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    { id: 'routing', label: t.settings.tabRoles, icon: <GitFork className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    { id: 'safety', label: t.settings.tabSafety, icon: <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    { id: 'diagnostics', label: t.settings.tabLogs, icon: <ScrollText className="w-3.5 h-3.5" strokeWidth={1.5} /> },
   ];
 
   return (
@@ -244,58 +274,58 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[color-mix(in_srgb,var(--bg-canvas)_74%,transparent)] backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label="8317 网关与显式角色路由设置中心"
+      aria-label={t.settings.title}
     >
       <div className="w-full max-w-4xl rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
         {/* Modal Header */}
         <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <Settings className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
-            <h2 className="text-sm font-semibold truncate">
-              8317 网关池、显式 7 角色路由与系统设置
-            </h2>
+            <h2 className="text-sm font-semibold truncate">{t.settings.title}</h2>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="px-2.5 py-0.5 rounded-full text-[11px] bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)] hidden min-[640px]:inline-flex items-center gap-1 border border-[color-mix(in_srgb,var(--status-ok)_25%,transparent)]">
-              <ShieldCheck className="w-3 h-3" strokeWidth={1.5} />
-              <span>100% 零遥测</span>
-            </span>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭设置"
-              className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
-            >
-              <X className="w-4 h-4" strokeWidth={1.5} />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t.common.close}
+            className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+          >
+            <X className="w-4 h-4" strokeWidth={1.5} />
+          </button>
         </div>
 
-        {/* 4-Tab Navigation Bar */}
+        {/* 4-Tab Bar with synced explicit underline indicator */}
         <div
           role="tablist"
-          aria-label="设置分类"
-          className="px-5 pt-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center gap-1.5 shrink-0"
+          aria-label={t.settings.title}
+          className="px-5 pt-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center gap-2 shrink-0"
         >
-          {TABS.map((t) => {
-            const active = activeTab === t.id;
+          {TABS.map((tabItem) => {
+            const active = activeTab === tabItem.id;
             return (
               <button
-                key={t.id}
+                key={tabItem.id}
                 type="button"
                 role="tab"
+                data-settings-tab={tabItem.id}
                 aria-selected={active}
-                onClick={() => handleSelectTab(t.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-colors cursor-pointer ${
+                onClick={() => handleSelectTab(tabItem.id)}
+                className={`relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
                   active
-                    ? 'border-[var(--accent)] text-[var(--fg-primary)]'
-                    : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                    ? 'text-[var(--fg-primary)]'
+                    : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
                 }`}
               >
                 <span className={active ? 'text-[var(--accent)]' : 'text-[var(--fg-muted)]'}>
-                  {t.icon}
+                  {tabItem.icon}
                 </span>
-                <span>{t.label}</span>
+                <span>{tabItem.label}</span>
+                {active && (
+                  <span
+                    data-settings-active-bar={tabItem.id}
+                    aria-hidden="true"
+                    className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-[var(--accent)]"
+                  />
+                )}
               </button>
             );
           })}
@@ -305,14 +335,14 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
             {/* Tab 1: Providers */}
             {activeTab === 'providers' && (
-              <section className="space-y-4">
+              <section className="space-y-4" data-settings-panel="providers">
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div>
                     <h3 className="text-xs font-semibold text-[var(--fg-primary)]">
-                      模型渠道与故障转移网关池
+                      {t.settings.providersHeading}
                     </h3>
                     <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
-                      支持 OpenAI / CLIProxyAPI 8317 与 Anthropic Native 协议，遇 429 / 5xx 自动轮询 Key 并故障转移。
+                      {t.settings.providersDesc}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -324,24 +354,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--status-ok)_10%,var(--bg-elevated))] text-[var(--status-ok)] hover:border-[var(--status-ok)] disabled:opacity-50 cursor-pointer"
                       >
                         <Radar className="w-3.5 h-3.5" strokeWidth={1.5} />
-                        <span>自动发现 8317/Ollama</span>
-                      </button>
-                    )}
-                    {onTogglePlayground && (
-                      <button
-                        type="button"
-                        disabled={probing}
-                        onClick={handleTogglePlaygroundClick}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer ${
-                          settings.localPlaygroundEnabled
-                            ? 'border-[var(--status-info)] bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[var(--status-info)] font-medium'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)]'
-                        }`}
-                      >
-                        <FlaskConical className="w-3.5 h-3.5" strokeWidth={1.5} />
-                        <span>
-                          {settings.localPlaygroundEnabled ? '演练模式：开启' : '本地演练模式'}
-                        </span>
+                        <span>{t.chat.discoverLocalBtn}</span>
                       </button>
                     )}
                     <button
@@ -351,7 +364,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
                     >
                       <Zap className="w-3.5 h-3.5" strokeWidth={1.5} />
-                      <span>{probing ? '探测中...' : '探测模型与延迟'}</span>
+                      <span>{probing ? t.settings.probing : t.settings.probeModels}</span>
                     </button>
                     <button
                       type="button"
@@ -359,7 +372,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                      <span>添加端点</span>
+                      <span>{t.settings.addProvider}</span>
                     </button>
                   </div>
                 </div>
@@ -372,7 +385,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
 
                 {probeError && (
                   <div className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-xs text-[var(--status-danger)]">
-                    探测警告：{probeError}
+                    {probeError}
                   </div>
                 )}
 
@@ -389,7 +402,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                             <input
                               type="checkbox"
                               checked={gw.enabled}
-                              aria-label={`启用端点 ${gw.name}`}
+                              aria-label={gw.name}
                               onChange={(e) =>
                                 handleUpdateEndpoint(idx, { enabled: e.target.checked })
                               }
@@ -401,12 +414,12 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                               onChange={(e) =>
                                 handleUpdateEndpoint(idx, { name: e.target.value })
                               }
-                              placeholder="端点名称"
-                              className="w-52 max-w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium focus:outline-none focus:border-[var(--accent)]"
+                              placeholder={t.settings.providerNamePlaceholder}
+                              className="w-48 max-w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium focus:outline-none focus:border-[var(--accent)]"
                             />
                             <select
                               value={protocol}
-                              aria-label="接口协议"
+                              aria-label={t.settings.protocolLabel}
                               onChange={(e) =>
                                 handleUpdateEndpoint(idx, {
                                   protocol: e.target.value as GatewayProtocol,
@@ -414,8 +427,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                               }
                               className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
                             >
-                              <option value="openai">OpenAI / 8317</option>
-                              <option value="anthropic">Anthropic Native</option>
+                              <option value="openai">{t.settings.protocolOpenAI}</option>
+                              <option value="anthropic">{t.settings.protocolAnthropic}</option>
                             </select>
                             <input
                               type="text"
@@ -426,7 +439,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                               placeholder={
                                 protocol === 'anthropic'
                                   ? 'https://api.anthropic.com/v1'
-                                  : 'http://127.0.0.1:8317/v1'
+                                  : 'http://127.0.0.1:11434/v1'
                               }
                               className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                             />
@@ -435,7 +448,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                           <div className="flex items-center gap-2 tabular-nums shrink-0">
                             {gw.models && gw.models.length > 0 && (
                               <span className="px-2 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--fg-muted)] text-[11px]">
-                                {gw.models.length} 模型
+                                {gw.models.length} {t.settings.modelsCount}
                               </span>
                             )}
                             {gw.latencyMs !== undefined && (
@@ -447,7 +460,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleRemoveEndpoint(idx)}
-                                aria-label={`移除端点 ${gw.name}`}
+                                aria-label={t.common.delete}
                                 className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--bg-elevated)] cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -464,7 +477,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
 
                         <div>
                           <span className="text-[11px] text-[var(--fg-muted)] block mb-1.5">
-                            多 API Key 轮询池（每行或逗号分隔多个 Key，遇 429 自动故障转移）：
+                            {t.settings.apiKeysLabel}
                           </span>
                           <textarea
                             rows={2}
@@ -484,18 +497,47 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     );
                   })}
                 </div>
+
+                {/* Demoted Secondary Section: Offline Demo Mode */}
+                {onTogglePlayground && (
+                  <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="space-y-0.5 max-w-xl">
+                      <div className="font-medium text-[var(--fg-primary)] flex items-center gap-1.5">
+                        <FlaskConical className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
+                        <span>{t.settings.offlineDemoHeading}</span>
+                      </div>
+                      <p className="text-[11px] text-[var(--fg-muted)]">
+                        {t.settings.offlineDemoDesc}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={probing}
+                      onClick={handleTogglePlaygroundClick}
+                      className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer shrink-0 ${
+                        settings.localPlaygroundEnabled
+                          ? 'border-[var(--status-warn)] text-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                      }`}
+                    >
+                      {settings.localPlaygroundEnabled
+                        ? t.settings.offlineDemoDisable
+                        : t.settings.offlineDemoEnable}
+                    </button>
+                  </div>
+                )}
               </section>
             )}
 
-            {/* Tab 2: Explicit 7-Role Routing */}
+            {/* Tab 2: Model Roles */}
             {activeTab === 'routing' && (
-              <section className="space-y-4">
+              <section className="space-y-4" data-settings-panel="routing">
                 <div>
                   <h3 className="text-xs font-semibold text-[var(--fg-primary)]">
-                    显式 7 角色算力路由（100% 透明，绝不暗中升档）
+                    {t.settings.rolesHeading}
                   </h3>
                   <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
-                    为每个独立认知角色明确绑定模型 ID，所有调用均可在顶部 Token 显微镜中实时溯源。
+                    {t.settings.rolesDesc}
                   </p>
                 </div>
 
@@ -514,7 +556,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                         <div className="flex items-center gap-2">
                           <select
                             value={target.gatewayId ?? ''}
-                            aria-label={`${label} 绑定渠道`}
+                            aria-label={label}
                             onChange={(e) =>
                               setRouting((prev) => ({
                                 ...prev,
@@ -526,7 +568,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                             }
                             className="w-36 px-2 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] focus:outline-none focus:border-[var(--accent)]"
                           >
-                            <option value="">自动路由</option>
+                            <option value="">{t.settings.autoSelect}</option>
                             {gateways.map((g) => (
                               <option key={g.id} value={g.id}>
                                 {g.name}
@@ -543,7 +585,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                                 [role]: { ...prev[role], modelId: e.target.value },
                               }))
                             }
-                            placeholder="输入或选择模型 ID"
+                            placeholder={t.settings.modelInputPlaceholder}
                             className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                           />
                         </div>
@@ -560,21 +602,21 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
               </section>
             )}
 
-            {/* Tab 3: Safety, Budget, Theme & LAN Remote */}
+            {/* Tab 3: Safety, Theme & Language */}
             {activeTab === 'safety' && (
-              <section className="space-y-4">
+              <section className="space-y-4" data-settings-panel="safety">
                 <div>
                   <h3 className="text-xs font-semibold text-[var(--fg-primary)]">
-                    安全边界、费用熔断与外观主题驱动
+                    {t.settings.safetyHeading}
                   </h3>
                   <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
-                    控制单日费用上限、工具权限沙箱、本地可逆 PII 脱敏以及 Omarchy 实时主题联动。
+                    {t.settings.safetyDesc}
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 min-[640px]:grid-cols-3 gap-3 text-xs">
+                <div className="grid grid-cols-1 min-[640px]:grid-cols-2 min-[820px]:grid-cols-4 gap-3 text-xs">
                   <label className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
-                    <span className="text-[var(--fg-muted)] block">单日费用熔断上限 (USD)</span>
+                    <span className="text-[var(--fg-muted)] block">{t.settings.dailyBudgetLabel}</span>
                     <input
                       type="number"
                       min={0.0001}
@@ -586,7 +628,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   </label>
 
                   <label className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
-                    <span className="text-[var(--fg-muted)] block">默认权限模式</span>
+                    <span className="text-[var(--fg-muted)] block">{t.settings.defaultScopeLabel}</span>
                     <select
                       value={defaultPermissionMode}
                       onChange={(e) =>
@@ -594,22 +636,39 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       }
                       className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                     >
-                      <option value="readonly">只读 (readonly)</option>
-                      <option value="workspace">工作区安全 (workspace)</option>
-                      <option value="auto">全自动仍拦截高危 (auto)</option>
+                      <option value="readonly">{t.composer.scopeReadonly}</option>
+                      <option value="workspace">{t.composer.scopeWorkspace}</option>
+                      <option value="auto">{t.composer.scopeAuto}</option>
                     </select>
                   </label>
 
                   <label className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
-                    <span className="text-[var(--fg-muted)] block">外观主题驱动源</span>
+                    <span className="text-[var(--fg-muted)] block">{t.settings.themeLabel}</span>
                     <select
                       value={themeMode}
                       onChange={(e) => setThemeMode(e.target.value as ThemeMode)}
                       className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                     >
-                      <option value="omarchy">Omarchy Sync (colors.toml 联动)</option>
-                      <option value="dark">Obsidian Dark (默认暗色)</option>
-                      <option value="light">Paper Light (纸感亮色)</option>
+                      <option value="omarchy">{t.settings.themeOmarchy}</option>
+                      <option value="dark">{t.settings.themeDark}</option>
+                      <option value="light">{t.settings.themeLight}</option>
+                    </select>
+                  </label>
+
+                  <label className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
+                    <span className="text-[var(--fg-muted)] block">{t.settings.languageLabel}</span>
+                    <select
+                      data-testid="settings-locale-select"
+                      value={selectedLocale}
+                      onChange={(e) => {
+                        const next = e.target.value === 'en' ? 'en' : 'zh-CN';
+                        setSelectedLocale(next);
+                        setLocale(next);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                    >
+                      <option value="zh-CN">简体中文</option>
+                      <option value="en">English</option>
                     </select>
                   </label>
                 </div>
@@ -624,10 +683,10 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     />
                     <div className="space-y-0.5">
                       <span className="font-medium text-[var(--fg-primary)] block">
-                        启用发送前本地可逆 PII / API Key 脱敏
+                        {t.settings.piiToggleLabel}
                       </span>
                       <span className="text-[11px] text-[var(--fg-muted)] block">
-                        出站请求前自动替换邮箱、密钥与内网 IP 为局部占位符，响应返回后无损还原。
+                        {t.settings.piiToggleDesc}
                       </span>
                     </div>
                   </label>
@@ -641,10 +700,10 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     />
                     <div className="space-y-0.5">
                       <span className="font-medium text-[var(--fg-primary)] block">
-                        显式允许局域网手机扫码遥控 (仍强制 Token 鉴权)
+                        {t.settings.lanToggleLabel}
                       </span>
                       <span className="text-[11px] text-[var(--fg-muted)] block">
-                        默认仅绑定 127.0.0.1 防 RCE；开启后允许局域网手机通过 /mobile 与一次性 Bearer Token 审批高危动作。
+                        {t.settings.lanToggleDesc}
                       </span>
                     </div>
                   </label>
@@ -652,14 +711,14 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
               </section>
             )}
 
-            {/* Tab 4: Diagnostics (Daemon Logs ONLY inside this tab) */}
+            {/* Tab 4: Logs */}
             {activeTab === 'diagnostics' && (
-              <section className="space-y-3">
+              <section className="space-y-3" data-settings-panel="diagnostics">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-semibold text-[var(--fg-primary)] flex items-center gap-1.5">
                       <ScrollText className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-                      <span>Daemon 运行日志 (daemon.log)</span>
+                      <span>{t.settings.logsHeading}</span>
                     </h3>
                     {daemonLogPath && (
                       <p className="text-[11px] omni-mono text-[var(--fg-muted)] mt-0.5 truncate">
@@ -678,18 +737,18 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       className={`w-3.5 h-3.5 ${logsLoading ? 'animate-spin' : ''}`}
                       strokeWidth={1.5}
                     />
-                    <span>刷新日志</span>
+                    <span>{t.settings.logsRefresh}</span>
                   </button>
                 </div>
 
                 <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[11px] omni-mono">
                   {logsLoading && daemonLogs.length === 0 ? (
                     <div className="text-[var(--fg-muted)] py-6 text-center">
-                      正在读取 Daemon 运行日志...
+                      {t.settings.logsLoading}
                     </div>
                   ) : daemonLogs.length === 0 ? (
                     <div className="text-[var(--fg-muted)] py-6 text-center">
-                      暂无后台日志（通过 npm start 或 Tauri 桌面端启动 Daemon 后自动落盘）。
+                      {t.settings.logsEmpty}
                     </div>
                   ) : (
                     <pre className="max-h-72 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--fg-primary)] m-0">
@@ -701,14 +760,13 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             )}
           </div>
 
-          {/* Persistent Modal Footer */}
           <div className="px-5 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-end gap-2 shrink-0">
             <button
               type="button"
               onClick={onClose}
               className="px-3.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
             >
-              取消
+              {t.common.cancel}
             </button>
             <button
               type="submit"
@@ -716,7 +774,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--bg-canvas)] hover:opacity-95 disabled:opacity-50 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" strokeWidth={1.5} />
-              <span>{saving ? '保存中...' : '保存并生效'}</span>
+              <span>{saving ? t.settings.saving : t.settings.saveAndApply}</span>
             </button>
           </div>
         </form>

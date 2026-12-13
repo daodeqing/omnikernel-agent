@@ -1,16 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
+  Columns2,
   Eye,
   EyeOff,
   Loader2,
   Play,
   Scale,
-  Swords,
   Trophy,
   X,
 } from 'lucide-react';
 import type { ArenaCandidateResult, ArenaRunResult } from '../../../src/types';
+import { useI18n } from '../lib/i18n';
 import { MemoMarkdown } from './MemoMarkdown';
 
 export interface LiveArenaCandidate {
@@ -54,10 +55,8 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
   onAdoptCandidate,
   onClose,
 }) => {
-  const seedModels =
-    availableModels.length >= 2
-      ? availableModels.slice(0, 2)
-      : ['gpt-4o-mini', 'claude-3.5-sonnet'];
+  const { locale, t } = useI18n();
+  const seedModels = availableModels.slice(0, 4);
 
   const [prompt, setPrompt] = useState('');
   const [selectedModels, setSelectedModels] = useState<string[]>(seedModels);
@@ -76,6 +75,12 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
       setJudgeModelId(defaultJudgeModelId);
     }
   }, [defaultJudgeModelId, judgeModelId]);
+
+  useEffect(() => {
+    if (selectedModels.length === 0 && availableModels.length > 0) {
+      setSelectedModels(availableModels.slice(0, Math.min(4, availableModels.length)));
+    }
+  }, [availableModels, selectedModels.length]);
 
   const allPool = Array.from(new Set([...availableModels, ...selectedModels].filter(Boolean)));
 
@@ -103,7 +108,8 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
   };
 
   const executeArena = async (withJudge: boolean, judgeOnly = false) => {
-    const cleanPrompt = (judgeOnly ? result?.prompt : prompt.trim()) || prompt.trim() || result?.prompt || '';
+    const cleanPrompt =
+      (judgeOnly ? result?.prompt : prompt.trim()) || prompt.trim() || result?.prompt || '';
     if (!cleanPrompt || selectedModels.length < 2) return;
     if (judgeOnly) {
       setJudging(true);
@@ -146,8 +152,11 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
       <div className="p-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-3 shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Swords className="w-4 h-4 text-[var(--accent)]" strokeWidth={1.5} />
-            <h2 className="text-sm font-semibold">多模型同屏盲测竞技场 (2–4 模型)</h2>
+            <Columns2 className="w-4 h-4 text-[var(--accent)]" strokeWidth={1.5} />
+            <div>
+              <h2 className="text-sm font-semibold">{t.arena.title}</h2>
+              <p className="text-[11px] text-[var(--fg-muted)]">{t.arena.subtitle}</p>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -165,15 +174,15 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
               ) : (
                 <Eye className="w-3.5 h-3.5" strokeWidth={1.5} />
               )}
-              <span>{blind ? '盲测隐藏模型名' : '显式展示模型名'}</span>
+              <span>{t.arena.blindLabel}</span>
             </button>
 
             <button
               type="button"
               onClick={onClose}
               className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-              title="返回主对话流"
-              aria-label="返回主对话流"
+              title={t.common.close}
+              aria-label={t.common.close}
             >
               <X className="w-4 h-4" strokeWidth={1.5} />
             </button>
@@ -183,7 +192,7 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
         {/* Model Selector Chips */}
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-[var(--fg-muted)] tabular-nums">
-            参赛模型 ({selectedModels.length}/4):
+            {t.arena.pickModelsHint} ({selectedModels.length}/4)
           </span>
           {allPool.map((m) => {
             const active = selectedModels.includes(m);
@@ -202,21 +211,19 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
               </button>
             );
           })}
-          <div className="inline-flex items-center gap-1">
-            <input
-              type="text"
-              value={customModel}
-              onChange={(e) => setCustomModel(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  addCustomModel();
-                }
-              }}
-              placeholder="+ 自定义模型ID"
-              className="w-36 px-2.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono focus:outline-none focus:border-[var(--accent)]"
-            />
-          </div>
+          <input
+            type="text"
+            value={customModel}
+            onChange={(e) => setCustomModel(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addCustomModel();
+              }
+            }}
+            placeholder={locale === 'en' ? '+ Add model ID' : '+ 自定义模型ID'}
+            className="w-36 px-2.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono focus:outline-none focus:border-[var(--accent)]"
+          />
         </div>
 
         {/* Prompt Input */}
@@ -225,7 +232,7 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             rows={2}
-            placeholder="输入同一条 Prompt，并发让多个异构模型同屏盲测对比..."
+            placeholder={t.arena.promptPlaceholder}
             className="flex-1 px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs focus:outline-none focus:border-[var(--accent)] resize-none"
           />
           <div className="flex items-center gap-2 shrink-0">
@@ -236,12 +243,12 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                 onChange={(e) => setUseJudge(e.target.checked)}
                 className="accent-[var(--accent)]"
               />
-              <span>附带裁判</span>
+              <span>{t.arena.judgeLabel}</span>
             </label>
             <button
               type="button"
               disabled={running || judging || !prompt.trim() || selectedModels.length < 2}
-              onClick={() => executeArena(useJudge)}
+              onClick={() => void executeArena(useJudge)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--bg-canvas)] hover:opacity-95 disabled:opacity-40 cursor-pointer"
             >
               {running ? (
@@ -249,7 +256,7 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
               ) : (
                 <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
               )}
-              <span>{running ? '并发生成中...' : '开始盲测'}</span>
+              <span>{running ? t.arena.runningBtn : t.arena.runBtn}</span>
             </button>
           </div>
         </div>
@@ -261,7 +268,7 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
         )}
       </div>
 
-      {/* Arena Results Columns + Live Streaming + Monitor Judge */}
+      {/* Arena Results Columns + Judge */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {running && !result ? (
           liveEntries.length > 0 ? (
@@ -297,15 +304,17 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                         {cand.done
                           ? cand.latencyMs !== undefined
                             ? `${cand.latencyMs}ms`
-                            : '完成'
-                          : '生成中'}
+                            : t.common.done
+                          : t.common.running}
                       </span>
                     </div>
 
                     <div className="p-3.5 flex-1 overflow-y-auto max-h-[380px] space-y-2">
                       {cand.thinking && (
                         <details className="text-xs text-[var(--fg-muted)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded-[var(--radius-sm)] p-2">
-                          <summary className="cursor-pointer font-medium">推理过程</summary>
+                          <summary className="cursor-pointer font-medium">
+                            {t.chat.thinkingProcess}
+                          </summary>
                           <div className="mt-1.5 whitespace-pre-wrap omni-mono text-[11px]">
                             {cand.thinking}
                           </div>
@@ -316,7 +325,7 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                       ) : cand.content ? (
                         <MemoMarkdown content={cand.content} streaming={!cand.done} />
                       ) : (
-                        <div className="text-xs text-[var(--fg-muted)]">等待首字节输出...</div>
+                        <div className="text-xs text-[var(--fg-muted)]">{t.common.loading}</div>
                       )}
                     </div>
                   </div>
@@ -326,7 +335,9 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
           ) : (
             <div className={`grid gap-3.5 ${getGridClass(selectedModels.length)}`}>
               {selectedModels.slice(0, 4).map((m, idx) => {
-                const label = blind ? `Candidate ${String.fromCharCode(65 + idx)}` : m;
+                const label = blind
+                  ? `${locale === 'en' ? 'Candidate' : '匿名模型'} ${String.fromCharCode(65 + idx)}`
+                  : m;
                 return (
                   <div
                     key={m}
@@ -342,11 +353,9 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                           {label}
                         </span>
                       </div>
-                      <span className="text-[11px] text-[var(--fg-muted)]">连接中</span>
+                      <span className="text-[11px] text-[var(--fg-muted)]">{t.common.running}</span>
                     </div>
-                    <div className="p-4 text-xs text-[var(--fg-muted)]">
-                      正在并发请求模型输出...
-                    </div>
+                    <div className="p-4 text-xs text-[var(--fg-muted)]">{t.arena.runningBtn}</div>
                   </div>
                 );
               })}
@@ -354,8 +363,10 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
           )
         ) : !result ? (
           <div className="h-full flex flex-col items-center justify-center text-center text-xs text-[var(--fg-muted)] py-12 space-y-2.5">
-            <Swords className="w-8 h-8 text-[var(--accent)] opacity-70" strokeWidth={1.5} />
-            <p>勾选 2–4 个模型并发比拼，支持实时流式对比、盲测揭晓与旁听裁判打分。</p>
+            <Columns2 className="w-8 h-8 text-[var(--accent)] opacity-70" strokeWidth={1.5} />
+            <p>
+              {availableModels.length < 2 ? t.arena.waitingNotice : t.arena.subtitle}
+            </p>
           </div>
         ) : (
           <>
@@ -408,11 +419,11 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                       <button
                         type="button"
                         disabled={Boolean(cand.error)}
-                        onClick={() => handleAdopt(cand)}
+                        onClick={() => void handleAdopt(cand)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] border border-[var(--status-ok)] hover:opacity-90 disabled:opacity-40 cursor-pointer"
                       >
                         <Check className="w-3 h-3" strokeWidth={1.5} />
-                        <span>采纳并继续主会话</span>
+                        <span>{t.arena.adoptWinnerBtn}</span>
                       </button>
                     </div>
                   </div>
@@ -420,17 +431,19 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
               })}
             </div>
 
-            {/* Monitor Judge Action + Report */}
+            {/* Automated Judge Report */}
             <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <Scale className="w-4 h-4 text-[var(--status-info)]" strokeWidth={1.5} />
-                  <span className="font-semibold">旁听裁判模型点评 (Monitor Judge)</span>
+                  <span className="font-semibold">
+                    {locale === 'en' ? 'Automated Scoring' : '自动裁判评判'}
+                  </span>
                   <input
                     type="text"
                     value={judgeModelId}
                     onChange={(e) => setJudgeModelId(e.target.value)}
-                    placeholder="裁判模型ID"
+                    placeholder={t.settings.modelInputPlaceholder}
                     className="w-44 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono focus:outline-none focus:border-[var(--accent)]"
                   />
                 </div>
@@ -441,17 +454,23 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                       onClick={() => setRevealed(true)}
                       className="px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)] cursor-pointer"
                     >
-                      揭晓模型真身
+                      {locale === 'en' ? 'Reveal Models' : '揭晓模型名称'}
                     </button>
                   )}
                   <button
                     type="button"
                     disabled={judging}
-                    onClick={() => executeArena(true, true)}
+                    onClick={() => void executeArena(true, true)}
                     className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[var(--status-info)] border border-[var(--status-info)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
                   >
                     <Scale className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>{judging ? '裁判评判中...' : '召唤旁听裁判模型点评'}</span>
+                    <span>
+                      {judging
+                        ? t.common.running
+                        : locale === 'en'
+                          ? 'Score Responses'
+                          : '生成评分对比'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -468,12 +487,12 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                     <table className="w-full text-xs border-collapse tabular-nums">
                       <thead>
                         <tr className="bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-left">
-                          <th className="px-3 py-2">候选</th>
-                          <th className="px-3 py-2">准确性</th>
-                          <th className="px-3 py-2">幻觉风险</th>
-                          <th className="px-3 py-2">代码质量</th>
-                          <th className="px-3 py-2">综合评分</th>
-                          <th className="px-3 py-2">裁判点评</th>
+                          <th className="px-3 py-2">{locale === 'en' ? 'Model' : '候选'}</th>
+                          <th className="px-3 py-2">{locale === 'en' ? 'Accuracy' : '准确性'}</th>
+                          <th className="px-3 py-2">{locale === 'en' ? 'Risk' : '幻觉风险'}</th>
+                          <th className="px-3 py-2">{locale === 'en' ? 'Quality' : '质量'}</th>
+                          <th className="px-3 py-2">{locale === 'en' ? 'Overall' : '综合评分'}</th>
+                          <th className="px-3 py-2">{locale === 'en' ? 'Notes' : '点评'}</th>
                         </tr>
                       </thead>
                       <tbody>

@@ -1,8 +1,13 @@
 import crypto from 'node:crypto';
-import { estimateUsageUsd, type GatewayPool } from '../providers/gateway-pool.js';
+import {
+  type ChatContentPart,
+  estimateUsageUsd,
+  type GatewayPool,
+} from '../providers/gateway-pool.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type { SessionTree } from '../storage/session-tree.js';
 import type {
+  AppLocale,
   ArenaCandidateResult,
   ArenaJudgeReport,
   ArenaJudgeScore,
@@ -157,12 +162,19 @@ export class Orchestrator {
   async runPreRoute(
     sessionId: string,
     prompt: string,
-    options?: { hasImages?: boolean; useReasoningHelper?: boolean },
+    options?: {
+      hasImages?: boolean;
+      useReasoningHelper?: boolean;
+      imageParts?: ChatContentPart[];
+    },
   ): Promise<{ helperNotes: string; roleUsed?: ModelRole; modelUsed?: string }> {
     const routing = this.getModelRouting();
 
     let role: ModelRole | undefined;
-    if (options?.hasImages && routing.visionHelper.modelId) {
+    if (
+      (options?.hasImages || (options?.imageParts && options.imageParts.length > 0)) &&
+      routing.visionHelper.modelId
+    ) {
       role = 'visionHelper';
     } else if (options?.useReasoningHelper && routing.reasoningHelper.modelId) {
       role = 'reasoningHelper';
@@ -179,15 +191,20 @@ export class Orchestrator {
           ? 'Analyze visual details, layout structure, and actionable observations concisely for the primary coding agent.'
           : 'Produce concise step-by-step reasoning notes, edge cases, and verification criteria for the primary agent.';
 
+      const userContent: string | ChatContentPart[] =
+        role === 'visionHelper' && options?.imageParts && options.imageParts.length > 0
+          ? [{ type: 'text', text: prompt || 'Analyze the attached image(s).' }, ...options.imageParts]
+          : prompt;
+
       const resp = await this.gatewayPool.completeChat({
         gatewayId: target.gatewayId,
         model: target.modelId,
         stream: true,
         temperature: 0.2,
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(90_000),
         messages: [
           { role: 'system', content: systemInstruction },
-          { role: 'user', content: prompt },
+          { role: 'user', content: userContent },
         ],
       });
 
@@ -232,6 +249,7 @@ export class Orchestrator {
     sessionId: string,
     goal: string,
     modelOverride?: string,
+    locale: AppLocale = 'zh-CN',
   ): Promise<PlanProposal> {
     const routing = this.getModelRouting();
     const session = this.db.getSession(sessionId);
@@ -243,27 +261,34 @@ export class Orchestrator {
       session?.model_id ||
       '';
 
-    let title = `Plan: ${goal.trim().slice(0, 64)}`;
-    let summary = `Structured execution plan for: ${goal.trim()}`;
+    const isEn = locale === 'en';
+    let title = isEn ? `Plan: ${goal.trim().slice(0, 64)}` : `方案：${goal.trim().slice(0, 64)}`;
+    let summary = isEn
+      ? `Execution plan for: ${goal.trim()}`
+      : `实施计划：${goal.trim()}`;
     let parsedSteps: Array<{
       title: string;
       description?: string;
       targetFiles?: string[];
     }> = [];
-    let plannerModelUsed = explicitModel || 'deterministic-planner';
+    let plannerModelUsed = explicitModel || 'planner';
+    let gatewayError: string | null = null;
 
     try {
+      const langDirective = isEn
+        ? 'Write all fields ("title", "summary", step titles and descriptions) in clear English.'
+        : '所有字段（title、summary、各步骤 title 与 description）请使用自然流畅的简体中文编写。';
+
       const resp = await this.gatewayPool.completeChat({
         gatewayId: plannerTarget.gatewayId,
         model: explicitModel || undefined,
         stream: true,
         temperature: 0.2,
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(90_000),
         messages: [
           {
             role: 'system',
-            content:
-              'You are a software architect. Respond ONLY with JSON: {"title": string, "summary": string, "steps": [{"title": string, "description": string, "targetFiles": string[]}]}',
+            content: `You are a senior software architect. ${langDirective} Respond ONLY with JSON: {"title": string, "summary": string, "steps": [{"title": string, "description": string, "targetFiles": string[]}]}`,
           },
           { role: 'user', content: goal },
         ],
@@ -300,7 +325,12 @@ export class Orchestrator {
           .map((item) => {
             const s = item as Record<string, unknown>;
             return {
-              title: typeof s.title === 'string' ? s.title.trim() : 'Implementation step',
+              title:
+                typeof s.title === 'string'
+                  ? s.title.trim()
+                  : isEn
+                    ? 'Execution step'
+                    : '执行步骤',
               description: typeof s.description === 'string' ? s.description.trim() : undefined,
               targetFiles: Array.isArray(s.targetFiles)
                 ? s.targetFiles.filter((f): f is string => typeof f === 'string')
@@ -308,29 +338,22 @@ export class Orchestrator {
             };
           })
           .filter((s) => s.title.length > 0);
+      } else {
+        gatewayError = isEn
+          ? 'The model did not return a structured list of plan steps.'
+          : '模型未返回有效的分步计划结构。';
       }
-    } catch {
-      // Fallback gracefully when gateway is offline or unavailable
+    } catch (error) {
+      gatewayError = error instanceof Error ? error.message : String(error);
     }
 
     if (parsedSteps.length === 0) {
-      parsedSteps = [
-        {
-          title: 'Inspect workspace & relevant files',
-          description: `Read existing modules and contracts related to: ${goal.trim()}`,
-          targetFiles: [],
-        },
-        {
-          title: 'Implement core changes',
-          description: `Apply minimal, type-safe edits satisfying: ${goal.trim()}`,
-          targetFiles: [],
-        },
-        {
-          title: 'Verify build, types, and runtime checks',
-          description: 'Run typecheck, tests, and confirm safety guard invariants.',
-          targetFiles: [],
-        },
-      ];
+      const reason = gatewayError || (isEn ? 'Planner returned empty steps' : '未返回有效步骤');
+      throw new Error(
+        isEn
+          ? `Plan generation failed: ${reason}`
+          : `生成方案失败：${reason}`,
+      );
     }
 
     const now = Date.now();
@@ -398,6 +421,33 @@ export class Orchestrator {
     return plan;
   }
 
+  updatePlanStepStatus(
+    sessionId: string,
+    planId: string,
+    stepId: string,
+    status: NonNullable<PlanStep['status']>,
+  ): PlanProposal {
+    const plans = this.getSessionPlans(sessionId);
+    const plan = plans.find((p) => p.id === planId);
+    if (!plan) {
+      throw new Error(`Plan not found: ${planId}`);
+    }
+
+    const step = plan.steps.find(
+      (s) => s.id === stepId || String(s.index) === String(stepId),
+    );
+    if (!step) {
+      throw new Error(`Plan step not found: ${stepId}`);
+    }
+
+    step.status = status;
+    plan.updatedAt = Date.now();
+    this.saveSessionPlans(sessionId, plans);
+
+    this.emitEvent(sessionId, 'plan.proposed', { plan });
+    return plan;
+  }
+
   async approvePlan(
     sessionId: string,
     planId: string,
@@ -413,7 +463,7 @@ export class Orchestrator {
       const annotated = plan.steps.filter((s) => Boolean(s.annotation));
       const routing = this.getModelRouting();
       const plannerModel =
-        plan.plannerModelId && plan.plannerModelId !== 'deterministic-planner'
+        plan.plannerModelId && plan.plannerModelId !== 'planner'
           ? plan.plannerModelId
           : routing.planner.modelId || routing.chat.modelId;
 
@@ -425,7 +475,7 @@ export class Orchestrator {
             model: plannerModel,
             stream: true,
             temperature: 0.2,
-            signal: AbortSignal.timeout(8000),
+            signal: AbortSignal.timeout(90_000),
             messages: [
               {
                 role: 'system',
@@ -455,15 +505,15 @@ export class Orchestrator {
             revisedByModel = true;
           }
         } catch {
-          // Fall back deterministically
+          // Fall back deterministically with explicit inline annotation appended
         }
       }
 
       if (!revisedByModel) {
         for (const step of annotated) {
           step.description = step.description
-            ? `${step.description} [Revised: ${step.annotation}]`
-            : `Revised: ${step.annotation}`;
+            ? `${step.description} [${step.annotation}]`
+            : `${step.annotation}`;
           step.status = 'revised';
         }
       }
@@ -484,16 +534,6 @@ export class Orchestrator {
       }
     }
     this.saveSessionPlans(sessionId, plans);
-
-    const summaryLines = plan.steps.map(
-      (s) =>
-        `${s.index}. ${s.title}${s.annotation ? ` (Annotation: ${s.annotation})` : ''}`,
-    );
-    this.sessionTree.appendMessage({
-      sessionId,
-      role: 'system_note',
-      content: `Approved Plan "${plan.title}":\n${summaryLines.join('\n')}`,
-    });
 
     this.emitEvent(sessionId, 'plan.proposed', { plan });
     return plan;

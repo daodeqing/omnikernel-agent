@@ -1,5 +1,6 @@
 import type {
   AcpWorkerInfo,
+  AppLocale,
   AppSettings,
   ApprovalRecord,
   ArenaRunRequest,
@@ -20,11 +21,14 @@ import type {
   HookDefinition,
   LspDiagnostic,
   LspStatus,
+  McpServerRecord,
+  McpTransport,
   MessageRecord,
   ModelRole,
   ModelRoutingConfig,
   PermissionMode,
   PlanProposal,
+  PlanStep,
   QueuedMessage,
   RagChunk,
   RagQueryResult,
@@ -37,6 +41,8 @@ import type {
   SessionRecord,
   SpaceRecord,
   UiMode,
+  WorkspaceFileContent,
+  WorkspaceFileEntry,
   WorktreeInfo,
 } from '../../../src/types';
 
@@ -399,6 +405,44 @@ export const api = {
     );
   },
 
+  bindSessionWorktree(
+    sessionId: string,
+    input: { worktreeId?: string | null; unbind?: boolean; baseBranch?: string; branchName?: string },
+  ): Promise<{ session: SessionRecord; worktree: WorktreeInfo | null }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/worktree`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getSessionGitDiff(sessionId: string): Promise<GitDiffResult> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/git-diff`);
+  },
+
+  revertSessionGitFile(
+    sessionId: string,
+    filePath: string,
+  ): Promise<{ reverted: boolean; action: 'restored' | 'deleted'; filePath: string }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/git-revert`, {
+      method: 'POST',
+      body: JSON.stringify({ filePath }),
+    });
+  },
+
+  listWorkspaceFiles(
+    sessionId: string,
+    dir = '',
+  ): Promise<{ workspacePath: string; dir: string; entries: WorkspaceFileEntry[] }> {
+    const q = dir ? `?dir=${encodeURIComponent(dir)}` : '';
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/files${q}`);
+  },
+
+  readWorkspaceFileContent(sessionId: string, filePath: string): Promise<WorkspaceFileContent> {
+    return requestJson(
+      `/api/sessions/${encodeURIComponent(sessionId)}/file-content?path=${encodeURIComponent(filePath)}`,
+    );
+  },
+
   sendMessage(
     sessionId: string,
     input: {
@@ -408,6 +452,7 @@ export const api = {
       modelOverride?: string;
       piiRedaction?: boolean;
       attachments?: AttachmentInput[];
+      locale?: AppLocale;
     },
   ): Promise<{
     accepted: boolean;
@@ -453,7 +498,7 @@ export const api = {
 
   async proposePlan(
     sessionId: string,
-    input: { goal: string; modelOverride?: string },
+    input: { goal: string; modelOverride?: string; locale?: AppLocale },
   ): Promise<PlanProposal> {
     const res = await requestJson<PlanProposal | { plan: PlanProposal }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/plan`,
@@ -471,6 +516,20 @@ export const api = {
   ): Promise<PlanProposal> {
     const res = await requestJson<PlanProposal | { plan: PlanProposal }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/plan/annotate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return unwrapField<PlanProposal>(res, 'plan');
+  },
+
+  async updatePlanStepStatus(
+    sessionId: string,
+    input: { planId: string; stepId: string; status: NonNullable<PlanStep['status']> },
+  ): Promise<PlanProposal> {
+    const res = await requestJson<PlanProposal | { plan: PlanProposal }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/plan/step`,
       {
         method: 'POST',
         body: JSON.stringify(input),
@@ -715,7 +774,7 @@ export const api = {
     return requestJson('/api/mobile/pairing');
   },
 
-  // --- Phase 2: Worktrees, Extensions (/reload), 3-Layer Hooks, YAML Recipes, Script Mode ---
+  // --- Worktrees, Extensions (/reload), Hooks, Recipes, Batch Scripts ---
 
   async listWorktrees(): Promise<WorktreeInfo[]> {
     const res = await requestJson<WorktreeInfo[] | { worktrees: WorktreeInfo[] }>('/api/worktrees');
@@ -825,7 +884,7 @@ export const api = {
     return unwrapField<ScriptRunResult>(res, 'data');
   },
 
-  // --- Phase 3: ACP External Workers, On-Demand LSP, Transparent Local RAG ---
+  // --- External CLIs, On-Demand Diagnostics, Local Docs ---
 
   async listAcpWorkers(): Promise<AcpWorkerInfo[]> {
     const res = await requestJson<AcpWorkerInfo[] | { workers: AcpWorkerInfo[] }>(
@@ -958,5 +1017,66 @@ export const api = {
       return res;
     }
     return unwrapField<RagStatus>(res, 'status');
+  },
+
+  mergeWorktree(
+    worktreeId: string,
+    input: { workspaceDir?: string; commitMessage?: string } = {},
+  ): Promise<{ ok: boolean; mergedBranch: string; baseBranch: string; summary: string }> {
+    return requestJson(`/api/worktrees/${encodeURIComponent(worktreeId)}/merge`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  removeWorktree(worktreeId: string): Promise<{ removed: boolean }> {
+    return requestJson(`/api/worktrees/${encodeURIComponent(worktreeId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async listMcpServers(): Promise<McpServerRecord[]> {
+    const res = await requestJson<McpServerRecord[] | { servers: McpServerRecord[] }>(
+      '/api/mcp/servers',
+    );
+    return unwrapField<McpServerRecord[]>(res, 'servers');
+  },
+
+  saveMcpServer(input: {
+    id?: string;
+    name: string;
+    transport: McpTransport;
+    command?: string;
+    args?: string[];
+    env?: Record<string, string>;
+    url?: string;
+    headers?: Record<string, string>;
+    enabled?: boolean;
+    connect?: boolean;
+  }): Promise<McpServerRecord> {
+    return requestJson('/api/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  connectMcpServer(serverId: string): Promise<McpServerRecord> {
+    return requestJson(`/api/mcp/servers/${encodeURIComponent(serverId)}/connect`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  disconnectMcpServer(serverId: string): Promise<McpServerRecord> {
+    return requestJson(`/api/mcp/servers/${encodeURIComponent(serverId)}/disconnect`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  removeMcpServer(serverId: string): Promise<{ removed: boolean }> {
+    return requestJson(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+      method: 'DELETE',
+    });
   },
 };

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type { AppConfig } from '../config.js';
 import type { Orchestrator } from '../genes/orchestrator.js';
 import {
@@ -471,9 +472,12 @@ export class AgentLoop {
       const shouldRedact = this.resolvePiiRedaction(input.piiRedaction);
       const routing = this.orchestrator.getModelRouting();
       const attachments = Array.isArray(input.attachments) ? input.attachments : [];
-      const hasImages = attachments.some((a) => Boolean(a.dataUrl && a.mimeType.startsWith('image/')));
+      const imageParts: ChatContentPart[] = attachments
+        .filter((a) => Boolean(a.dataUrl && a.mimeType.startsWith('image/')))
+        .map((a) => ({ type: 'image_url', image_url: { url: a.dataUrl! } }));
+      const hasImages = imageParts.length > 0;
 
-      // Optional ChatWise helper pre-route on initial prompt when helper role is explicitly configured
+      // Optional multimodal/reasoning helper pre-route on initial prompt when explicitly configured
       let helperContextNote = '';
       if (
         input.roleOverride === 'visionHelper' ||
@@ -483,6 +487,7 @@ export class AgentLoop {
         const pre = await this.orchestrator.runPreRoute(sessionId, input.content, {
           hasImages: input.roleOverride === 'visionHelper' || hasImages,
           useReasoningHelper: input.roleOverride === 'reasoningHelper',
+          imageParts,
         });
         if (pre.helperNotes) {
           helperContextNote = `[Helper (${pre.roleUsed}: ${pre.modelUsed})]\n${pre.helperNotes}`;
@@ -508,7 +513,7 @@ export class AgentLoop {
           break;
         }
 
-        // Drain any Codex Enter mid-turn steering messages before the model step
+        // Drain any Enter mid-turn steering messages before the model step
         if (runState.steeringBuffer.length > 0) {
           const drained = runState.steeringBuffer.splice(0, runState.steeringBuffer.length);
           for (const steer of drained) {
@@ -528,7 +533,11 @@ export class AgentLoop {
           throw new Error(`Session disappeared: ${sessionId}`);
         }
         const space = this.db.getSpace(session.space_id);
-        const workspaceDir = space?.workspace_path || this.config.workspaceDir;
+        const boundWorktreeDir =
+          session.worktree_path && fs.existsSync(session.worktree_path)
+            ? session.worktree_path
+            : null;
+        const workspaceDir = boundWorktreeDir || space?.workspace_path || this.config.workspaceDir;
 
         const systemPrompt = this.toolRegistry.buildSystemPrompt(
           sessionId,
@@ -545,9 +554,6 @@ export class AgentLoop {
               return `\n\n--- Attached File: ${a.name} ---\n${body.slice(0, 12000)}`;
             })
             .join('');
-          const imageParts: ChatContentPart[] = attachments
-            .filter((a) => Boolean(a.dataUrl && a.mimeType.startsWith('image/')))
-            .map((a) => ({ type: 'image_url', image_url: { url: a.dataUrl! } }));
           const lastUserIdx = [...messages].reverse().findIndex((m) => m.role === 'user');
           if (lastUserIdx !== -1) {
             const targetIdx = messages.length - 1 - lastUserIdx;

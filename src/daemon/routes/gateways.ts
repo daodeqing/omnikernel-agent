@@ -1,0 +1,273 @@
+import fs from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
+import { PLAYGROUND_BASE_URL, PLAYGROUND_MODELS } from '../../providers/gateway-pool.js';
+import type { GatewayEndpoint, ModelRole, ModelRoutingConfig } from '../../types.js';
+import {
+  type DaemonRouteContext,
+  HttpRequestError,
+  readJsonBody,
+  sendJson,
+} from './context.js';
+
+export async function handleGatewayRoutes(
+  ctx: DaemonRouteContext,
+  method: string,
+  pathname: string,
+  segments: string[],
+  url: URL,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<boolean> {
+  // GET /api/gateways
+  if (method === 'GET' && pathname === '/api/gateways') {
+    sendJson(res, 200, { gateways: ctx.gatewayPool.getGateways() });
+    return true;
+  }
+
+  // PUT /api/gateways
+  if (method === 'PUT' && pathname === '/api/gateways') {
+    const body = await readJsonBody(req);
+    const list = Array.isArray(body._value)
+      ? body._value
+      : Array.isArray(body.gateways)
+        ? body.gateways
+        : null;
+    if (!list) {
+      throw new HttpRequestError(400, 'gateways array is required');
+    }
+    const saved = ctx.gatewayPool.saveGateways(list as GatewayEndpoint[]);
+    sendJson(res, 200, { gateways: saved });
+    return true;
+  }
+
+  // GET /api/gateways/models
+  if (method === 'GET' && pathname === '/api/gateways/models') {
+    const probed = await ctx.gatewayPool.probeModels();
+    const modelNames = Array.from(new Set(probed.models.map((m) => m.id)));
+    sendJson(res, 200, {
+      endpoints: probed.endpoints,
+      models: modelNames,
+      probedModels: probed.models,
+    });
+    return true;
+  }
+
+  // POST /api/gateways/discover
+  if (method === 'POST' && pathname === '/api/gateways/discover') {
+    const body = await readJsonBody(req);
+    const autoAssign = body.autoAssign !== false;
+    const discovered = await ctx.gatewayPool.discoverLocalGateways();
+    const modelNames = Array.from(new Set(discovered.models.map((m) => m.id)));
+
+    let routing = ctx.orchestrator.getModelRouting();
+    if (autoAssign && discovered.models.length > 0) {
+      const first = discovered.models[0];
+      const second = discovered.models[1] ?? first;
+      const patch: Partial<ModelRoutingConfig> = {};
+      if (!routing.chat.modelId) patch.chat = { gatewayId: first.gatewayId, modelId: first.id };
+      if (!routing.planner.modelId) patch.planner = { gatewayId: first.gatewayId, modelId: first.id };
+      if (!routing.executor.modelId) patch.executor = { gatewayId: first.gatewayId, modelId: first.id };
+      if (!routing.reviewer.modelId) patch.reviewer = { gatewayId: second.gatewayId, modelId: second.id };
+      if (!routing.judge.modelId) patch.judge = { gatewayId: second.gatewayId, modelId: second.id };
+      if (Object.keys(patch).length > 0) {
+        routing = ctx.orchestrator.saveModelRouting(patch);
+      }
+    }
+
+    sendJson(res, 200, {
+      endpoints: discovered.endpoints,
+      models: modelNames,
+      probedModels: discovered.models,
+      discoveredProviders: discovered.discoveredProviders,
+      routing,
+    });
+    return true;
+  }
+
+  // POST /api/gateways/playground
+  if (method === 'POST' && pathname === '/api/gateways/playground') {
+    const body = await readJsonBody(req);
+    const enabled = body.enabled !== false;
+    const current = ctx.gatewayPool.getGateways();
+    const withoutPg = current.filter((g) => g.baseUrl !== PLAYGROUND_BASE_URL);
+    let nextGateways = withoutPg;
+
+    if (enabled) {
+      nextGateways = [
+        ...withoutPg,
+        {
+          id: 'local-playground',
+          name: 'Local Interactive Demo',
+          baseUrl: PLAYGROUND_BASE_URL,
+          apiKeys: ['playground'],
+          enabled: true,
+          models: [...PLAYGROUND_MODELS],
+          latencyMs: 1,
+        },
+      ];
+    }
+
+    const savedGateways = ctx.gatewayPool.saveGateways(nextGateways);
+    const routing = ctx.orchestrator.getModelRouting();
+    if (enabled) {
+      const patch: Partial<ModelRoutingConfig> = {};
+      for (const role of [
+        'chat',
+        'planner',
+        'executor',
+        'reviewer',
+        'visionHelper',
+        'reasoningHelper',
+        'judge',
+      ] as ModelRole[]) {
+        if (!routing[role]?.modelId) {
+          patch[role] = {
+            gatewayId: 'local-playground',
+            modelId:
+              role === 'judge'
+                ? 'omnikernel-playground-judge'
+                : role === 'executor'
+                  ? 'omnikernel-playground-fast'
+                  : 'omnikernel-playground',
+          };
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        ctx.orchestrator.saveModelRouting(patch);
+      }
+    } else {
+      const patch: Partial<ModelRoutingConfig> = {};
+      for (const role of [
+        'chat',
+        'planner',
+        'executor',
+        'reviewer',
+        'visionHelper',
+        'reasoningHelper',
+        'judge',
+      ] as ModelRole[]) {
+        if (routing[role]?.gatewayId === 'local-playground') {
+          patch[role] = { gatewayId: 'default-8317', modelId: '' };
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        ctx.orchestrator.saveModelRouting(patch);
+      }
+    }
+
+    const savedSettings = ctx.saveAppSettings({ localPlaygroundEnabled: enabled });
+    sendJson(res, 200, {
+      enabled,
+      gateways: savedGateways,
+      settings: savedSettings,
+    });
+    return true;
+  }
+
+  // GET /api/logs
+  if (method === 'GET' && pathname === '/api/logs') {
+    const rawLines = Number(url.searchParams.get('lines') ?? '120');
+    const maxLines = Number.isFinite(rawLines) && rawLines > 0 ? Math.min(rawLines, 500) : 120;
+    const logPath = path.join(ctx.config.dataDir, 'daemon.log');
+    if (!fs.existsSync(logPath)) {
+      sendJson(res, 200, { logPath, lines: [] });
+      return true;
+    }
+    const text = fs.readFileSync(logPath, 'utf8');
+    const allLines = text.split(/\r?\n/).filter(Boolean);
+    sendJson(res, 200, {
+      logPath,
+      lines: allLines.slice(-maxLines),
+    });
+    return true;
+  }
+
+  // GET /api/routing
+  if (method === 'GET' && pathname === '/api/routing') {
+    sendJson(res, 200, ctx.orchestrator.getModelRouting());
+    return true;
+  }
+
+  // PUT /api/routing
+  if (method === 'PUT' && pathname === '/api/routing') {
+    const body = await readJsonBody(req);
+    const patch =
+      body.modelRouting && typeof body.modelRouting === 'object'
+        ? (body.modelRouting as Partial<ModelRoutingConfig>)
+        : body.routing && typeof body.routing === 'object'
+          ? (body.routing as Partial<ModelRoutingConfig>)
+          : (body as Partial<ModelRoutingConfig>);
+    const saved = ctx.orchestrator.saveModelRouting(patch);
+    sendJson(res, 200, saved);
+    return true;
+  }
+
+  // GET /api/settings
+  if (method === 'GET' && pathname === '/api/settings') {
+    sendJson(res, 200, ctx.getAppSettings());
+    return true;
+  }
+
+  // PUT /api/settings
+  if (method === 'PUT' && pathname === '/api/settings') {
+    const body = await readJsonBody(req);
+    const patch =
+      body.settings && typeof body.settings === 'object'
+        ? (body.settings as Record<string, unknown>)
+        : body;
+    const saved = ctx.saveAppSettings(patch);
+    sendJson(res, 200, saved);
+    return true;
+  }
+
+  // GET /api/genes
+  if (method === 'GET' && pathname === '/api/genes') {
+    sendJson(res, 200, { genes: ctx.geneCatalog.listGenes() });
+    return true;
+  }
+
+  // PATCH /api/genes/:id
+  if (method === 'PATCH' && segments.length === 3 && segments[1] === 'genes') {
+    const geneId = segments[2];
+    const body = await readJsonBody(req);
+    let gene = ctx.geneCatalog.getGene(geneId);
+    if (!gene) {
+      throw new HttpRequestError(404, `Gene not found: ${geneId}`);
+    }
+    if (typeof body.enabled === 'boolean') {
+      gene = ctx.geneCatalog.setGeneEnabled(geneId, body.enabled) ?? gene;
+    }
+    if (body.config && typeof body.config === 'object' && !Array.isArray(body.config)) {
+      gene = ctx.geneCatalog.updateGeneConfig(geneId, body.config as Record<string, unknown>) ?? gene;
+    }
+    sendJson(res, 200, gene);
+    return true;
+  }
+
+  // GET /api/metrics/cold-start
+  if (method === 'GET' && pathname === '/api/metrics/cold-start') {
+    sendJson(res, 200, ctx.toolRegistry.getColdStartBreakdown());
+    return true;
+  }
+
+  // GET /api/mobile/pairing
+  if (method === 'GET' && pathname === '/api/mobile/pairing') {
+    const pairingToken = ctx.issuePairingToken();
+    const lanHost = ctx.detectLanIpv4Host();
+    const port = ctx.getBoundPort() > 0 ? ctx.getBoundPort() : ctx.config.port;
+    const settings = ctx.getAppSettings();
+    const pairingUrl = `http://${lanHost}:${port}/mobile?token=${encodeURIComponent(pairingToken)}`;
+
+    sendJson(res, 200, {
+      url: pairingUrl,
+      lanHost,
+      port,
+      pairingToken,
+      allowedLan: settings.allowLanRemote,
+    });
+    return true;
+  }
+
+  return false;
+}

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Command, CornerDownLeft, Search, X } from 'lucide-react';
+import { Command, Search, X } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 
 export interface PaletteAction {
   id: string;
@@ -17,16 +18,16 @@ export interface CommandPaletteProps {
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, actions, onClose }) => {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIdx(0);
-      window.setTimeout(() => inputRef.current?.focus(), 10);
-    }
+    if (!open) return;
+    setQuery('');
+    setActiveIdx(0);
+    window.setTimeout(() => inputRef.current?.focus(), 0);
   }, [open]);
 
   const filtered = useMemo(() => {
@@ -40,107 +41,109 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, actions, o
     );
   }, [actions, query]);
 
-  useEffect(() => {
-    setActiveIdx(0);
-  }, [query]);
-
   if (!open) return null;
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setActiveIdx((i) => (filtered.length === 0 ? 0 : (i + 1) % filtered.length));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveIdx((i) =>
-        filtered.length === 0 ? 0 : (i - 1 + filtered.length) % filtered.length,
-      );
-    } else if (e.key === 'Enter' && filtered[activeIdx]) {
-      e.preventDefault();
-      filtered[activeIdx].run();
-      onClose();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
-    }
+  const safeIdx = filtered.length > 0 ? Math.min(activeIdx, filtered.length - 1) : 0;
+
+  const runSelected = (item: PaletteAction) => {
+    onClose();
+    item.run();
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] p-3 bg-[color-mix(in_srgb,var(--bg-canvas)_70%,transparent)] backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] backdrop-blur-[2px]"
+      onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="全局命令面板"
-      onClick={onClose}
+      aria-label={t.topbar.commandPalette}
     >
       <div
+        className="w-full max-w-[560px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] shadow-[var(--shadow-lg)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={handleKeyDown}
-        className="w-full max-w-xl rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] shadow-[var(--shadow-lg)] overflow-hidden"
       >
-        <div className="flex items-center gap-2.5 px-3.5 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-          <Search className="w-4 h-4 text-[var(--fg-muted)] shrink-0" strokeWidth={1.5} />
+        <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center gap-2.5">
+          <Search className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
           <input
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索会话、/fork、切换工作模式、打开盲测、设置或基因..."
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                onClose();
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setActiveIdx((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setActiveIdx((i) =>
+                  filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0,
+                );
+              } else if (e.key === 'Enter' && filtered[safeIdx]) {
+                e.preventDefault();
+                runSelected(filtered[safeIdx]);
+              }
+            }}
+            placeholder={t.palette.placeholder}
             className="flex-1 bg-transparent text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
           />
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭命令面板"
-            className="p-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+            aria-label={t.common.close}
+            className="p-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
           >
             <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-1.5 space-y-0.5">
+        <div className="max-h-[360px] overflow-y-auto p-2 space-y-1">
           {filtered.length === 0 ? (
             <div className="py-10 text-center text-xs text-[var(--fg-muted)]">
-              没有匹配的命令或会话
+              {t.palette.noResults}
             </div>
           ) : (
             filtered.map((item, idx) => {
-              const selected = idx === activeIdx;
+              const selected = idx === safeIdx;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onMouseEnter={() => setActiveIdx(idx)}
-                  onClick={() => {
-                    item.run();
-                    onClose();
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-[var(--radius-md)] text-left text-xs transition-colors cursor-pointer ${
+                  onClick={() => runSelected(item)}
+                  className={`w-full px-3 py-2 rounded-lg flex items-center justify-between gap-2 text-left text-xs cursor-pointer transition-colors ${
                     selected
                       ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                       : 'text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Command className="w-3.5 h-3.5 shrink-0 opacity-70" strokeWidth={1.5} />
-                    <span className="px-1.5 py-0.5 rounded-[5px] text-[10px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--fg-muted)] shrink-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Command
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        selected ? 'text-[var(--accent)]' : 'text-[var(--fg-muted)]'
+                      }`}
+                      strokeWidth={1.5}
+                    />
+                    <span className="truncate font-medium">{item.label}</span>
+                    <span className="text-[10px] text-[var(--fg-muted)] px-1.5 py-0.2 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] shrink-0">
                       {item.group}
                     </span>
-                    <span className="font-medium truncate">{item.label}</span>
                     {item.hint && (
-                      <span className="text-[11px] text-[var(--fg-muted)] truncate hidden min-[600px]:inline">
+                      <span className="text-[10px] text-[var(--fg-muted)] truncate">
                         {item.hint}
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {item.shortcut && (
-                      <kbd className="px-1.5 py-0.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10px] omni-mono text-[var(--fg-muted)]">
-                        {item.shortcut}
-                      </kbd>
-                    )}
-                    {selected && <CornerDownLeft className="w-3 h-3 opacity-80" strokeWidth={1.5} />}
-                  </div>
+                  {item.shortcut && (
+                    <kbd className="omni-mono text-[10px] text-[var(--fg-muted)] px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] shrink-0">
+                      {item.shortcut}
+                    </kbd>
+                  )}
                 </button>
               );
             })

@@ -18,6 +18,7 @@ import type {
   GitDiffFile,
   GitDiffResult,
 } from '../../../src/types';
+import { useI18n } from '../lib/i18n';
 
 export interface DiffReviewPaneProps {
   checkpoints: CheckpointRecord[];
@@ -51,7 +52,6 @@ function computeSimpleDiff(beforeText: string | null, afterText: string | null):
     return a.map((text, idx) => ({ kind: 'del', text, oldLine: idx + 1 }));
   }
 
-  // Bounded LCS diff for readable inline review without heavy bundle cost
   const maxLines = 220;
   const aClip = a.slice(0, maxLines);
   const bClip = b.slice(0, maxLines);
@@ -129,6 +129,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
   onRefreshGitDiff,
   onRevertGitFile,
 }) => {
+  const { locale, t } = useI18n();
   const [manualTab, setManualTab] = useState<DiffSubTab | null>(null);
   const [undoingId, setUndoingId] = useState<string | null>(null);
   const [revertingPath, setRevertingPath] = useState<string | null>(null);
@@ -162,6 +163,12 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
     }
   };
 
+  const verdictLabel = (v: CrossReviewResult['verdict']) => {
+    if (v === 'approve') return t.diff.verdictApprove;
+    if (v === 'request_changes') return t.diff.verdictChanges;
+    return t.diff.verdictComment;
+  };
+
   return (
     <div className="h-full flex flex-col min-w-0 bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden">
       {/* Header Toolbar */}
@@ -169,7 +176,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-medium min-w-0">
             <FileDiff className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
-            <span className="truncate">审查与变更追踪</span>
+            <span className="truncate">{t.inspector.tabDiff}</span>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -178,8 +185,8 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                 type="button"
                 disabled={gitDiffLoading}
                 onClick={() => void onRefreshGitDiff()}
-                title="刷新 Git 工作区变更"
-                aria-label="刷新 Git 工作区变更"
+                title={t.common.refresh}
+                aria-label={t.common.refresh}
                 className="inline-flex items-center justify-center p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw
@@ -191,11 +198,11 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
             <button
               type="button"
               disabled={reviewing}
-              onClick={onRunReview}
+              onClick={() => void onRunReview()}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs font-medium border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--status-info)_12%,var(--bg-elevated))] text-[var(--status-info)] hover:border-[var(--status-info)] disabled:opacity-50 cursor-pointer"
             >
               <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
-              <span>{reviewing ? '交叉审查中...' : '召唤异构模型 /review'}</span>
+              <span>{reviewing ? t.diff.reviewingBtn : t.diff.runReviewBtn}</span>
             </button>
           </div>
         </div>
@@ -203,7 +210,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
         {/* Segmented Sub-tabs */}
         <div
           role="tablist"
-          aria-label="变更视图切换"
+          aria-label={t.inspector.tabDiff}
           className="grid grid-cols-2 p-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs"
         >
           <button
@@ -218,7 +225,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
             }`}
           >
             <GitBranch className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>Git 变更</span>
+            <span>{t.diff.gitChangesTitle}</span>
             <span className="tabular-nums text-[11px] text-[var(--fg-muted)]">
               ({gitFiles.length})
             </span>
@@ -236,7 +243,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
             }`}
           >
             <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>Checkpoint 快照</span>
+            <span>{t.diff.checkpointsTitle}</span>
             <span className="tabular-nums text-[11px] text-[var(--fg-muted)]">
               ({ordered.length})
             </span>
@@ -245,14 +252,14 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
-        {/* Oracle Cross-Review Card */}
+        {/* Independent Code Review Card */}
         {latestReview && (
           <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
             <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--status-info)_8%,var(--bg-surface))] flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-1.5 font-medium text-[var(--status-info)] min-w-0">
                 <Sparkles className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
                 <span className="truncate">
-                  异构审查官意见 (Oracle · {latestReview.reviewerModelId})
+                  {locale === 'en' ? 'Code Review' : '代码审查'} · {latestReview.reviewerModelId}
                 </span>
               </div>
               <span
@@ -264,7 +271,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                       : 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
                 }`}
               >
-                {latestReview.verdict}
+                {verdictLabel(latestReview.verdict)}
               </span>
             </div>
 
@@ -273,7 +280,11 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
               {latestReview.findings.length === 0 ? (
                 <div className="flex items-center gap-1.5 text-[var(--status-ok)]">
                   <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>未发现明显逻辑隐患或越权缺陷。</span>
+                  <span>
+                    {locale === 'en'
+                      ? 'No blocking issues detected.'
+                      : '未发现明显逻辑隐患或阻塞缺陷。'}
+                  </span>
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -308,13 +319,14 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90 shrink-0 cursor-pointer"
                         >
                           <Wrench className="w-3 h-3" strokeWidth={1.5} />
-                          <span>一键发送修复指令</span>
+                          <span>{t.diff.applyFixBtn}</span>
                         </button>
                       </div>
                       <p className="text-[var(--fg-primary)] leading-relaxed">{f.message}</p>
                       {f.suggestion && (
                         <p className="text-[var(--fg-muted)] leading-relaxed">
-                          建议：{f.suggestion}
+                          {locale === 'en' ? 'Suggestion: ' : '建议：'}
+                          {f.suggestion}
                         </p>
                       )}
                     </div>
@@ -331,16 +343,17 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
             {!gitDiff ? (
               <div className="py-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-center text-xs text-[var(--fg-muted)] space-y-2">
                 <GitBranch className="w-6 h-6 mx-auto opacity-50" strokeWidth={1.5} />
-                <p>
-                  {gitDiffLoading ? '正在读取工作区 Git 变更...' : '暂无工作区 Git 状态数据。'}
-                </p>
+                <p>{gitDiffLoading ? t.common.loading : t.diff.noChangesDesc}</p>
               </div>
             ) : !gitDiff.isGitRepo ? (
               <div className="py-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-center text-xs text-[var(--fg-muted)] space-y-1.5">
                 <GitBranch className="w-6 h-6 mx-auto opacity-50" strokeWidth={1.5} />
-                <p className="text-[var(--fg-primary)] font-medium">当前工作区未初始化 Git 仓库</p>
+                <p className="text-[var(--fg-primary)] font-medium">
+                  {locale === 'en'
+                    ? 'Workspace is not a Git repository'
+                    : '当前工作区未初始化 Git 仓库'}
+                </p>
                 <p className="omni-mono text-[11px] truncate">{gitDiff.workspacePath}</p>
-                <p>请切换至「Checkpoint 快照」查看每次工具写入的历史记录。</p>
               </div>
             ) : (
               <>
@@ -351,7 +364,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                       <span>{gitDiff.branch || 'HEAD'}</span>
                     </span>
                     <span className="text-[var(--fg-muted)] tabular-nums">
-                      {gitFiles.length} 个变更文件
+                      {gitFiles.length} {locale === 'en' ? 'files' : '个文件'}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 tabular-nums text-[11px] omni-mono">
@@ -372,8 +385,8 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                       className="w-6 h-6 mx-auto text-[var(--status-ok)] opacity-80"
                       strokeWidth={1.5}
                     />
-                    <p className="text-[var(--fg-primary)] font-medium">工作区干净，暂无未提交变更</p>
-                    <p>Agent 修改工作区文件后，此处会自动显示精确的 Git Diff Hunk。</p>
+                    <p className="text-[var(--fg-primary)] font-medium">{t.diff.cleanRepo}</p>
+                    <p>{t.diff.noChangesDesc}</p>
                   </div>
                 ) : (
                   gitFiles.map((file, idx) => {
@@ -435,7 +448,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--status-warn)] text-[var(--status-warn)] disabled:opacity-50 shrink-0 cursor-pointer"
                             >
                               <RotateCcw className="w-3 h-3" strokeWidth={1.5} />
-                              <span>{isReverting ? '撤销中...' : '撤销变更'}</span>
+                              <span>{isReverting ? t.common.running : t.diff.revertFileBtn}</span>
                             </button>
                           )}
                         </div>
@@ -444,11 +457,11 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                           <div className="max-h-80 overflow-auto bg-[var(--bg-canvas)] text-xs omni-mono">
                             {file.binary ? (
                               <div className="px-3 py-3 text-[var(--fg-muted)]">
-                                二进制文件变更（跳过行级文本 Diff）。
+                                {t.files.binaryNotice}
                               </div>
                             ) : file.hunks.length === 0 ? (
                               <div className="px-3 py-3 text-[var(--fg-muted)]">
-                                文件元数据或空文件变更（无文本 Hunk）。
+                                {t.common.empty}
                               </div>
                             ) : (
                               file.hunks.map((hunk, hi) => (
@@ -500,12 +513,13 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
           </div>
         )}
 
-        {/* Sub-tab 2: Checkpoints & Inline Unified Diffs */}
+        {/* Sub-tab 2: Snapshots */}
         {activeSubTab === 'checkpoints' && (
           <div className="space-y-3">
             {ordered.length === 0 ? (
-              <div className="py-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-center text-xs text-[var(--fg-muted)]">
-                当前会话尚未产生文件改动快照（Checkpoint）。每次写入或编辑都会自动记录以便秒级回滚。
+              <div className="py-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-center text-xs text-[var(--fg-muted)] space-y-1">
+                <p className="text-[var(--fg-primary)] font-medium">{t.diff.noChangesTitle}</p>
+                <p>{t.diff.noChangesDesc}</p>
               </div>
             ) : (
               ordered.map((cp, index) => {
@@ -550,11 +564,13 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                       <button
                         type="button"
                         disabled={undoingId === cp.id}
-                        onClick={() => handleUndo(cp.id)}
+                        onClick={() => void handleUndo(cp.id)}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--status-warn)] text-[var(--status-warn)] disabled:opacity-50 shrink-0 cursor-pointer"
                       >
                         <RotateCcw className="w-3 h-3" strokeWidth={1.5} />
-                        <span>{undoingId === cp.id ? '回滚中...' : '回滚到此步 Checkpoint'}</span>
+                        <span>
+                          {undoingId === cp.id ? t.common.running : t.diff.undoCheckpointBtn}
+                        </span>
                       </button>
                     </div>
 

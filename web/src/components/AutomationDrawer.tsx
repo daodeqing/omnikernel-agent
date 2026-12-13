@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
   Check,
   Code2,
-  FileCode2,
   GitBranch,
+  GitMerge,
+  ListTree,
   Play,
   Plus,
   RefreshCw,
@@ -13,7 +14,6 @@ import {
   Trash2,
   Workflow,
   X,
-  Zap,
 } from 'lucide-react';
 import type {
   ExtensionSummary,
@@ -22,47 +22,48 @@ import type {
   RecipeRunResult,
   RecipeSummary,
   ScriptRunResult,
+  SessionInboxItem,
   WorktreeInfo,
 } from '../../../src/types';
 import { api } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 import { MemoMarkdown } from './MemoMarkdown';
 
 export interface AutomationDrawerProps {
   open: boolean;
   activeSessionId: string;
+  activeSession?: SessionInboxItem;
+  onSessionWorktreeChanged?: () => Promise<void>;
   onClose: () => void;
   refreshSignal?: number;
 }
 
-type AutomationTab = 'worktrees' | 'extensions' | 'hooks' | 'recipes' | 'script';
-
-const SAMPLE_SCRIPT = `// 无网隔离 node:vm 沙箱批处理示例 (Script Mode)
-// 禁止 fetch / fs / process / require；仅允许调用 tools.*
-const files = await tools.read_file({ path: "package.json", startLine: 1, endLine: 20 });
-console.log("Loaded package.json snippet:", files.slice(0, 120));
-return { ok: true, previewLength: files.length };`;
+type AutoTab = 'worktrees' | 'extensions' | 'hooks' | 'recipes' | 'script';
 
 function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (!bytes || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
   open,
   activeSessionId,
+  activeSession,
+  onSessionWorktreeChanged,
   onClose,
   refreshSignal = 0,
 }) => {
-  const [tab, setTab] = useState<AutomationTab>('worktrees');
+  const { locale, t } = useI18n();
+  const [tab, setTab] = useState<AutoTab>('worktrees');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Worktrees
   const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
   const [baseBranch, setBaseBranch] = useState('');
-  const [gcSummary, setGcSummary] = useState<string | null>(null);
+  const [branchName, setBranchName] = useState('');
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   // Extensions
   const [extensions, setExtensions] = useState<ExtensionSummary[]>([]);
@@ -73,9 +74,9 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
   // Hooks
   const [hooks, setHooks] = useState<HookDefinition[]>([]);
   const [newHookName, setNewHookName] = useState('');
-  const [newHookLayer, setNewHookLayer] = useState<HookLayer>('PreToolUse');
-  const [newHookMatcher, setNewHookMatcher] = useState('run_shell');
+  const [newHookLayer, setNewHookLayer] = useState<HookLayer>('PostToolUse');
   const [newHookType, setNewHookType] = useState<HookDefinition['type']>('shell');
+  const [newHookMatcher, setNewHookMatcher] = useState('write_file|edit_file');
   const [newHookTarget, setNewHookTarget] = useState('');
 
   // Recipes
@@ -83,58 +84,118 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
   const [recipeParams, setRecipeParams] = useState<Record<string, Record<string, string>>>({});
   const [recipeResult, setRecipeResult] = useState<RecipeRunResult | null>(null);
 
-  // Script Mode
-  const [scriptCode, setScriptCode] = useState(SAMPLE_SCRIPT);
-  const [scriptTimeoutMs, setScriptTimeoutMs] = useState(5000);
+  // Batch Scripts
+  const [scriptCode, setScriptCode] = useState(
+    locale === 'en'
+      ? `// Offline workspace batch script (files + checks in one round)\nconst pkg = await tools.read_file({ path: 'package.json' });\nlog('package.json bytes:', pkg.length);\nreturn { bytes: pkg.length };`
+      : `// 无网批处理脚本（单轮组合文件检查）\nconst pkg = await tools.read_file({ path: 'package.json' });\nlog('package.json bytes:', pkg.length);\nreturn { bytes: pkg.length };`,
+  );
+  const [scriptTimeoutMs, setScriptTimeoutMs] = useState(6000);
   const [scriptResult, setScriptResult] = useState<ScriptRunResult | null>(null);
 
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
     setError(null);
-    const [wtRes, extRes, hookRes, recRes] = await Promise.allSettled([
-      api.listWorktrees(),
-      api.listExtensions(),
-      api.listHooks(),
-      api.listRecipes(),
-    ]);
-    if (wtRes.status === 'fulfilled') setWorktrees(wtRes.value);
-    if (extRes.status === 'fulfilled') setExtensions(extRes.value);
-    if (hookRes.status === 'fulfilled') setHooks(hookRes.value);
-    if (recRes.status === 'fulfilled') {
-      setRecipes(recRes.value);
-      setRecipeParams((prev) => {
-        const next = { ...prev };
-        for (const r of recRes.value) {
-          if (!next[r.id]) {
-            const defaults: Record<string, string> = {};
-            for (const [k, spec] of Object.entries(r.parameters ?? {})) {
-              defaults[k] = spec.default ?? '';
-            }
-            next[r.id] = defaults;
-          }
-        }
-        return next;
-      });
+    try {
+      const [wtRes, extRes, hookRes, recRes] = await Promise.all([
+        api.listWorktrees(),
+        api.listExtensions(),
+        api.listHooks(),
+        api.listRecipes(),
+      ]);
+      setWorktrees(wtRes);
+      setExtensions(extRes);
+      setHooks(hookRes);
+      setRecipes(recRes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
-  };
+  }, []);
 
   useEffect(() => {
-    if (open) {
-      void loadAll();
-    }
-  }, [open, refreshSignal]);
+    if (!open) return;
+    void loadAll();
+  }, [open, refreshSignal, loadAll]);
 
   if (!open) return null;
 
-  const handleCreateWorktree = async () => {
+  const handleCreateAndBindWorktree = async () => {
+    setBusy(true);
+    setError(null);
+    setActionNotice(null);
+    try {
+      await api.bindSessionWorktree(activeSessionId, {
+        ...(baseBranch.trim() ? { baseBranch: baseBranch.trim() } : {}),
+        ...(branchName.trim() ? { branchName: branchName.trim() } : {}),
+      });
+      setBaseBranch('');
+      setBranchName('');
+      await onSessionWorktreeChanged?.();
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBindExisting = async (worktreeId: string) => {
+    setBusy(true);
+    setError(null);
+    setActionNotice(null);
+    try {
+      await api.bindSessionWorktree(activeSessionId, { worktreeId });
+      await onSessionWorktreeChanged?.();
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnbindCurrent = async () => {
     setBusy(true);
     setError(null);
     try {
-      const created = await api.createWorktree({
-        sessionId: activeSessionId,
-        baseBranch: baseBranch.trim() || undefined,
-      });
-      setWorktrees((prev) => [created, ...prev.filter((w) => w.id !== created.id)]);
-      setBaseBranch('');
+      await api.bindSessionWorktree(activeSessionId, { unbind: true });
+      await onSessionWorktreeChanged?.();
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMergeWorktree = async (worktreeId: string) => {
+    setBusy(true);
+    setError(null);
+    setActionNotice(null);
+    try {
+      const merged = await api.mergeWorktree(worktreeId);
+      setActionNotice(
+        merged.summary ||
+          (locale === 'en'
+            ? `Merged ${merged.mergedBranch} into ${merged.baseBranch}`
+            : `已将 ${merged.mergedBranch} 合并回 ${merged.baseBranch}`),
+      );
+      await onSessionWorktreeChanged?.();
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveWorktree = async (worktreeId: string) => {
+    setBusy(true);
+    setError(null);
+    setActionNotice(null);
+    try {
+      await api.removeWorktree(worktreeId);
+      await onSessionWorktreeChanged?.();
+      await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -145,11 +206,15 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
   const handleGcWorktrees = async () => {
     setBusy(true);
     setError(null);
+    setActionNotice(null);
     try {
-      const res = await api.gcWorktrees({});
-      setGcSummary(`已回收 ${res.prunedIds.length} 个过期 Worktree`);
-      if (res.remaining) setWorktrees(res.remaining);
-      else await loadAll();
+      const gc = await api.gcWorktrees({});
+      setActionNotice(
+        locale === 'en'
+          ? `Cleaned ${gc.prunedIds.length} item(s), reclaimed ${formatBytes(gc.reclaimedBytes)}`
+          : `已清理 ${gc.prunedIds.length} 个过期目录，释放 ${formatBytes(gc.reclaimedBytes)}`,
+      );
+      await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -163,7 +228,14 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
     try {
       const res = await api.reloadExtensions();
       setExtensions(res.extensions);
-      setReloadStatus(`已热重载 ${res.extensions.length} 个扩展（无需重启 Daemon）`);
+      const totalTools =
+        res.toolsCount ??
+        res.extensions.reduce((acc, ext) => acc + ext.toolsRegistered.length, 0);
+      setReloadStatus(
+        locale === 'en'
+          ? `Reloaded ${res.extensions.length} extension(s) (${totalTools} tools)`
+          : `已重载 ${res.extensions.length} 个扩展（注册 ${totalTools} 项工具）`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -172,15 +244,17 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
   };
 
   const handleToggleGuide = async () => {
-    if (!guideOpen && !guideMd) {
-      try {
-        const md = await api.getExtensionGuide();
-        setGuideMd(md);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
+    if (guideOpen) {
+      setGuideOpen(false);
+      return;
     }
-    setGuideOpen((v) => !v);
+    try {
+      const guideText = await api.getExtensionGuide();
+      setGuideMd(guideText);
+      setGuideOpen(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleAddHook = async (e: React.FormEvent) => {
@@ -189,19 +263,19 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const nextHooks: HookDefinition[] = [
+      const next: HookDefinition[] = [
         ...hooks,
         {
-          id: `hook_${Date.now().toString(36)}`,
+          id: `hook_${Date.now()}`,
           name: newHookName.trim(),
           layer: newHookLayer,
-          matcher: newHookMatcher.trim() || undefined,
           type: newHookType,
+          matcher: newHookMatcher.trim() || undefined,
           target: newHookTarget.trim(),
           enabled: true,
         },
       ];
-      const saved = await api.saveHooks(nextHooks);
+      const saved = await api.saveHooks(next);
       setHooks(saved);
       setNewHookName('');
       setNewHookTarget('');
@@ -214,22 +288,14 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
 
   const handleToggleHook = async (id: string) => {
     const next = hooks.map((h) => (h.id === id ? { ...h, enabled: !h.enabled } : h));
-    setHooks(next);
-    try {
-      setHooks(await api.saveHooks(next));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    const saved = await api.saveHooks(next);
+    setHooks(saved);
   };
 
   const handleDeleteHook = async (id: string) => {
     const next = hooks.filter((h) => h.id !== id);
-    setHooks(next);
-    try {
-      setHooks(await api.saveHooks(next));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    const saved = await api.saveHooks(next);
+    setHooks(saved);
   };
 
   const handleRunRecipe = async (recipeId: string) => {
@@ -267,39 +333,64 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
     }
   };
 
-  const TABS: Array<{ id: AutomationTab; label: string; icon: React.ReactNode }> = [
-    { id: 'worktrees', label: 'Worktrees', icon: <GitBranch className="w-3.5 h-3.5" strokeWidth={1.5} /> },
-    { id: 'extensions', label: '扩展 /reload', icon: <FileCode2 className="w-3.5 h-3.5" strokeWidth={1.5} /> },
-    { id: 'hooks', label: '3层 Hooks', icon: <Shield className="w-3.5 h-3.5" strokeWidth={1.5} /> },
-    { id: 'recipes', label: 'YAML Recipes', icon: <Workflow className="w-3.5 h-3.5" strokeWidth={1.5} /> },
-    { id: 'script', label: 'Script Mode', icon: <Code2 className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+  const tabs: Array<{ id: AutoTab; label: string; icon: React.ReactNode }> = [
+    {
+      id: 'worktrees',
+      label: t.automation.tabWorktrees,
+      icon: <GitBranch className="w-3.5 h-3.5" strokeWidth={1.5} />,
+    },
+    {
+      id: 'extensions',
+      label: t.automation.tabExtensions,
+      icon: <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />,
+    },
+    {
+      id: 'hooks',
+      label: t.automation.tabHooks,
+      icon: <Shield className="w-3.5 h-3.5" strokeWidth={1.5} />,
+    },
+    {
+      id: 'recipes',
+      label: t.automation.tabRecipes,
+      icon: <Workflow className="w-3.5 h-3.5" strokeWidth={1.5} />,
+    },
+    {
+      id: 'script',
+      label: t.automation.tabScripts,
+      icon: <Code2 className="w-3.5 h-3.5" strokeWidth={1.5} />,
+    },
   ];
 
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg-canvas)_72%,transparent)] backdrop-blur-xs"
+      onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Phase 2 隔离、自进化扩展与确定性自动化中心"
+      aria-label={t.automation.title}
     >
-      <div className="w-full max-w-3xl h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] text-[var(--fg-primary)] shadow-2xl flex flex-col overflow-hidden">
+      <div
+        className="w-full max-w-3xl h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] text-[var(--fg-primary)] shadow-[var(--shadow-lg)] flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 shrink-0">
+        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Zap className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+            <ListTree className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold truncate">
-                自动化与自进化内核 (Worktrees · /reload · Hooks · Recipes · Script)
-              </h2>
-              <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
-                Phase 2 并发隔离、进程内热重载扩展与无网沙箱批处理
-              </p>
+              <h2 className="text-sm font-semibold truncate">{t.automation.title}</h2>
+              {activeSession?.worktree_id && (
+                <p className="text-[11px] text-[var(--status-info)] mt-0.5 truncate">
+                  {t.inspector.boundWorktreePrefix}
+                  {activeSession.worktree_id}
+                </p>
+              )}
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭自动化中心"
+            aria-label={t.common.close}
             className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
           >
             <X className="w-4 h-4" strokeWidth={1.5} />
@@ -308,19 +399,19 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
 
         {/* Tabs */}
         <div className="px-5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap gap-1.5 shrink-0">
-          {TABS.map((t) => (
+          {tabs.map((item) => (
             <button
-              key={t.id}
+              key={item.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => setTab(item.id)}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
-                tab === t.id
+                tab === item.id
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
               }`}
             >
-              {t.icon}
-              <span>{t.label}</span>
+              {item.icon}
+              <span>{item.label}</span>
             </button>
           ))}
         </div>
@@ -336,107 +427,169 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
           {/* 1. Worktrees */}
           {tab === 'worktrees' && (
             <div className="space-y-3.5 text-xs">
-              <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+              <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
+                <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
                   <input
                     type="text"
                     value={baseBranch}
                     onChange={(e) => setBaseBranch(e.target.value)}
-                    placeholder="可选基准分支 (默认当前 HEAD)"
-                    className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                    placeholder={t.automation.baseBranchPlaceholder}
+                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                   />
+                  <input
+                    type="text"
+                    value={branchName}
+                    onChange={(e) => setBranchName(e.target.value)}
+                    placeholder={t.automation.branchNamePlaceholder}
+                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={handleCreateWorktree}
+                    onClick={() => void handleCreateAndBindWorktree()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-50 cursor-pointer shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>惰性创建隔离 Worktree</span>
+                    <span>{t.automation.createWorktree}</span>
                   </button>
-                </div>
 
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleGcWorktrees}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[var(--status-warn)] cursor-pointer shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>配额 GC 清理</span>
-                </button>
+                  <div className="flex items-center gap-2">
+                    {activeSession?.worktree_id && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleUnbindCurrent()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer shrink-0"
+                      >
+                        <span>{t.inspector.unbindWorktree}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleGcWorktrees()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[var(--status-warn)] cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      <span>{t.automation.gcBtn}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              {gcSummary && (
+              {actionNotice && (
                 <div className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-ok)] text-[var(--status-ok)]">
-                  {gcSummary}
+                  {actionNotice}
                 </div>
               )}
 
               {worktrees.length === 0 ? (
                 <div className="py-10 text-center text-[var(--fg-muted)]">
-                  尚无隔离 Git Worktree。多任务并行写码时可按需创建，自动零拷贝共享{' '}
-                  <code className="omni-mono">node_modules</code>。
+                  {t.automation.noWorktrees}
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {worktrees.map((wt) => (
-                    <div
-                      key={wt.id}
-                      className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold omni-mono text-[var(--accent)]">
-                          {wt.branchName}
-                        </span>
-                        <div className="flex items-center gap-1.5 tabular-nums">
-                          {wt.linkedNodeModules && (
-                            <span className="px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] text-[10px]">
-                              node_modules ({wt.linkType ?? 'link'})
+                  {worktrees.map((wt) => {
+                    const isBound = activeSession?.worktree_id === wt.id;
+                    return (
+                      <div
+                        key={wt.id}
+                        className={`p-3.5 rounded-[var(--radius-md)] border bg-[var(--bg-canvas)] space-y-2 ${
+                          isBound ? 'border-[var(--status-info)]' : 'border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-semibold omni-mono text-[var(--accent)] truncate">
+                              {wt.branchName}
                             </span>
+                            {isBound && (
+                              <span className="px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[var(--status-info)] text-[10px] font-medium">
+                                {t.automation.boundBadge}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 tabular-nums shrink-0">
+                            {wt.linkedNodeModules && (
+                              <span className="px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] text-[10px]">
+                                deps ({wt.linkType ?? 'link'})
+                              </span>
+                            )}
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px]">
+                              {formatBytes(wt.diskUsageBytes)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="text-[11px] omni-mono text-[var(--fg-muted)] break-all">
+                          {wt.worktreePath}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+                          {!isBound && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleBindExisting(wt.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[var(--fg-primary)] cursor-pointer"
+                            >
+                              <GitBranch className="w-3 h-3" strokeWidth={1.5} />
+                              <span>{t.automation.bindSessionBtn}</span>
+                            </button>
                           )}
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px]">
-                            {formatBytes(wt.diskUsageBytes)}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px]">
-                            {wt.status}
-                          </span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleMergeWorktree(wt.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--status-ok)]/50 bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-[var(--status-ok)] hover:opacity-90 cursor-pointer"
+                          >
+                            <GitMerge className="w-3 h-3" strokeWidth={1.5} />
+                            <span>{t.automation.mergeToBaseBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRemoveWorktree(wt.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[var(--status-danger)] hover:border-[var(--status-danger)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" strokeWidth={1.5} />
+                            <span>{t.automation.deleteWorktreeBtn}</span>
+                          </button>
                         </div>
                       </div>
-                      <div className="text-[11px] omni-mono text-[var(--fg-muted)] break-all">
-                        {wt.worktreePath}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
           )}
 
-          {/* 2. Extensions + /reload + Guide */}
+          {/* 2. Extensions */}
           {tab === 'extensions' && (
             <div className="space-y-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={handleReloadExtensions}
+                  onClick={() => void handleReloadExtensions()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`}
                     strokeWidth={1.5}
                   />
-                  <span>一键 /reload 热重载 TS 扩展</span>
+                  <span>{t.automation.reloadExtensionsBtn}</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={handleToggleGuide}
+                  onClick={() => void handleToggleGuide()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
                 >
                   <BookOpen className="w-3.5 h-3.5 text-[var(--status-info)]" strokeWidth={1.5} />
-                  <span>{guideOpen ? '收起扩展开发指南' : '查看 SDK 指南 (EXTENSION_API.md)'}</span>
+                  <span>{t.automation.extensionsGuideBtn}</span>
                 </button>
               </div>
 
@@ -448,15 +601,13 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
 
               {guideOpen && (
                 <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] max-h-80 overflow-y-auto">
-                  <MemoMarkdown content={guideMd || 'Loading guide...'} />
+                  <MemoMarkdown content={guideMd || t.common.loading} />
                 </div>
               )}
 
               {extensions.length === 0 ? (
                 <div className="py-10 text-center text-[var(--fg-muted)]">
-                  未发现已加载的进程内 TS/JS 扩展。将脚本放入{' '}
-                  <code className="omni-mono">.omnikernel/extensions/*.ts</code> 后点击{' '}
-                  <code className="omni-mono">/reload</code> 即可实时生效。
+                  {t.automation.noExtensions}
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -481,7 +632,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                               : 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
                           }`}
                         >
-                          {ext.error ? '加载异常' : '热加载就绪'}
+                          {ext.error ? t.common.failed : t.common.enabled}
                         </span>
                       </div>
                       {ext.description && (
@@ -496,20 +647,20 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                         </div>
                       )}
                       <div className="flex flex-wrap gap-1 pt-1">
-                        {ext.toolsRegistered.map((t) => (
+                        {ext.toolsRegistered.map((toolName) => (
                           <span
-                            key={t}
+                            key={toolName}
                             className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] omni-mono text-[10px]"
                           >
-                            tool:{t}
+                            tool:{toolName}
                           </span>
                         ))}
-                        {ext.hooksRegistered.map((h) => (
+                        {ext.hooksRegistered.map((hookName) => (
                           <span
-                            key={h}
+                            key={hookName}
                             className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] omni-mono text-[10px] text-[var(--status-info)]"
                           >
-                            hook:{h}
+                            hook:{hookName}
                           </span>
                         ))}
                       </div>
@@ -520,22 +671,22 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
             </div>
           )}
 
-          {/* 3. 3-Layer Hooks */}
+          {/* 3. Trigger Hooks */}
           {tab === 'hooks' && (
             <div className="space-y-3.5 text-xs">
               <form
-                onSubmit={handleAddHook}
+                onSubmit={(e) => void handleAddHook(e)}
                 className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
               >
                 <div className="font-semibold text-[var(--fg-primary)]">
-                  注册确定性生命周期 Hook
+                  {t.automation.addHookBtn}
                 </div>
                 <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
                   <input
                     type="text"
                     value={newHookName}
                     onChange={(e) => setNewHookName(e.target.value)}
-                    placeholder="Hook 名称 (如: lint-on-edit)"
+                    placeholder="lint-on-edit"
                     className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   <select
@@ -543,15 +694,15 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                     onChange={(e) => setNewHookLayer(e.target.value as HookLayer)}
                     className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                   >
-                    <option value="PreToolUse">PreToolUse (工具前拦截)</option>
-                    <option value="PostToolUse">PostToolUse (工具后检验)</option>
-                    <option value="TurnEnd">TurnEnd (回合结束钩子)</option>
+                    <option value="PreToolUse">PreToolUse</option>
+                    <option value="PostToolUse">PostToolUse</option>
+                    <option value="TurnEnd">TurnEnd</option>
                   </select>
                   <input
                     type="text"
                     value={newHookMatcher}
                     onChange={(e) => setNewHookMatcher(e.target.value)}
-                    placeholder="工具正则 Matcher (如: run_shell|write_file)"
+                    placeholder="run_shell|write_file"
                     className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                   />
                   <select
@@ -559,10 +710,10 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                     onChange={(e) => setNewHookType(e.target.value as HookDefinition['type'])}
                     className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                   >
-                    <option value="shell">shell 命令</option>
-                    <option value="http">http POST 回调</option>
-                    <option value="builtin">builtin 内置</option>
-                    <option value="script">script 脚本</option>
+                    <option value="shell">shell</option>
+                    <option value="http">http</option>
+                    <option value="builtin">builtin</option>
+                    <option value="script">script</option>
                   </select>
                 </div>
                 <div className="flex gap-2">
@@ -570,7 +721,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                     type="text"
                     value={newHookTarget}
                     onChange={(e) => setNewHookTarget(e.target.value)}
-                    placeholder="命令或 URL (如: npm run typecheck)"
+                    placeholder="npm run typecheck"
                     className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                   />
                   <button
@@ -578,15 +729,13 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                     disabled={busy || !newHookName.trim() || !newHookTarget.trim()}
                     className="px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer"
                   >
-                    添加 Hook
+                    {t.automation.saveHooksBtn}
                   </button>
                 </div>
               </form>
 
               {hooks.length === 0 ? (
-                <div className="py-8 text-center text-[var(--fg-muted)]">
-                  暂未配置确定性 Hooks（也可通过 <code className="omni-mono">.omnikernel/hooks.json</code> 版本化托管）。
-                </div>
+                <div className="py-8 text-center text-[var(--fg-muted)]">{t.common.empty}</div>
               ) : (
                 <div className="space-y-2.5">
                   {hooks.map((h) => (
@@ -624,12 +773,12 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                               : 'border-[var(--border-subtle)] text-[var(--fg-muted)]'
                           }`}
                         >
-                          {h.enabled ? '已启用' : '已停用'}
+                          {h.enabled ? t.common.enabled : t.common.disabled}
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleDeleteHook(h.id)}
-                          aria-label={`删除 Hook ${h.name}`}
+                          aria-label={`${t.common.delete} ${h.name}`}
                           className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -642,13 +791,12 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
             </div>
           )}
 
-          {/* 4. YAML Recipes */}
+          {/* 4. YAML Workflows */}
           {tab === 'recipes' && (
             <div className="space-y-3.5 text-xs">
               {recipes.length === 0 ? (
                 <div className="py-10 text-center text-[var(--fg-muted)]">
-                  未扫描到 YAML Recipes。在 <code className="omni-mono">.omnikernel/recipes/*.yaml</code>{' '}
-                  添加声明式工作流即可在此一键带参执行。
+                  {t.automation.noRecipes}
                 </div>
               ) : (
                 recipes.map((r) => (
@@ -668,7 +816,9 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
-                        <span>执行 Recipe ({r.steps.length} 步)</span>
+                        <span>
+                          {t.automation.runRecipeBtn} ({r.steps.length})
+                        </span>
                       </button>
                     </div>
 
@@ -702,7 +852,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
               {recipeResult && (
                 <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
                   <div className="flex items-center justify-between font-semibold">
-                    <span>执行结果: {recipeResult.recipeId}</span>
+                    <span>{recipeResult.recipeId}</span>
                     <span
                       className={`inline-flex items-center gap-1 ${
                         recipeResult.ok ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'
@@ -713,7 +863,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                       ) : (
                         <X className="w-3.5 h-3.5" strokeWidth={1.5} />
                       )}
-                      <span>{recipeResult.ok ? '全部完成' : '存在失败步骤'}</span>
+                      <span>{recipeResult.ok ? t.common.done : t.common.failed}</span>
                     </span>
                   </div>
                   {recipeResult.steps.map((st) => (
@@ -746,14 +896,15 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
             </div>
           )}
 
-          {/* 5. Script Mode Playground */}
+          {/* 5. Batch Scripts */}
           {tab === 'script' && (
             <div className="space-y-3.5 text-xs">
               <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] flex items-center gap-2">
                 <Terminal className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
                 <span>
-                  在隔离 <code className="omni-mono text-[var(--accent)]">node:vm</code> 沙箱中执行编程式工具编排：零网络、零{' '}
-                  <code className="omni-mono">fs/process/require</code>，削减 40% 工具往返 Token。
+                  {locale === 'en'
+                    ? 'Execute sandboxed batch operations with zero network access.'
+                    : '在无网络隔离沙箱中组合运行批处理文件与检查脚本。'}
                 </span>
               </div>
 
@@ -766,7 +917,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
 
               <div className="flex items-center justify-between gap-2">
                 <label className="inline-flex items-center gap-2 text-[var(--fg-muted)]">
-                  <span>超时 (ms):</span>
+                  <span>{locale === 'en' ? 'Timeout (ms):' : '超时 (ms):'}</span>
                   <input
                     type="number"
                     min={500}
@@ -781,11 +932,11 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                 <button
                   type="button"
                   disabled={busy || !scriptCode.trim()}
-                  onClick={handleRunScript}
+                  onClick={() => void handleRunScript()}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
-                  <span>{busy ? '沙箱执行中...' : '运行 Script Mode'}</span>
+                  <span>{busy ? t.common.running : t.automation.runScriptBtn}</span>
                 </button>
               </div>
 
@@ -802,10 +953,10 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                       ) : (
                         <X className="w-3.5 h-3.5" strokeWidth={1.5} />
                       )}
-                      <span>{scriptResult.ok ? '沙箱执行成功' : '沙箱拦截 / 执行失败'}</span>
+                      <span>{t.automation.scriptOutputLabel}</span>
                     </span>
                     <span className="text-[var(--fg-muted)]">
-                      {scriptResult.durationMs}ms · {scriptResult.toolCallsCount} tool calls
+                      {scriptResult.durationMs}ms · {scriptResult.toolCallsCount} ops
                     </span>
                   </div>
                   {scriptResult.error && (

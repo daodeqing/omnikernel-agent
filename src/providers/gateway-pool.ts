@@ -757,7 +757,7 @@ export class GatewayPool {
     if (lastUserText.includes('winnerCandidateId') || sysText.includes('Monitor Judge')) {
       const jsonOut = JSON.stringify({
         winnerCandidateId: 'cand_1',
-        summary: 'Playground Monitor Judge 已完成对比评估：候选 A 结构更清晰、步骤可执行且无幻觉引用。',
+        summary: '自动裁判已完成对比评估：候选 A 结构更清晰、步骤可执行且引用准确。',
         scores: [
           {
             candidateId: 'cand_1',
@@ -793,7 +793,7 @@ export class GatewayPool {
     if (lastUserText.includes('"verdict"') || sysText.includes('code reviewer')) {
       const reviewJson = JSON.stringify({
         verdict: 'comment',
-        summary: 'Playground 交叉审查完成：核心改动结构稳健，建议补充边界输入校验与单元测试覆盖。',
+        summary: '代码审查完成：核心改动结构稳健，建议补充边界输入校验与单元测试覆盖。',
         findings: [
           {
             severity: 'info',
@@ -815,16 +815,41 @@ export class GatewayPool {
       };
     }
 
-    if (lastUserText.includes('"steps"') && sysText.includes('architect')) {
-      const planJson = JSON.stringify({
-        title: '可执行架构实施计划 (Playground)',
-        summary: '按可批注分步推进：先核对边界，再修改代码并渲染验证。',
-        steps: [
-          { id: 'step-1', title: '梳理目标需求与依赖接口契约', description: '确认输入输出与安全边界' },
-          { id: 'step-2', title: '实施改动并生成实时可视化产物', description: '保留 Checkpoint 以便秒级 Undo' },
-          { id: 'step-3', title: '执行回归校验与异构交叉审查', description: '确认无回归问题后交付' },
-        ],
-      });
+    if (sysText.includes('architect') && (sysText.includes('"steps"') || lastUserText.includes('"steps"'))) {
+      const wantsEn = sysText.includes('clear English');
+      const planJson = JSON.stringify(
+        wantsEn
+          ? {
+              title: `Execution Plan: ${lastUserText.slice(0, 48)}`,
+              summary: 'Step-by-step plan ready for inline review and execution.',
+              steps: [
+                {
+                  id: 'step-1',
+                  title: 'Inspect relevant modules and contracts',
+                  description: 'Verify interfaces and workspace constraints before editing',
+                },
+                {
+                  id: 'step-2',
+                  title: 'Implement edits with file checkpoints',
+                  description: 'Apply clean changes while preserving one-click undo snapshots',
+                },
+                {
+                  id: 'step-3',
+                  title: 'Verify diagnostics and preview output',
+                  description: 'Confirm build checks pass cleanly',
+                },
+              ],
+            }
+          : {
+              title: `实施方案：${lastUserText.slice(0, 40)}`,
+              summary: '分步推进实施：先核对上下文边界，再完成改动与效果验证。',
+              steps: [
+                { id: 'step-1', title: '确认目标需求与模块边界', description: '检查相关文件与接口约定' },
+                { id: 'step-2', title: '实施核心改动并保留快照', description: '创建文件快照以便随时一键撤销' },
+                { id: 'step-3', title: '运行代码检查与效果确认', description: '确认构建通过与交互正常' },
+              ],
+            },
+      );
       await streamChunks(planJson);
       return {
         content: planJson,
@@ -842,16 +867,16 @@ export class GatewayPool {
     if (lastMsg?.role === 'tool') {
       const toolOut = this.extractMessageText(lastMsg.content);
       if (toolOut.includes('create_artifact') && availableToolNames.has('create_artifact') && !toolOut.includes('artifactId')) {
-        const artifactHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>OmniKernel Interactive Canvas</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d0f14;color:#e6edf3;font-family:system-ui,sans-serif}.card{width:min(420px,90vw);padding:20px;border-radius:14px;border:1px solid rgba(255,255,255,.12);background:#141821;box-shadow:0 20px 50px rgba(0,0,0,.45)}h1{margin:0 0 8px;font-size:18px;color:#58a6ff}p{margin:0 0 14px;font-size:13px;color:#8b949e}button{padding:8px 14px;border-radius:8px;border:1px solid #58a6ff;background:rgba(88,166,255,.16);color:#e6edf3;cursor:pointer;font-weight:600}.score{font-size:28px;font-weight:700;margin:12px 0;font-variant-numeric:tabular-nums}</style></head><body><div class="card"><h1>OmniKernel 交互微应用沙盒</h1><p>已通过零 Schema ToolSearch 按需加载并实时渲染。点击下方按钮测试交互状态：</p><div class="score" id="count">0</div><button id="btn">触发脉冲 +1</button></div><script>let n=0;const c=document.getElementById('count');document.getElementById('btn').onclick=()=>{n+=1;c.textContent=String(n);};</script></body></html>`;
+        const artifactHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>OmniKernel Interactive Canvas</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d0f14;color:#e6edf3;font-family:system-ui,sans-serif}.card{width:min(420px,90vw);padding:20px;border-radius:14px;border:1px solid rgba(255,255,255,.12);background:#141821;box-shadow:0 20px 50px rgba(0,0,0,.45)}h1{margin:0 0 8px;font-size:18px;color:#58a6ff}p{margin:0 0 14px;font-size:13px;color:#8b949e}button{padding:8px 14px;border-radius:8px;border:1px solid #58a6ff;background:rgba(88,166,255,.16);color:#e6edf3;cursor:pointer;font-weight:600}.score{font-size:28px;font-weight:700;margin:12px 0;font-variant-numeric:tabular-nums}</style></head><body><div class="card"><h1>交互微应用预览画布</h1><p>已在安全沙盒中实时渲染。点击下方按钮测试交互状态：</p><div class="score" id="count">0</div><button id="btn">触发脉冲 +1</button></div><script>let n=0;const c=document.getElementById('count');document.getElementById('btn').onclick=()=>{n+=1;c.textContent=String(n);};</script></body></html>`;
         const callArgs = JSON.stringify({
-          title: 'OmniKernel Interactive Pulse Card',
+          title: 'Interactive Pulse Card',
           category: 'web',
           stepCaption: '交互沙盒演示画布',
           html: artifactHtml,
         });
         return {
           content: '',
-          reasoningContent: '已通过 ToolSearch 激活 create_artifact，正在生成交互式画布工件...',
+          reasoningContent: '已按需启用画布工具，正在生成交互式预览页面...',
           toolCalls: [
             {
               id: `pg_art_${Date.now().toString(36)}`,
@@ -869,11 +894,11 @@ export class GatewayPool {
         };
       }
 
-      const summary = `已完成工具调用并收到执行结果：\n\n\`\`\`\n${toolOut.slice(0, 600)}\n\`\`\`\n\n你可以继续在右侧查看画布 / ±Diff Checkpoint，或直接输入下一条指令。`;
-      await streamChunks(summary, '整理工具输出并生成简洁结论...');
+      const summary = '操作已执行完成，结果已更新至当前工作区与右侧检视面板。';
+      await streamChunks(summary, '整理执行结果并生成简洁结论...');
       return {
         content: summary,
-        reasoningContent: '整理工具输出并生成简洁结论...',
+        reasoningContent: '整理执行结果并生成简洁结论...',
         toolCalls: [],
         modelUsed,
         gatewayId,
@@ -891,7 +916,7 @@ export class GatewayPool {
       const cmdArgs = JSON.stringify({ command: 'rm -rf /tmp/omnikernel-playground-demo' });
       return {
         content: '',
-        reasoningContent: '检测到需要安全护栏审批的操作，提交 run_shell 等待用户确认...',
+        reasoningContent: '检测到需要安全拦截确认的高风险命令，已转入审批队列...',
         toolCalls: [
           {
             id: `pg_shell_${Date.now().toString(36)}`,
@@ -909,7 +934,7 @@ export class GatewayPool {
       };
     }
 
-    // Trigger Visual Sandbox Artifact creation (via ToolSearch -> create_artifact)
+    // Trigger Visual Sandbox Artifact creation (via on-demand create_artifact)
     if (
       lowerPrompt.includes('网站') ||
       lowerPrompt.includes('小游戏') ||
@@ -922,7 +947,7 @@ export class GatewayPool {
         const searchArgs = JSON.stringify({ query: 'create_artifact', limit: 3 });
         return {
           content: '',
-          reasoningContent: '冷启动仅挂载 4 个核心工具；按需调用 tool_search 唤醒 create_artifact...',
+          reasoningContent: '按需检索并加载画布生成工具...',
           toolCalls: [
             {
               id: `pg_search_${Date.now().toString(36)}`,
@@ -945,11 +970,11 @@ export class GatewayPool {
     if (lowerPrompt.includes('checkpoint') || lowerPrompt.includes('diff') || lowerPrompt.includes('写文件')) {
       const writeArgs = JSON.stringify({
         path: 'playground-demo.md',
-        content: `# OmniKernel Playground Note\n\nGenerated at ${new Date().toISOString()}\nPrompt: ${lastUserText.slice(0, 120)}\n`,
+        content: `# 演示文档\n\nGenerated at ${new Date().toISOString()}\nPrompt: ${lastUserText.slice(0, 120)}\n`,
       });
       return {
         content: '',
-        reasoningContent: '在工作区内写入演示文件并生成 Checkpoint 快照...',
+        reasoningContent: '在工作区内写入演示文件并保存回滚快照...',
         toolCalls: [
           {
             id: `pg_write_${Date.now().toString(36)}`,
@@ -975,23 +1000,23 @@ export class GatewayPool {
         .slice(0, 120) || '空指令';
     const hasAttachedContext = lastUserText.includes('--- Attached File:') || lastUserText.includes('[附件:');
     const reply = [
-      `### OmniKernel 本地演练响应 (\`${modelUsed}\`)`,
+      `### 本地离线演练回复 (\`${modelUsed}\`)`,
       '',
-      `已收到指令：**${displayPrompt}**`,
-      ...(hasAttachedContext ? ['', '- **附件解析**：已读取随消息附带的本地文件/图像上下文。'] : []),
+      `已收到请求：**${displayPrompt}**`,
+      ...(hasAttachedContext ? ['', '- **附件解析**：已读取随消息附带的本地文件或图片上下文。'] : []),
       '',
-      '- **当前状态**：运行在零费用本地演练模式 (`omnikernel://playground`)，支持真实流式渲染、`Enter` 中途温和注入与 `Tab` 下轮队列。',
-      '- **快捷试玩提示**：',
-      '  1. 发送「**做一个交互网站画布**」→ 体验 `ToolSearch` 唤醒与右侧 **SEP-1865 实时沙盒** + 截屏对比；',
-      '  2. 发送「**写文件测试 Checkpoint**」→ 体验右侧 **±Diff 审查**、`/review` 与秒级 Undo；',
-      '  3. 发送「**测试危险命令 rm -rf**」→ 体验 **SafetyGuard 高危熔断审批** 与 `/mobile` 遥控同步；',
-      '  4. 在顶部「设置」中随时探测本地 `8317` / Ollama 或填入真实 API Key 切换生产模型。',
+      '- **当前状态**：正处于零费用离线模拟模式，可用于本地交互体验。接入真实模型后即可处理实际代码工程任务。',
+      '- **试试以下指令**：',
+      '  1. 发送「**做一个交互网站画布**」体验右侧实时预览画布与截屏对比；',
+      '  2. 发送「**写文件测试 Diff**」体验代码变更对比与一键撤销；',
+      '  3. 发送「**测试危险命令 rm -rf**」体验高危操作安全拦截确认；',
+      '  4. 点击顶部设置图标接入本地模型服务或配置 API 密钥。',
     ].join('\n');
 
-    await streamChunks(reply, '分析用户指令并流式组织清晰响应...');
+    await streamChunks(reply, '分析指令并组织简洁响应...');
     return {
       content: reply,
-      reasoningContent: '分析用户指令并流式组织清晰响应...',
+      reasoningContent: '分析指令并组织简洁响应...',
       toolCalls: [],
       modelUsed,
       gatewayId,

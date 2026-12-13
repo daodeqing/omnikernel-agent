@@ -1,101 +1,96 @@
 import React, { useState } from 'react';
-import { AlertTriangle, ShieldAlert, X } from 'lucide-react';
+import { Check, ShieldAlert, X } from 'lucide-react';
 import type { ApprovalRecord } from '../../../src/types';
+import { useI18n } from '../lib/i18n';
 
 export interface ApprovalBannerProps {
   approvals: ApprovalRecord[];
-  onDecide: (approvalId: string, decision: 'approved' | 'rejected', note?: string) => Promise<void>;
-}
-
-function formatArgs(argsJson: string): string {
-  try {
-    return JSON.stringify(JSON.parse(argsJson), null, 2);
-  } catch {
-    return argsJson;
-  }
+  onDecide: (id: string, decision: 'approved' | 'rejected', note?: string) => Promise<void>;
 }
 
 export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDecide }) => {
+  const { locale, t } = useI18n();
   const [notes, setNotes] = useState<Record<string, string>>({});
-  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [submittingId, setSubmittingId] = useState<string | null>(null);
 
   const pending = approvals.filter((a) => a.status === 'pending');
   if (pending.length === 0) return null;
 
   const handleDecision = async (id: string, decision: 'approved' | 'rejected') => {
-    setSubmitting(id);
+    setSubmittingId(id);
     try {
       await onDecide(id, decision, notes[id]?.trim() || undefined);
     } finally {
-      setSubmitting(null);
+      setSubmittingId(null);
     }
   };
 
   return (
-    <div className="space-y-2.5 my-2" role="region" aria-label="安全熔断审批">
+    <div className="space-y-2.5">
       {pending.map((item) => {
-        const busy = submitting === item.id;
+        let prettyArgs = item.args_json;
+        try {
+          prettyArgs = JSON.stringify(JSON.parse(item.args_json), null, 2);
+        } catch {
+          // keep raw args
+        }
+        const busy = submittingId === item.id;
+
         return (
           <div
             key={item.id}
-            className="rounded-[var(--radius-md)] border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_8%,var(--bg-surface))] p-3.5 space-y-3"
+            data-testid="approval-banner"
+            className="rounded-xl border border-[var(--status-warn)]/60 bg-[color-mix(in_srgb,var(--status-warn)_10%,var(--bg-surface))] p-3.5 space-y-2.5 text-xs shadow-[var(--shadow-sm)]"
           >
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <ShieldAlert
-                  className="w-4 h-4 text-[var(--status-danger)] shrink-0 mt-0.5"
-                  strokeWidth={1.5}
-                />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[var(--fg-primary)] flex flex-wrap items-center gap-2">
-                    <span>安全护栏拦截 · 等待人类确认</span>
-                    <span className="px-1.5 py-0.5 rounded-[var(--radius-sm)] omni-mono text-[11px] bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)]">
-                      {item.tool_name}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[var(--status-warn)] mt-1 break-words leading-relaxed">
-                    {item.risk_reason}
-                  </p>
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldAlert className="w-4 h-4 text-[var(--status-warn)] shrink-0" strokeWidth={1.5} />
+                <span className="font-semibold text-[var(--fg-primary)]">
+                  {t.auth.approvalBannerTitle}
+                </span>
+                <span className="px-2 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] omni-mono text-[11px] text-[var(--status-warn)]">
+                  {item.tool_name}
+                </span>
               </div>
-              <span className="text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
-                {new Date(item.created_at).toLocaleTimeString()}
+              <span className="text-[11px] text-[var(--fg-muted)]">
+                {locale === 'en' ? 'Paused for confirmation' : '已暂停等待确认'}
               </span>
             </div>
 
-            <pre className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs omni-mono text-[var(--fg-primary)] overflow-x-auto max-h-40 m-0">
-              {formatArgs(item.args_json)}
+            {item.risk_reason && (
+              <p className="text-[var(--fg-primary)] leading-relaxed">{item.risk_reason}</p>
+            )}
+
+            <pre className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono text-[11px] text-[var(--fg-muted)] overflow-x-auto max-h-36 m-0">
+              {prettyArgs}
             </pre>
 
-            <div className="flex flex-col min-[640px]:flex-row items-stretch min-[640px]:items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 value={notes[item.id] ?? ''}
                 onChange={(e) => setNotes((prev) => ({ ...prev, [item.id]: e.target.value }))}
-                placeholder="可选：填写拒绝原因或替代指示..."
-                className="flex-1 px-2.5 py-1.5 text-xs rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)]"
+                placeholder={t.mobile.notePlaceholder}
+                className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
               />
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleDecision(item.id, 'rejected')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>拒绝并告诉原因</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleDecision(item.id, 'approved')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium border border-[var(--status-warn)] bg-[var(--bg-elevated)] text-[var(--status-warn)] hover:bg-[color-mix(in_srgb,var(--status-warn)_16%,transparent)] disabled:opacity-50 cursor-pointer"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>仅本次放行</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDecision(item.id, 'rejected')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-danger)]/60 text-[var(--status-danger)] bg-[var(--bg-canvas)] hover:bg-[color-mix(in_srgb,var(--status-danger)_10%,var(--bg-canvas))] font-medium disabled:opacity-50 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>{t.auth.approvalReject}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDecision(item.id, 'approved')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--status-ok)] text-[var(--bg-canvas)] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>{t.auth.approvalApprove}</span>
+              </button>
             </div>
           </div>
         );

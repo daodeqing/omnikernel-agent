@@ -1,30 +1,35 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
-  Bot,
   BookOpen,
+  Bot,
   CheckCircle2,
   Cpu,
   Database,
   FileCode,
   Globe,
   Moon,
+  PlugZap,
   Plus,
   RefreshCw,
   Search,
   Send,
   Trash2,
+  Unplug,
   X,
 } from 'lucide-react';
 import type {
   AcpWorkerInfo,
   LspDiagnostic,
   LspStatus,
+  McpServerRecord,
+  McpTransport,
   RagChunk,
   RagQueryResult,
   RagStatus,
 } from '../../../src/types';
 import { api } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 
 export interface EcosystemPanelProps {
   open: boolean;
@@ -33,44 +38,49 @@ export interface EcosystemPanelProps {
   onClose: () => void;
 }
 
-type EcoTab = 'acp' | 'lsp' | 'rag';
+type EcoTab = 'mcp' | 'acp' | 'lsp' | 'rag';
 
 function getChunkCitation(chunk: RagChunk): string {
-  const meta = chunk.metadata as Record<string, unknown> | undefined;
-  if (meta && typeof meta.citation === 'string' && meta.citation.trim()) {
-    return meta.citation;
-  }
-  const startLine = meta && typeof meta.startLine === 'number' ? meta.startLine : undefined;
-  const endLine = meta && typeof meta.endLine === 'number' ? meta.endLine : undefined;
-  if (startLine !== undefined && endLine !== undefined) {
-    return `${chunk.documentPath}:L${startLine}-L${endLine}`;
-  }
-  return `${chunk.documentPath}#${chunk.chunkIndex}`;
+  const startLine =
+    typeof chunk.metadata?.startLine === 'number' ? (chunk.metadata.startLine as number) : undefined;
+  const endLine =
+    typeof chunk.metadata?.endLine === 'number' ? (chunk.metadata.endLine as number) : undefined;
+  return startLine
+    ? `${chunk.documentPath}:${startLine}${endLine && endLine !== startLine ? `-${endLine}` : ''}`
+    : `${chunk.documentPath}#${chunk.chunkIndex + 1}`;
 }
 
 export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
   open,
-  activeSpacePath,
+  activeSpacePath = '',
   onInsertPrompt,
   onClose,
 }) => {
-  const [tab, setTab] = useState<EcoTab>('acp');
+  const { locale, t } = useI18n();
+  const [tab, setTab] = useState<EcoTab>('mcp');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // ACP Workers state
+  // External MCP Servers
+  const [mcpServers, setMcpServers] = useState<McpServerRecord[]>([]);
+  const [mcpName, setMcpName] = useState('');
+  const [mcpTransport, setMcpTransport] = useState<McpTransport>('stdio');
+  const [mcpCommand, setMcpCommand] = useState('');
+  const [mcpArgs, setMcpArgs] = useState('');
+  const [mcpUrl, setMcpUrl] = useState('');
+
+  // External CLI Agents
   const [workers, setWorkers] = useState<AcpWorkerInfo[]>([]);
-  const [showAddWorker, setShowAddWorker] = useState(false);
-  const [workerName, setWorkerName] = useState('');
-  const [workerProvider, setWorkerProvider] = useState<AcpWorkerInfo['provider']>('custom');
-  const [workerCommand, setWorkerCommand] = useState('');
-  const [workerArgs, setWorkerArgs] = useState('');
   const [workerPrompts, setWorkerPrompts] = useState<Record<string, string>>({});
   const [workerResponses, setWorkerResponses] = useState<
-    Record<string, { ok: boolean; output: string; error?: string; latencyMs?: number }>
+    Record<string, { ok: boolean; output: string; error?: string }>
   >({});
+  const [showAddWorker, setShowAddWorker] = useState(false);
+  const [workerName, setWorkerName] = useState('');
+  const [workerCommand, setWorkerCommand] = useState('');
+  const [workerArgs, setWorkerArgs] = useState('');
 
-  // On-Demand LSP state
+  // Diagnostics (LSP)
   const [lspStatus, setLspStatus] = useState<LspStatus>({
     active: false,
     state: 'sleeping',
@@ -79,46 +89,130 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
   });
   const [diagPath, setDiagPath] = useState('src/types.ts');
   const [diagnostics, setDiagnostics] = useState<LspDiagnostic[]>([]);
-  const [diagFormatted, setDiagFormatted] = useState('');
+  const [diagFormatted, setDiagFormatted] = useState<string | null>(null);
 
-  // Local Transparent RAG state
+  // Local Docs (RAG)
   const [ragStatus, setRagStatus] = useState<RagStatus>({
     state: 'dormant',
     documentsCount: 0,
     chunksCount: 0,
     memoryMb: 0,
   });
-  const [ragDir, setRagDir] = useState('');
+  const [ragDir, setRagDir] = useState(activeSpacePath);
   const [ragQueryText, setRagQueryText] = useState('');
   const [ragResult, setRagResult] = useState<RagQueryResult | null>(null);
   const [ragChunks, setRagChunks] = useState<RagChunk[]>([]);
   const [showAllChunks, setShowAllChunks] = useState(false);
 
-  const loadAll = async () => {
+  useEffect(() => {
+    setRagDir(activeSpacePath);
+  }, [activeSpacePath]);
+
+  const loadAll = useCallback(async () => {
     setError(null);
-    const [wRes, lRes, rRes] = await Promise.allSettled([
-      api.listAcpWorkers(),
-      api.getLspStatus(),
-      api.getRagStatus(),
-    ]);
-    if (wRes.status === 'fulfilled') setWorkers(wRes.value);
-    if (lRes.status === 'fulfilled') setLspStatus(lRes.value);
-    if (rRes.status === 'fulfilled') setRagStatus(rRes.value);
-  };
+    try {
+      const [mcpRes, acpRes, lspRes, ragRes] = await Promise.all([
+        api.listMcpServers(),
+        api.listAcpWorkers(),
+        api.getLspStatus(),
+        api.getRagStatus(),
+      ]);
+      setMcpServers(mcpRes);
+      setWorkers(acpRes);
+      setLspStatus(lspRes);
+      setRagStatus(ragRes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   useEffect(() => {
-    if (open) {
-      void loadAll();
-    }
-  }, [open]);
+    if (!open) return;
+    void loadAll();
+  }, [open, loadAll]);
 
   if (!open) return null;
 
+  // --- MCP Handlers ---
+  const handleAddMcp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mcpName.trim()) return;
+    if (mcpTransport === 'stdio' && !mcpCommand.trim()) return;
+    if (mcpTransport === 'http' && !mcpUrl.trim()) return;
+
+    setBusy(true);
+    setError(null);
+    try {
+      const args = mcpArgs
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await api.saveMcpServer({
+        name: mcpName.trim(),
+        transport: mcpTransport,
+        ...(mcpTransport === 'stdio'
+          ? { command: mcpCommand.trim(), args }
+          : { url: mcpUrl.trim() }),
+        connect: true,
+      });
+      setMcpName('');
+      setMcpCommand('');
+      setMcpArgs('');
+      setMcpUrl('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConnectMcp = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.connectMcpServer(id);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDisconnectMcp = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.disconnectMcpServer(id);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveMcp = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.removeMcpServer(id);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // --- External CLI Handlers ---
   const handleDetectWorkers = async () => {
     setBusy(true);
     setError(null);
     try {
-      setWorkers(await api.detectAcpWorkers());
+      const list = await api.detectAcpWorkers();
+      setWorkers(list);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -132,20 +226,21 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const created = await api.registerAcpWorker({
+      const args = workerArgs
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await api.registerAcpWorker({
         name: workerName.trim(),
-        provider: workerProvider,
+        provider: 'custom',
         command: workerCommand.trim(),
-        args: workerArgs
-          .split(/\s+/)
-          .map((a) => a.trim())
-          .filter(Boolean),
+        args,
       });
-      setWorkers((prev) => [...prev.filter((w) => w.id !== created.id), created]);
       setWorkerName('');
       setWorkerCommand('');
       setWorkerArgs('');
       setShowAddWorker(false);
+      await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -158,7 +253,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
     setError(null);
     try {
       await api.removeAcpWorker(id);
-      setWorkers((prev) => prev.filter((w) => w.id !== id));
+      await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -166,24 +261,32 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
     }
   };
 
-  const handlePromptWorker = async (workerId: string) => {
-    const prompt = (workerPrompts[workerId] ?? '').trim();
+  const handlePromptWorker = async (id: string) => {
+    const prompt = (workerPrompts[id] ?? '').trim();
     if (!prompt) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await api.promptAcpWorker(workerId, {
+      const res = await api.promptAcpWorker(id, {
         prompt,
-        cwd: activeSpacePath || undefined,
+        ...(activeSpacePath ? { cwd: activeSpacePath } : {}),
       });
-      setWorkerResponses((prev) => ({ ...prev, [workerId]: res }));
+      setWorkerResponses((prev) => ({
+        ...prev,
+        [id]: { ok: res.ok, output: res.output },
+      }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setWorkerResponses((prev) => ({
+        ...prev,
+        [id]: { ok: false, output: '', error: msg },
+      }));
     } finally {
       setBusy(false);
     }
   };
 
+  // --- LSP Handlers ---
   const handleDiagnose = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!diagPath.trim()) return;
@@ -192,7 +295,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
     try {
       const res = await api.diagnoseFile({
         filePath: diagPath.trim(),
-        workspaceDir: activeSpacePath || undefined,
+        ...(activeSpacePath ? { workspaceDir: activeSpacePath } : {}),
       });
       setDiagnostics(res.diagnostics);
       setDiagFormatted(res.formatted);
@@ -216,19 +319,14 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
     }
   };
 
+  // --- RAG Handlers ---
   const handleIndexRag = async () => {
     setBusy(true);
     setError(null);
     try {
-      const status = await api.indexRagDirectory({
-        dirPath: ragDir.trim() || activeSpacePath || undefined,
-        workspaceDir: activeSpacePath || undefined,
-      });
-      setRagStatus(status);
-      if (showAllChunks) {
-        const chunkRes = await api.listRagChunks(24, 0);
-        setRagChunks(chunkRes.chunks);
-      }
+      const target = ragDir.trim() || activeSpacePath;
+      const st = await api.indexRagDirectory(target ? { dirPath: target } : {});
+      setRagStatus(st);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -242,9 +340,8 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const res = await api.queryRag({ query: ragQueryText.trim(), topK: 6 });
+      const res = await api.queryRag({ query: ragQueryText.trim(), topK: 5 });
       setRagResult(res);
-      setRagStatus(await api.getRagStatus());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -285,36 +382,53 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg-canvas)_72%,transparent)] backdrop-blur-xs"
+      onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Phase 3 开放生态互联与按需重装能力"
+      aria-label={t.integrations.title}
     >
-      <div className="w-full max-w-3xl h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] text-[var(--fg-primary)] shadow-2xl flex flex-col overflow-hidden">
+      <div
+        className="w-full max-w-3xl h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] text-[var(--fg-primary)] shadow-[var(--shadow-lg)] flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 shrink-0">
+        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0 flex items-center gap-2.5">
             <Globe className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold truncate">
-                开放生态互联与按需重装中心 (ACP · On-Demand LSP · Local RAG)
-              </h2>
-              <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
-                LSP 与 RAG 默认休眠 0 MB 内存；用完即眠，拒绝常驻吃 1.2GB 内存
+              <h2 className="text-sm font-semibold truncate">{t.integrations.title}</h2>
+              <p className="text-[11px] text-[var(--fg-muted)] mt-0.5 truncate">
+                {t.integrations.mcpDesc}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭开放生态中心"
+            aria-label={t.common.close}
             className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
           >
             <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
 
-        {/* 3 Tabs */}
+        {/* 4 Tabs */}
         <div className="px-5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setTab('mcp')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
+              tab === 'mcp'
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+            }`}
+          >
+            <PlugZap className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <span>
+              {t.integrations.tabMcp} ({mcpServers.length})
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => setTab('acp')}
@@ -325,7 +439,9 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             }`}
           >
             <Bot className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>ACP 外部 Workers ({workers.length})</span>
+            <span>
+              {t.integrations.tabExternalClis} ({workers.length})
+            </span>
           </button>
 
           <button
@@ -338,7 +454,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             }`}
           >
             <Cpu className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>按需 LSP</span>
+            <span>{t.integrations.tabDiagnostics}</span>
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
                 lspSleeping
@@ -360,7 +476,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             }`}
           >
             <Database className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>本地透明 RAG</span>
+            <span>{t.integrations.tabLocalDocs}</span>
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
                 ragDormant
@@ -368,7 +484,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   : 'bg-[color-mix(in_srgb,var(--status-ok)_15%,transparent)] text-[var(--status-ok)]'
               }`}
             >
-              {ragDormant ? '0 MB' : `${ragStatus.chunksCount} 块`}
+              {ragDormant ? '0 MB' : `${ragStatus.chunksCount}`}
             </span>
           </button>
         </div>
@@ -380,21 +496,195 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
         )}
 
         <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-          {/* Tab 1: ACP Workers */}
+          {/* Tab 1: External MCP Servers */}
+          {tab === 'mcp' && (
+            <div className="space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-[var(--fg-primary)]">
+                  {t.integrations.mcpHeading}
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] font-medium">
+                  {t.integrations.mcpZeroTokenBadge}
+                </span>
+              </div>
+
+              <form
+                onSubmit={(e) => void handleAddMcp(e)}
+                className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
+              >
+                <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={mcpName}
+                    onChange={(e) => setMcpName(e.target.value)}
+                    placeholder={t.integrations.mcpNamePlaceholder}
+                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                  <select
+                    value={mcpTransport}
+                    onChange={(e) => setMcpTransport(e.target.value as McpTransport)}
+                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                  >
+                    <option value="stdio">{t.integrations.mcpTransportStdio}</option>
+                    <option value="http">{t.integrations.mcpTransportHttp}</option>
+                  </select>
+
+                  {mcpTransport === 'stdio' ? (
+                    <>
+                      <input
+                        type="text"
+                        value={mcpCommand}
+                        onChange={(e) => setMcpCommand(e.target.value)}
+                        placeholder={t.integrations.mcpCommandPlaceholder}
+                        className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                      />
+                      <input
+                        type="text"
+                        value={mcpArgs}
+                        onChange={(e) => setMcpArgs(e.target.value)}
+                        placeholder={t.integrations.mcpArgsPlaceholder}
+                        className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </>
+                  ) : (
+                    <input
+                      type="url"
+                      value={mcpUrl}
+                      onChange={(e) => setMcpUrl(e.target.value)}
+                      placeholder={t.integrations.mcpUrlPlaceholder}
+                      className="min-[600px]:col-span-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                    />
+                  )}
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={
+                      busy ||
+                      !mcpName.trim() ||
+                      (mcpTransport === 'stdio' ? !mcpCommand.trim() : !mcpUrl.trim())
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>{t.integrations.mcpAddConnectBtn}</span>
+                  </button>
+                </div>
+              </form>
+
+              {mcpServers.length === 0 ? (
+                <div className="py-10 text-center text-[var(--fg-muted)]">
+                  {t.integrations.mcpEmpty}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {mcpServers.map((srv) => (
+                    <div
+                      key={srv.id}
+                      className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-semibold truncate">{srv.name}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] omni-mono">
+                            {srv.transport}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                              srv.status === 'connected'
+                                ? 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
+                                : srv.status === 'error'
+                                  ? 'bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)]'
+                                  : 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
+                            }`}
+                          >
+                            {srv.status} · {srv.toolsCount} tools
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {srv.status === 'connected' ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleDisconnectMcp(srv.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                            >
+                              <Unplug className="w-3 h-3" strokeWidth={1.5} />
+                              <span>{t.integrations.mcpDisconnectBtn}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleConnectMcp(srv.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
+                            >
+                              <PlugZap className="w-3 h-3" strokeWidth={1.5} />
+                              <span>{t.integrations.mcpConnectBtn}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRemoveMcp(srv.id)}
+                            title={t.integrations.mcpRemoveBtn}
+                            aria-label={`${t.integrations.mcpRemoveBtn} ${srv.name}`}
+                            className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="text-[11px] omni-mono text-[var(--fg-muted)] truncate">
+                        {srv.transport === 'stdio'
+                          ? `${srv.command ?? ''} ${(srv.args ?? []).join(' ')}`.trim()
+                          : srv.url}
+                      </div>
+
+                      {srv.lastError && (
+                        <div className="text-[11px] text-[var(--status-danger)] omni-mono">
+                          {srv.lastError}
+                        </div>
+                      )}
+
+                      {srv.tools && srv.tools.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {srv.tools.map((tl) => (
+                            <span
+                              key={tl.registeredName}
+                              title={tl.description || tl.registeredName}
+                              className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] omni-mono text-[10px]"
+                            >
+                              {tl.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tab 2: External CLIs */}
           {tab === 'acp' && (
             <div className="space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={handleDetectWorkers}
+                  onClick={() => void handleDetectWorkers()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`}
                     strokeWidth={1.5}
                   />
-                  <span>探测本机 CLI (Claude / Codex / OpenCode)</span>
+                  <span>{t.integrations.detectClisBtn}</span>
                 </button>
 
                 <button
@@ -403,47 +693,35 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>注册自定义 ACP Worker</span>
+                  <span>{locale === 'en' ? 'Register CLI Tool' : '添加外部命令助手'}</span>
                 </button>
               </div>
 
               {showAddWorker && (
                 <form
-                  onSubmit={handleAddWorker}
+                  onSubmit={(e) => void handleAddWorker(e)}
                   className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
                 >
-                  <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 min-[600px]:grid-cols-3 gap-2">
                     <input
                       type="text"
                       value={workerName}
                       onChange={(e) => setWorkerName(e.target.value)}
-                      placeholder="Worker 名称 (如: Local Codex ACP)"
+                      placeholder={locale === 'en' ? 'Display name' : '名称'}
                       className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                     />
-                    <select
-                      value={workerProvider}
-                      onChange={(e) =>
-                        setWorkerProvider(e.target.value as AcpWorkerInfo['provider'])
-                      }
-                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
-                    >
-                      <option value="claude-code">claude-code</option>
-                      <option value="codex">codex</option>
-                      <option value="opencode">opencode</option>
-                      <option value="custom">custom</option>
-                    </select>
                     <input
                       type="text"
                       value={workerCommand}
                       onChange={(e) => setWorkerCommand(e.target.value)}
-                      placeholder="可执行命令 (如: node 或 claude)"
+                      placeholder={locale === 'en' ? 'Command (e.g. node)' : '命令 (如 node)'}
                       className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                     />
                     <input
                       type="text"
                       value={workerArgs}
                       onChange={(e) => setWorkerArgs(e.target.value)}
-                      placeholder="启动参数 (空格分隔，如: ./acp-worker.mjs)"
+                      placeholder={locale === 'en' ? 'Args' : '启动参数'}
                       className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                     />
                   </div>
@@ -453,23 +731,21 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       onClick={() => setShowAddWorker(false)}
                       className="px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] cursor-pointer"
                     >
-                      取消
+                      {t.common.cancel}
                     </button>
                     <button
                       type="submit"
                       disabled={busy || !workerName.trim() || !workerCommand.trim()}
                       className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer"
                     >
-                      保存注册
+                      {t.common.save}
                     </button>
                   </div>
                 </form>
               )}
 
               {workers.length === 0 ? (
-                <div className="py-10 text-center text-[var(--fg-muted)]">
-                  尚未检测到外部 ACP Worker。点击上方自动探测本机 CLI，或注册自定义 JSON-RPC stdio Worker。
-                </div>
+                <div className="py-10 text-center text-[var(--fg-muted)]">{t.common.empty}</div>
               ) : (
                 <div className="space-y-2.5">
                   {workers.map((w) => {
@@ -482,9 +758,6 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="font-semibold truncate">{w.name}</span>
-                            <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] omni-mono">
-                              {w.provider}
-                            </span>
                             <span
                               className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
                                 w.available
@@ -492,14 +765,14 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                                   : 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
                               }`}
                             >
-                              {w.available ? w.status : '未安装'}
+                              {w.available ? w.status : t.common.disabled}
                             </span>
                           </div>
                           <button
                             type="button"
                             onClick={() => void handleRemoveWorker(w.id)}
-                            title="移除 Worker"
-                            aria-label={`移除 Worker ${w.name}`}
+                            title={t.common.delete}
+                            aria-label={`${t.common.delete} ${w.name}`}
                             className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -523,7 +796,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                                 void handlePromptWorker(w.id);
                               }
                             }}
-                            placeholder={`向 ${w.name} 派发 ACP JSON-RPC 任务...`}
+                            placeholder={t.integrations.cliPromptPlaceholder}
                             className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                           />
                           <button
@@ -533,7 +806,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                           >
                             <Send className="w-3.5 h-3.5" strokeWidth={1.5} />
-                            <span>派发</span>
+                            <span>{t.integrations.sendCliPromptBtn}</span>
                           </button>
                         </div>
 
@@ -556,7 +829,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             </div>
           )}
 
-          {/* Tab 2: On-Demand LSP */}
+          {/* Tab 3: Code Diagnostics */}
           {tab === 'lsp' && (
             <div className="space-y-3.5">
               <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
@@ -569,7 +842,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   />
                   <div>
                     <div className="font-semibold flex items-center gap-2">
-                      <span>LSP 诊断引擎状态</span>
+                      <span>{t.integrations.tabDiagnostics}</span>
                       <span
                         className={`px-2 py-0.5 rounded-full text-[11px] tabular-nums ${
                           lspSleeping
@@ -578,33 +851,30 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                         }`}
                       >
                         {lspSleeping
-                          ? 'Sleeping (0 MB)'
-                          : `Ready (${lspStatus.totalMemoryMb} MB)`}
+                          ? '0 MB'
+                          : `${lspStatus.totalMemoryMb} MB`}
                       </span>
                     </div>
-                    <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
-                      按需唤醒诊断编译器错误；闲置 3 分钟自动休眠释放全部内存。
-                    </p>
                   </div>
                 </div>
 
                 <button
                   type="button"
                   disabled={busy || lspSleeping}
-                  onClick={handleSleepLsp}
+                  onClick={() => void handleSleepLsp()}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
                 >
                   <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>立即休眠</span>
+                  <span>{t.integrations.lspSleepBtn}</span>
                 </button>
               </div>
 
-              <form onSubmit={handleDiagnose} className="flex gap-2">
+              <form onSubmit={(e) => void handleDiagnose(e)} className="flex gap-2">
                 <input
                   type="text"
                   value={diagPath}
                   onChange={(e) => setDiagPath(e.target.value)}
-                  placeholder="输入要诊断的相对/绝对文件路径 (如: src/types.ts)"
+                  placeholder={t.integrations.lspFilePlaceholder}
                   className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                 />
                 <button
@@ -613,7 +883,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                 >
                   <FileCode className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>{busy ? '诊断中...' : '按需诊断'}</span>
+                  <span>{busy ? t.common.running : t.integrations.lspWakeDiagnoseBtn}</span>
                 </button>
               </form>
 
@@ -632,10 +902,9 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       type="button"
                       onClick={() =>
                         onInsertPrompt(
-                          `请修复编译器诊断报错 (${d.filePath}:${d.line}:${d.column} [${d.severity}]): ${d.message}`,
+                          `${locale === 'en' ? 'Fix diagnostic' : '修复报错'} (${d.filePath}:${d.line}:${d.column}): ${d.message}`,
                         )
                       }
-                      title="点击将此诊断引用到对话输入框让 Agent 自动修复"
                       className="w-full text-left p-3 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] space-y-1 cursor-pointer"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -662,13 +931,13 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             </div>
           )}
 
-          {/* Tab 3: Local Transparent RAG */}
+          {/* Tab 4: Local Knowledge Docs */}
           {tab === 'rag' && (
             <div className="space-y-3.5">
               <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
                   <div className="font-semibold flex items-center gap-2">
-                    <span>本地透明分块 RAG</span>
+                    <span>{t.integrations.tabLocalDocs}</span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[11px] tabular-nums ${
                         ragDormant
@@ -677,13 +946,10 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       }`}
                     >
                       {ragDormant
-                        ? 'Dormant (0 MB)'
+                        ? '0 MB'
                         : `${ragStatus.documentsCount} docs · ${ragStatus.chunksCount} chunks · ${ragStatus.memoryMb} MB`}
                     </span>
                   </div>
-                  <p className="text-[11px] text-[var(--fg-muted)]">
-                    支持 Markdown / 代码结构化分块、BM25+词法重排序与精确行号溯源引用。
-                  </p>
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -693,16 +959,16 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
                   >
                     <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>{showAllChunks ? '隐藏分块' : '检查分块'}</span>
+                    <span>{showAllChunks ? t.common.close : t.integrations.tabLocalDocs}</span>
                   </button>
                   <button
                     type="button"
                     disabled={busy || ragDormant}
-                    onClick={handleSleepRag}
+                    onClick={() => void handleSleepRag()}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
                   >
                     <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>休眠清零</span>
+                    <span>{t.integrations.ragSleepBtn}</span>
                   </button>
                 </div>
               </div>
@@ -712,25 +978,25 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   type="text"
                   value={ragDir}
                   onChange={(e) => setRagDir(e.target.value)}
-                  placeholder={activeSpacePath || '索引目录路径（留空默认当前 Space 工作区）'}
+                  placeholder={activeSpacePath}
                   className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                 />
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={handleIndexRag}
+                  onClick={() => void handleIndexRag()}
                   className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                 >
-                  索引工作区
+                  {t.integrations.ragIndexBtn}
                 </button>
               </div>
 
-              <form onSubmit={handleQueryRag} className="flex gap-2">
+              <form onSubmit={(e) => void handleQueryRag(e)} className="flex gap-2">
                 <input
                   type="text"
                   value={ragQueryText}
                   onChange={(e) => setRagQueryText(e.target.value)}
-                  placeholder="输入关键词或语义问题检索并查看重排得分与行号引用..."
+                  placeholder={t.integrations.ragQueryPlaceholder}
                   className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] focus:outline-none focus:border-[var(--accent)]"
                 />
                 <button
@@ -739,15 +1005,14 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                 >
                   <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>检索</span>
+                  <span>{t.integrations.ragQueryBtn}</span>
                 </button>
               </form>
 
               {ragResult && (
                 <div className="space-y-2.5">
                   <div className="text-[11px] text-[var(--fg-muted)] tabular-nums">
-                    命中 {ragResult.chunks.length} / {ragResult.totalChunksSearched} 分块 · 耗时{' '}
-                    {ragResult.latencyMs}ms
+                    {ragResult.chunks.length} / {ragResult.totalChunksSearched} · {ragResult.latencyMs}ms
                   </div>
                   {ragResult.chunks.map((chunk) => {
                     const citation = getChunkCitation(chunk);
@@ -772,21 +1037,18 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                               />
                             </span>
                             <span className="text-[var(--fg-muted)]">
-                              score {chunk.score.toFixed(3)}
-                              {chunk.rerankScore !== undefined
-                                ? ` · rerank ${chunk.rerankScore.toFixed(3)}`
-                                : ''}
+                              {chunk.score.toFixed(3)}
                             </span>
                             <button
                               type="button"
                               onClick={() =>
                                 onInsertPrompt(
-                                  `参考本地引用 \`${citation}\`:\n\`\`\`\n${chunk.content.slice(0, 800)}\n\`\`\`\n`,
+                                  `${citation}:\n\`\`\`\n${chunk.content.slice(0, 800)}\n\`\`\`\n`,
                                 )
                               }
                               className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
                             >
-                              引用到对话
+                              {locale === 'en' ? 'Insert' : '引用到对话'}
                             </button>
                           </div>
                         </div>
@@ -802,9 +1064,6 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
 
               {showAllChunks && ragChunks.length > 0 && (
                 <div className="space-y-2 pt-2.5 border-t border-[var(--border-subtle)]">
-                  <div className="text-[11px] font-semibold text-[var(--fg-muted)]">
-                    分块调试预览 (Top {ragChunks.length})
-                  </div>
                   {ragChunks.map((c) => (
                     <div
                       key={c.id}
