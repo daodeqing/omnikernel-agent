@@ -97,6 +97,19 @@ export class Orchestrator {
     this.emitEvent = deps.emitEvent;
   }
 
+  private safeEmit(
+    sessionId: string | undefined,
+    type: StreamEventType,
+    payload: Record<string, unknown>,
+  ): void {
+    const targetSessionId = sessionId && sessionId.trim() ? sessionId.trim() : 'global';
+    try {
+      this.emitEvent(targetSessionId, type, payload);
+    } catch {
+      // Non-fatal if stream listener or session is absent
+    }
+  }
+
   getModelRouting(): ModelRoutingConfig {
     const defaults = createDefaultRouting();
     const stored = this.db.getSetting<Partial<ModelRoutingConfig> | null>(ROUTING_KV_KEY, null);
@@ -490,13 +503,24 @@ export class Orchestrator {
     const runId = `arena_${crypto.randomUUID().slice(0, 8)}`;
     const modelIds = (req.modelIds ?? []).slice(0, 4);
     const routing = this.getModelRouting();
+    const eventSessionId = req.sessionId?.trim() || 'global';
+
+    const candidateSpecs = modelIds.map((modelId, idx) => ({
+      candidateId: `cand_${idx + 1}`,
+      modelId,
+      label: req.blind ? `Candidate ${String.fromCharCode(65 + idx)}` : modelId,
+    }));
+
+    this.safeEmit(eventSessionId, 'arena.started', {
+      runId,
+      prompt: req.prompt,
+      blind: Boolean(req.blind),
+      candidates: candidateSpecs,
+    });
 
     const candidates: ArenaCandidateResult[] = await Promise.all(
-      modelIds.map(async (modelId, idx) => {
-        const candidateId = `cand_${idx + 1}`;
-        const label = req.blind
-          ? `Candidate ${String.fromCharCode(65 + idx)}`
-          : modelId;
+      candidateSpecs.map(async (spec) => {
+        const { candidateId, modelId, label } = spec;
         const startedAt = Date.now();
 
         try {
@@ -509,6 +533,17 @@ export class Orchestrator {
                 : []),
               { role: 'user' as const, content: req.prompt },
             ],
+            onDelta: (d) => {
+              if (!d.text && !d.reasoning) return;
+              this.safeEmit(eventSessionId, 'arena.delta', {
+                runId,
+                candidateId,
+                modelId,
+                label,
+                delta: d.text ?? '',
+                thinkingDelta: d.reasoning ?? '',
+              });
+            },
           });
           const latencyMs = Math.max(1, Date.now() - startedAt);
           const estimatedUsd = estimateUsageUsd(
@@ -520,7 +555,7 @@ export class Orchestrator {
 
           if (resp.promptTokens + resp.completionTokens > 0) {
             this.db.recordUsage({
-              sessionId: req.sessionId ?? null,
+              sessionId: req.sessionId?.trim() || null,
               providerId: resp.gatewayId,
               modelId: resp.modelUsed,
               roleTag: 'arena',
@@ -531,7 +566,7 @@ export class Orchestrator {
             });
           }
 
-          return {
+          const candidate: ArenaCandidateResult = {
             candidateId,
             label,
             modelId,
@@ -544,8 +579,13 @@ export class Orchestrator {
             latencyMs,
             estimatedUsd,
           };
+          this.safeEmit(eventSessionId, 'arena.candidate_done', {
+            runId,
+            candidate,
+          });
+          return candidate;
         } catch (error) {
-          return {
+          const candidate: ArenaCandidateResult = {
             candidateId,
             label,
             modelId,
@@ -555,6 +595,11 @@ export class Orchestrator {
             latencyMs: Math.max(1, Date.now() - startedAt),
             error: error instanceof Error ? error.message : String(error),
           };
+          this.safeEmit(eventSessionId, 'arena.candidate_done', {
+            runId,
+            candidate,
+          });
+          return candidate;
         }
       }),
     );

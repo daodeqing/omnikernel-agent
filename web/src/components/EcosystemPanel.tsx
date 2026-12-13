@@ -284,21 +284,21 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg-canvas)_72%,transparent)] backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Phase 3 开放生态互联与按需重装能力"
     >
       <div className="w-full max-w-3xl h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] text-[var(--fg-primary)] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 shrink-0">
-          <div className="min-w-0 flex items-center gap-2">
-            <Globe className="w-4 h-4 text-[var(--accent)] shrink-0" />
+        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0 flex items-center gap-2.5">
+            <Globe className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
             <div className="min-w-0">
               <h2 className="text-sm font-semibold truncate">
-                🌐 开放生态互联与按需重装中心 (ACP · On-Demand LSP · Local RAG)
+                开放生态互联与按需重装中心 (ACP · On-Demand LSP · Local RAG)
               </h2>
-              <p className="text-[11px] text-[var(--fg-muted)]">
+              <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
                 LSP 与 RAG 默认休眠 0 MB 内存；用完即眠，拒绝常驻吃 1.2GB 内存
               </p>
             </div>
@@ -306,37 +306,38 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+            aria-label="关闭开放生态中心"
+            className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
 
         {/* 3 Tabs */}
-        <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap gap-1.5 shrink-0">
+        <div className="px-5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setTab('acp')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
               tab === 'acp'
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
             }`}
           >
-            <Bot className="w-3.5 h-3.5" />
+            <Bot className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>ACP 外部 Workers ({workers.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setTab('lsp')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
               tab === 'lsp'
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
             }`}
           >
-            <Cpu className="w-3.5 h-3.5" />
+            <Cpu className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>按需 LSP</span>
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
@@ -352,13 +353,13 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           <button
             type="button"
             onClick={() => setTab('rag')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
               tab === 'rag'
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
             }`}
           >
-            <Database className="w-3.5 h-3.5" />
+            <Database className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>本地透明 RAG</span>
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
@@ -373,15 +374,15 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
         </div>
 
         {error && (
-          <div className="mx-4 mt-3 px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-xs text-[var(--status-danger)]">
+          <div className="mx-5 mt-3 px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-xs text-[var(--status-danger)]">
             {error}
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+        <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
           {/* Tab 1: ACP Workers */}
           {tab === 'acp' && (
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
@@ -389,16 +390,19 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   onClick={handleDetectWorkers}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-50 cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`}
+                    strokeWidth={1.5}
+                  />
                   <span>探测本机 CLI (Claude / Codex / OpenCode)</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setShowAddWorker((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>注册自定义 ACP Worker</span>
                 </button>
               </div>
@@ -406,7 +410,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
               {showAddWorker && (
                 <form
                   onSubmit={handleAddWorker}
-                  className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
+                  className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
                 >
                   <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
                     <input
@@ -414,14 +418,14 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       value={workerName}
                       onChange={(e) => setWorkerName(e.target.value)}
                       placeholder="Worker 名称 (如: Local Codex ACP)"
-                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                     />
                     <select
                       value={workerProvider}
                       onChange={(e) =>
                         setWorkerProvider(e.target.value as AcpWorkerInfo['provider'])
                       }
-                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                     >
                       <option value="claude-code">claude-code</option>
                       <option value="codex">codex</option>
@@ -433,14 +437,14 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       value={workerCommand}
                       onChange={(e) => setWorkerCommand(e.target.value)}
                       placeholder="可执行命令 (如: node 或 claude)"
-                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono"
+                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                     />
                     <input
                       type="text"
                       value={workerArgs}
                       onChange={(e) => setWorkerArgs(e.target.value)}
                       placeholder="启动参数 (空格分隔，如: ./acp-worker.mjs)"
-                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono"
+                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                     />
                   </div>
                   <div className="flex justify-end gap-2">
@@ -473,7 +477,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                     return (
                       <div
                         key={w.id}
-                        className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
+                        className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
@@ -495,9 +499,10 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                             type="button"
                             onClick={() => void handleRemoveWorker(w.id)}
                             title="移除 Worker"
+                            aria-label={`移除 Worker ${w.name}`}
                             className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
                           </button>
                         </div>
 
@@ -519,7 +524,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                               }
                             }}
                             placeholder={`向 ${w.name} 派发 ACP JSON-RPC 任务...`}
-                            className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                            className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                           />
                           <button
                             type="button"
@@ -527,14 +532,14 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                             onClick={() => void handlePromptWorker(w.id)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                           >
-                            <Send className="w-3.5 h-3.5" />
+                            <Send className="w-3.5 h-3.5" strokeWidth={1.5} />
                             <span>派发</span>
                           </button>
                         </div>
 
                         {resp && (
                           <pre
-                            className={`p-2 rounded-[var(--radius-sm)] border text-[11px] omni-mono whitespace-pre-wrap m-0 ${
+                            className={`p-2.5 rounded-[var(--radius-sm)] border text-[11px] omni-mono whitespace-pre-wrap m-0 ${
                               resp.ok
                                 ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)]'
                                 : 'border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-[var(--status-danger)]'
@@ -553,13 +558,14 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
 
           {/* Tab 2: On-Demand LSP */}
           {tab === 'lsp' && (
-            <div className="space-y-3">
-              <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+            <div className="space-y-3.5">
+              <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
                   <Activity
                     className={`w-4 h-4 ${
                       lspSleeping ? 'text-[var(--fg-muted)]' : 'text-[var(--status-ok)]'
                     }`}
+                    strokeWidth={1.5}
                   />
                   <div>
                     <div className="font-semibold flex items-center gap-2">
@@ -576,7 +582,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                           : `Ready (${lspStatus.totalMemoryMb} MB)`}
                       </span>
                     </div>
-                    <p className="text-[11px] text-[var(--fg-muted)]">
+                    <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
                       按需唤醒诊断编译器错误；闲置 3 分钟自动休眠释放全部内存。
                     </p>
                   </div>
@@ -586,9 +592,9 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   type="button"
                   disabled={busy || lspSleeping}
                   onClick={handleSleepLsp}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
                 >
-                  <Moon className="w-3.5 h-3.5" />
+                  <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>立即休眠</span>
                 </button>
               </div>
@@ -599,21 +605,21 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   value={diagPath}
                   onChange={(e) => setDiagPath(e.target.value)}
                   placeholder="输入要诊断的相对/绝对文件路径 (如: src/types.ts)"
-                  className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono"
+                  className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                 />
                 <button
                   type="submit"
                   disabled={busy || !diagPath.trim()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                 >
-                  <FileCode className="w-3.5 h-3.5" />
+                  <FileCode className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>{busy ? '诊断中...' : '按需诊断'}</span>
                 </button>
               </form>
 
               {diagFormatted && diagnostics.length === 0 && (
                 <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-[var(--status-ok)] flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 shrink-0" strokeWidth={1.5} />
                   <span>{diagFormatted}</span>
                 </div>
               )}
@@ -630,7 +636,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                         )
                       }
                       title="点击将此诊断引用到对话输入框让 Agent 自动修复"
-                      className="w-full text-left p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] space-y-1 cursor-pointer"
+                      className="w-full text-left p-3 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] space-y-1 cursor-pointer"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span
@@ -658,8 +664,8 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
 
           {/* Tab 3: Local Transparent RAG */}
           {tab === 'rag' && (
-            <div className="space-y-3">
-              <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-3.5">
+              <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
                   <div className="font-semibold flex items-center gap-2">
                     <span>本地透明分块 RAG</span>
@@ -684,18 +690,18 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleToggleChunks()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
                   >
-                    <BookOpen className="w-3.5 h-3.5" />
+                    <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
                     <span>{showAllChunks ? '隐藏分块' : '检查分块'}</span>
                   </button>
                   <button
                     type="button"
                     disabled={busy || ragDormant}
                     onClick={handleSleepRag}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] disabled:opacity-40 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
                   >
-                    <Moon className="w-3.5 h-3.5" />
+                    <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
                     <span>休眠清零</span>
                   </button>
                 </div>
@@ -707,7 +713,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   value={ragDir}
                   onChange={(e) => setRagDir(e.target.value)}
                   placeholder={activeSpacePath || '索引目录路径（留空默认当前 Space 工作区）'}
-                  className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono"
+                  className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                 />
                 <button
                   type="button"
@@ -725,31 +731,34 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   value={ragQueryText}
                   onChange={(e) => setRagQueryText(e.target.value)}
                   placeholder="输入关键词或语义问题检索并查看重排得分与行号引用..."
-                  className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+                  className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] focus:outline-none focus:border-[var(--accent)]"
                 />
                 <button
                   type="submit"
                   disabled={busy || !ragQueryText.trim()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                 >
-                  <Search className="w-3.5 h-3.5" />
+                  <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>检索</span>
                 </button>
               </form>
 
               {ragResult && (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="text-[11px] text-[var(--fg-muted)] tabular-nums">
                     命中 {ragResult.chunks.length} / {ragResult.totalChunksSearched} 分块 · 耗时{' '}
                     {ragResult.latencyMs}ms
                   </div>
                   {ragResult.chunks.map((chunk) => {
                     const citation = getChunkCitation(chunk);
-                    const scorePct = Math.min(100, Math.max(8, Math.round((chunk.rerankScore ?? chunk.score) * 100)));
+                    const scorePct = Math.min(
+                      100,
+                      Math.max(8, Math.round((chunk.rerankScore ?? chunk.score) * 100)),
+                    );
                     return (
                       <div
                         key={chunk.id}
-                        className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
+                        className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="px-2 py-0.5 rounded-[var(--radius-sm)] omni-mono text-[11px] bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -782,7 +791,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                           </div>
                         </div>
 
-                        <pre className="p-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] omni-mono text-[var(--fg-primary)] max-h-40 overflow-auto whitespace-pre-wrap m-0">
+                        <pre className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] omni-mono text-[var(--fg-primary)] max-h-40 overflow-auto whitespace-pre-wrap m-0">
                           {chunk.content}
                         </pre>
                       </div>
@@ -792,14 +801,14 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
               )}
 
               {showAllChunks && ragChunks.length > 0 && (
-                <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+                <div className="space-y-2 pt-2.5 border-t border-[var(--border-subtle)]">
                   <div className="text-[11px] font-semibold text-[var(--fg-muted)]">
                     分块调试预览 (Top {ragChunks.length})
                   </div>
                   {ragChunks.map((c) => (
                     <div
                       key={c.id}
-                      className="p-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1"
+                      className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1"
                     >
                       <div className="omni-mono text-[11px] text-[var(--accent)]">
                         {getChunkCitation(c)}

@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Camera,
   ExternalLink,
   Image as ImageIcon,
@@ -86,42 +87,42 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
   return (
     <div className="h-full flex flex-col min-w-0 bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden">
       {/* Toolbar */}
-      <div className="px-2.5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+      <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="inline-flex items-center p-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px]">
           <button
             type="button"
             onClick={() => setViewport('desktop')}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-[4px] cursor-pointer ${
+            className={`omni-touch-target inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] cursor-pointer ${
               viewport === 'desktop'
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'text-[var(--fg-muted)]'
+                ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium border border-[var(--border-subtle)]'
+                : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)] border border-transparent'
             }`}
           >
-            <Monitor className="w-3.5 h-3.5" />
+            <Monitor className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>桌面</span>
           </button>
           <button
             type="button"
             onClick={() => setViewport('mobile')}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-[4px] cursor-pointer ${
+            className={`omni-touch-target inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] cursor-pointer ${
               viewport === 'mobile'
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'text-[var(--fg-muted)]'
+                ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium border border-[var(--border-subtle)]'
+                : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)] border border-transparent'
             }`}
           >
-            <Smartphone className="w-3.5 h-3.5" />
+            <Smartphone className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>手机</span>
           </button>
           <button
             type="button"
             onClick={() => setViewport('poster')}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-[4px] cursor-pointer ${
+            className={`omni-touch-target inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] cursor-pointer ${
               viewport === 'poster'
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'text-[var(--fg-muted)]'
+                ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium border border-[var(--border-subtle)]'
+                : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)] border border-transparent'
             }`}
           >
-            <ImageIcon className="w-3.5 h-3.5" />
+            <ImageIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>海报</span>
           </button>
         </div>
@@ -131,14 +132,14 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
             type="button"
             disabled={!activeArtifact}
             onClick={() => setCompareOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border disabled:opacity-40 cursor-pointer ${
+            className={`omni-touch-target inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] border disabled:opacity-40 cursor-pointer ${
               compareOpen
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)]'
             }`}
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>🔀 前后对比</span>
+            <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <span>前后对比</span>
           </button>
 
           <button
@@ -146,23 +147,23 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
             disabled={!activeArtifact}
             onClick={handlePopout}
             title="以独立桌面微应用窗口弹出"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] text-[var(--fg-primary)] disabled:opacity-40 cursor-pointer"
+            className="omni-touch-target inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] text-[var(--fg-primary)] disabled:opacity-40 cursor-pointer"
           >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>📦 独立窗口</span>
+            <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <span>独立窗口</span>
           </button>
         </div>
       </div>
 
       {/* Main Live Canvas Stage */}
-      <div className="flex-1 overflow-auto p-3 flex items-center justify-center bg-[var(--bg-canvas)] min-h-0">
+      <div className="flex-1 overflow-auto p-3.5 flex items-center justify-center bg-[var(--bg-canvas)] min-h-0">
         {!activeArtifact || !sandboxUrl ? (
-          <div className="text-center max-w-sm space-y-2.5 text-xs text-[var(--fg-muted)]">
-            <Sparkles className="w-8 h-8 mx-auto text-[var(--accent)] opacity-75" />
+          <div className="text-center max-w-sm space-y-3 text-xs text-[var(--fg-muted)] p-5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            <Sparkles className="w-7 h-7 mx-auto text-[var(--accent)] opacity-80" strokeWidth={1.5} />
             <p className="text-sm font-medium text-[var(--fg-primary)]">
               实时交互视觉沙盒舞台 (SEP-1865)
             </p>
-            <p>
+            <p className="leading-relaxed">
               当 Agent 通过 <code className="omni-mono text-[var(--accent)]">create_artifact</code>{' '}
               生成网页、小游戏或海报时，画面将在这里实时交互渲染，并支持 0-Token 本地截屏对比。
             </p>
@@ -170,9 +171,10 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
               <button
                 type="button"
                 onClick={onQuickCreatePreview}
-                className="px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)] cursor-pointer"
+                className="omni-touch-target inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)] hover:opacity-90 cursor-pointer"
               >
-                ✨ 发起一个实时画布创作任务
+                <Sparkles className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>发起一个实时画布创作任务</span>
               </button>
             )}
           </div>
@@ -181,7 +183,7 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
             ref={compareRef}
             onPointerDown={compareOpen ? handleComparePointer : undefined}
             onPointerMove={compareOpen ? handleComparePointer : undefined}
-            className={`relative border border-[var(--border-subtle)] rounded-[var(--radius-md)] overflow-hidden bg-[var(--bg-surface)] shadow-lg ${
+            className={`relative border border-[var(--border-subtle)] rounded-[var(--radius-md)] overflow-hidden bg-[var(--bg-surface)] ${
               viewport === 'desktop'
                 ? 'w-full h-full min-h-[280px]'
                 : viewport === 'mobile'
@@ -214,7 +216,7 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center p-4 text-xs text-[var(--fg-muted)]">
-                      尚无历史快照，点击右下角「+ 手动截屏」即可生成对比基线。
+                      尚无历史快照，点击右下角「手动截屏」即可生成对比基线。
                     </div>
                   )}
                   <span className="absolute top-2 left-2 px-2 py-0.5 rounded-[var(--radius-sm)] text-[10px] font-medium bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fg-primary)]">
@@ -226,8 +228,8 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
                   className="absolute inset-y-0 w-1 bg-[var(--accent)] cursor-ew-resize flex items-center justify-center"
                   style={{ left: `calc(${splitPct}% - 2px)` }}
                 >
-                  <span className="w-5 h-7 rounded-full bg-[var(--accent)] text-[var(--bg-canvas)] text-[10px] font-bold flex items-center justify-center shadow">
-                    ⇆
+                  <span className="w-5 h-7 rounded-full bg-[var(--accent)] text-[var(--bg-canvas)] flex items-center justify-center shadow">
+                    <ArrowLeftRight className="w-3 h-3" strokeWidth={1.5} />
                   </span>
                 </div>
 
@@ -241,7 +243,7 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
       </div>
 
       {/* Bottom Step Filmstrip */}
-      <div className="px-2.5 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-2 overflow-x-auto shrink-0">
+      <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-2 overflow-x-auto shrink-0">
         {artifacts.map((art) => {
           const active = art.id === activeArtifact?.id;
           const snap = snapshotUrl(art.snapshot_path);
@@ -250,7 +252,7 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
               key={art.id}
               type="button"
               onClick={() => onSelectArtifact(art.id)}
-              className={`flex items-center gap-2 px-2 py-1 rounded-[var(--radius-sm)] border text-left shrink-0 max-w-[190px] cursor-pointer ${
+              className={`omni-touch-target flex items-center gap-2 px-2 py-1 rounded-[var(--radius-sm)] border text-left shrink-0 max-w-[190px] cursor-pointer ${
                 active
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]'
@@ -263,7 +265,7 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
                   className="w-9 h-7 object-cover rounded-[3px] border border-[var(--border-subtle)] shrink-0"
                 />
               ) : (
-                <span className="w-9 h-7 rounded-[3px] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] omni-mono flex items-center justify-center text-[var(--fg-muted)] shrink-0">
+                <span className="w-9 h-7 rounded-[3px] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] omni-mono flex items-center justify-center text-[var(--fg-muted)] shrink-0 tabular-nums">
                   #{art.step_index}
                 </span>
               )}
@@ -283,10 +285,10 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
           type="button"
           disabled={!activeArtifact || capturing}
           onClick={handleCapture}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] text-[var(--fg-primary)] disabled:opacity-40 shrink-0 cursor-pointer"
+          className="omni-touch-target inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] text-[var(--fg-primary)] disabled:opacity-40 shrink-0 cursor-pointer"
         >
-          <Camera className="w-3.5 h-3.5 text-[var(--accent)]" />
-          <span>{capturing ? '截屏中...' : '+ 手动截屏'}</span>
+          <Camera className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
+          <span>{capturing ? '截屏中...' : '手动截屏'}</span>
         </button>
       </div>
     </div>

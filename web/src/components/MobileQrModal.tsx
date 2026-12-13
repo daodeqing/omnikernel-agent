@@ -46,27 +46,28 @@ export const MobileQrModal: React.FC<MobileQrModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-[color-mix(in_srgb,var(--bg-canvas)_72%,transparent)] backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[color-mix(in_srgb,var(--bg-canvas)_74%,transparent)] backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="手机局域网扫码遥控"
     >
       <div className="w-full max-w-md rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] shadow-2xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
+        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Smartphone className="w-4 h-4 text-[var(--accent)]" />
-            <h2 className="text-sm font-semibold">📱 手机局域网扫码遥控 (/mobile)</h2>
+            <Smartphone className="w-4 h-4 text-[var(--accent)]" strokeWidth={1.5} />
+            <h2 className="text-sm font-semibold">手机局域网扫码遥控 (/mobile)</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+            aria-label="关闭手机配对弹窗"
+            className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
 
-        <div className="p-4 space-y-3 text-xs">
+        <div className="p-5 space-y-3.5 text-xs">
           {loading || !pairing ? (
             <div className="py-10 text-center text-[var(--fg-muted)]">
               正在探测局域网接口与生成一次性 Token 二维码...
@@ -74,10 +75,10 @@ export const MobileQrModal: React.FC<MobileQrModalProps> = ({
           ) : (
             <>
               {!pairing.allowedLan && (
-                <div className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_12%,transparent)] text-[var(--status-warn)] space-y-2">
-                  <div className="flex items-start gap-1.5">
-                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>
+                <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[var(--status-warn)] space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.5} />
+                    <span className="leading-relaxed">
                       当前处于默认最严防 RCE 模式（仅监听 127.0.0.1）。如需手机通过局域网访问，请显式开启 LAN 遥控（仍强制 Bearer Token 鉴权）。
                     </span>
                   </div>
@@ -108,8 +109,8 @@ export const MobileQrModal: React.FC<MobileQrModalProps> = ({
                 </div>
               )}
 
-              <div className="space-y-1">
-                <span className="text-[11px] text-[var(--fg-muted)]">
+              <div className="space-y-1.5">
+                <span className="text-[11px] text-[var(--fg-muted)] block">
                   离线本地生成二维码（0 外部网络请求）· 手机扫码即连：
                 </span>
                 <div className="flex items-center gap-1.5">
@@ -117,7 +118,7 @@ export const MobileQrModal: React.FC<MobileQrModalProps> = ({
                     type="text"
                     readOnly
                     value={pairing.url}
-                    className="flex-1 px-2 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono text-[11px]"
+                    className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
                   />
                   <button
                     type="button"
@@ -125,16 +126,16 @@ export const MobileQrModal: React.FC<MobileQrModalProps> = ({
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
                   >
                     {copied ? (
-                      <Check className="w-3.5 h-3.5 text-[var(--status-ok)]" />
+                      <Check className="w-3.5 h-3.5 text-[var(--status-ok)]" strokeWidth={1.5} />
                     ) : (
-                      <Copy className="w-3.5 h-3.5" />
+                      <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
                     )}
                     <span>{copied ? '已复制' : '复制'}</span>
                   </button>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-[11px] text-[var(--fg-muted)] pt-1 border-t border-[var(--border-subtle)]">
+              <div className="flex items-center justify-between text-[11px] text-[var(--fg-muted)] pt-2.5 border-t border-[var(--border-subtle)]">
                 <span>
                   LAN: <code className="omni-mono">{pairing.lanHost}:{pairing.port}</code>
                 </span>
@@ -145,7 +146,7 @@ export const MobileQrModal: React.FC<MobileQrModalProps> = ({
                   className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
                 >
                   <span>直接预览 /mobile</span>
-                  <ExternalLink className="w-3 h-3" />
+                  <ExternalLink className="w-3 h-3" strokeWidth={1.5} />
                 </a>
               </div>
             </>

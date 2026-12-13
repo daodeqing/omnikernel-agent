@@ -3,14 +3,18 @@
  * OmniKernel Agent — Real Chromium Full-App End-to-End Verification Suite
  *
  * Launches the real compiled Node 24 Daemon (`dist/daemon.mjs`) serving `web/dist`,
- * drives real Google Chrome / Chromium via `playwright-core` across all interactive workflows,
- * asserts zero console/page errors, zero HTTP >= 500 errors, zero horizontal overflow across
- * Desktop (1440x900), Medium (1024x768), Hyprland Split-Tiling (640x800), and Mobile (390x844),
- * and captures PNG screenshots for visual inspection.
+ * drives Google Chrome / Chromium via `playwright-core` across all redesigned workflows:
+ * - Zero Unicode emojis (`[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]`) anywhere in rendered `document.body.innerText`
+ * - Progressive Disclosure: Right Inspector hidden on cold start at 1440x900, auto-opens on artifact/diff/plan
+ * - `More` menu (`aria-label="更多功能与扩展"`) & `Ctrl+K` Command Palette (Arena, Genes, Automation, Ecosystem, Mobile QR)
+ * - 4-Tab Gateway Settings (`模型渠道`, `角色路由`, `安全与外观`, `诊断日志`) verifying `daemon.log` is ONLY in `诊断日志`
+ * - Zero console/page errors, zero HTTP >= 500 errors, zero horizontal overflow across
+ *   Desktop (1440x900), Medium (1024x768), Hyprland Split-Tiling (640x800), and Mobile (390x844),
+ *   and captures PNG screenshots for visual inspection.
  */
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -24,6 +28,8 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DIST_DAEMON_PATH = path.join(REPO_ROOT, 'dist', 'daemon.mjs');
 const WEB_DIST_INDEX = path.join(REPO_ROOT, 'web', 'dist', 'index.html');
+
+const RENDERED_EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -94,6 +100,17 @@ async function assertNoHorizontalOverflow(page, label) {
   return metrics;
 }
 
+async function assertNoRenderedEmojis(page, label) {
+  const text = await page.evaluate(() => document.body.innerText || '');
+  const match = text.match(RENDERED_EMOJI_RE);
+  if (match) {
+    const idx = match.index ?? 0;
+    const snippet = text.slice(Math.max(0, idx - 30), idx + 40).replace(/\s+/g, ' ');
+    const cp = match[0].codePointAt(0)?.toString(16).toUpperCase();
+    assert.fail(`Rendered Unicode emoji "${match[0]}" (U+${cp}) found at ${label}: "...${snippet}..."`);
+  }
+}
+
 function logStep(step, total, title) {
   console.log(`\n[${step}/${total}] ${title}...`);
 }
@@ -129,6 +146,11 @@ async function run() {
     'export function greet(name: string): string {\n  return `Hello, ${name}`;\n}\n',
     'utf8',
   );
+  execFileSync('git', ['-C', workspaceDir, 'init', '-b', 'main'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', workspaceDir, 'config', 'user.email', 'e2e@omnikernel.local'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', workspaceDir, 'config', 'user.name', 'OmniKernel E2E'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', workspaceDir, 'add', 'README.md', 'src-sample.ts'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', workspaceDir, 'commit', '-m', 'chore: initial e2e workspace'], { stdio: 'ignore' });
   fs.writeFileSync(sampleFile, 'ATTACHED_CONTEXT_TOKEN: OmniKernel E2E attachment check.\n', 'utf8');
 
   const port = await getFreePort();
@@ -165,7 +187,7 @@ async function run() {
   const consoleErrors = [];
   const pageErrors = [];
   const serverErrors = [];
-  const totalSteps = 15;
+  const totalSteps = 14;
 
   try {
     await waitForHealth(baseUrl, stderrCapture);
@@ -197,11 +219,29 @@ async function run() {
     });
 
     // -------------------------------------------------------------------------
-    logStep(1, totalSteps, 'Boot UI on 1440x900, verify default Control Mode, Onboarding & Local Playground');
+    logStep(1, totalSteps, 'Boot UI on 1440x900: Progressive Disclosure (Inspector Hidden), 0 Emojis & Playground');
     // -------------------------------------------------------------------------
     await page.goto(`${baseUrl}/?token=${token}`, { waitUntil: 'domcontentloaded' });
     await page.getByText(/OmniKernel 微内核已就绪/).waitFor({ timeout: 10_000 });
     await assertNoHorizontalOverflow(page, 'desktop-1440-initial');
+    await assertNoRenderedEmojis(page, 'desktop-1440-coldstart');
+
+    // Progressive Disclosure check: Right Inspector MUST be hidden on cold start
+    assert.equal(
+      await page.locator('.omni-workspace-grid--inspector-open').count(),
+      0,
+      'Right Inspector MUST be hidden on cold start at 1440x900',
+    );
+    assert.equal(
+      await page.getByRole('button', { name: '关闭右侧检视面板' }).count(),
+      0,
+      'Right Inspector close button must not be mounted on cold start',
+    );
+    const mainBoxCold = await page.locator('main').boundingBox();
+    assert.ok(
+      mainBoxCold && mainBoxCold.width >= 1000,
+      `Center stream should be spacious (>=1000px) when inspector hidden, got ${mainBoxCold?.width}`,
+    );
 
     // Verify cold-start badge < 1400 visible in UI (and not 0)
     const coldStartLocator = page.getByText(/冷启动 [1-9]\d* Tokens/).first();
@@ -209,17 +249,23 @@ async function run() {
     const coldStartText = await coldStartLocator.textContent();
     assert.ok(coldStartText, 'Expected non-zero cold-start budget text on onboarding card');
 
-    // Click Auto-Discover local 8317/Ollama (graceful even when none running)
+    // Click Auto-Discover local 8317/Ollama
     const discoverBtn = page.getByRole('button', { name: /自动探测 8317 \/ Ollama/ });
     await discoverBtn.click();
-    await sleep(350);
+    await sleep(300);
 
     // Enable explicit opt-in Local Interactive Playground
     const enablePlaygroundBtn = page.getByRole('button', { name: /开启本地演练模式 Playground/ });
     await enablePlaygroundBtn.click();
     await page.getByText(/本地演练模式已启用/).waitFor({ timeout: 8000 });
+    assert.equal(
+      await page.locator('.omni-workspace-grid--inspector-open').count(),
+      0,
+      'Right Inspector must remain hidden after enabling Playground until artifact/diff/plan arrives',
+    );
+    await assertNoRenderedEmojis(page, 'desktop-1440-ready');
     await page.screenshot({ path: path.join(screenshotDir, '01-desktop-1440-ready.png') });
-    logPass(`Onboarding -> Local Playground active cleanly (${coldStartText?.trim()})`);
+    logPass(`Cold-start inspector hidden (main=${Math.round(mainBoxCold.width)}px), 0 emojis, Playground active (${coldStartText?.trim()})`);
 
     // -------------------------------------------------------------------------
     logStep(2, totalSteps, 'Verify / slash command autocomplete popup & /help execution');
@@ -236,6 +282,7 @@ async function run() {
     await composer.press('Enter');
     await page.getByText(/可用斜杠命令/).first().waitFor({ timeout: 8000 });
     await waitIdle();
+    await assertNoRenderedEmojis(page, 'after-help');
     logPass('/ slash autocomplete popup and /help command execution verified');
 
     // -------------------------------------------------------------------------
@@ -247,48 +294,66 @@ async function run() {
     await composer.fill('请结合附件总结关键信息');
     await composer.press('Enter');
     await page.getByText(/附件: sample-note\.txt/).first().waitFor({ timeout: 8000 });
-    await page.getByText(/已接入本地演练通道|Playground/i).first().waitFor({ timeout: 10_000 });
+    await page.getByText(/omnikernel:\/\/playground|Playground/i).first().waitFor({ timeout: 10_000 });
     await waitIdle();
-    logPass('Attachment upload chip + user attachment tag + Playground streaming verified');
+    await assertNoRenderedEmojis(page, 'after-playground-stream');
+    logPass('Attachment upload chip + user attachment tag + Playground streaming (0 emojis) verified');
 
     // -------------------------------------------------------------------------
-    logStep(4, totalSteps, 'Verify Visual Sandbox artifact creation (ToolSearch -> create_artifact)');
+    logStep(4, totalSteps, 'Verify Progressive Disclosure Auto-Open & Visual Sandbox Artifact');
     // -------------------------------------------------------------------------
     await composer.fill('帮我生成一个交互画布网站原型');
     await composer.press('Enter');
-    // Switch or verify right Sandbox pane displays generated HTML iframe
+    await page.locator('.omni-workspace-grid--inspector-open').waitFor({ timeout: 12_000 });
     await page.locator('iframe[src*="/sandbox/"]').first().waitFor({ timeout: 12_000 });
     await waitIdle();
+    await assertNoRenderedEmojis(page, 'desktop-1440-sandbox');
     await page.screenshot({ path: path.join(screenshotDir, '02-desktop-1440-sandbox.png') });
-    logPass('Visual Sandbox rendered live iframe artifact from ToolSearch -> create_artifact');
+
+    // Verify manual close & toggle via TopBar PanelRight button
+    await page.getByRole('button', { name: '关闭右侧检视面板' }).click();
+    assert.equal(await page.locator('.omni-workspace-grid--inspector-open').count(), 0);
+    await page.getByRole('button', { name: '切换右侧检视面板' }).click();
+    await page.locator('.omni-workspace-grid--inspector-open').waitFor({ timeout: 4000 });
+    logPass('Right Inspector auto-opened on Visual Sandbox artifact and toggled cleanly');
 
     // -------------------------------------------------------------------------
     logStep(5, totalSteps, 'Verify Safety Guard rm -rf interception & user Rejection');
     // -------------------------------------------------------------------------
     await composer.fill('执行 rm -rf /tmp/danger_demo 危险操作演练');
     await composer.press('Enter');
-    const rejectBtn = page.getByRole('button', { name: /拒绝并中止|拒绝/ }).first();
+    const rejectBtn = page.getByRole('button', { name: /拒绝并告诉原因|拒绝/ }).first();
     await rejectBtn.waitFor({ timeout: 10_000 });
     await rejectBtn.click();
-    await page.getByText(/已拒绝|被用户拒绝|中止/).first().waitFor({ timeout: 8000 });
+    await page.getByText(/Blocked by SafetyGuard|拦截\/失败|已拒绝/).first().waitFor({ timeout: 10_000 });
     await waitIdle();
+    await assertNoRenderedEmojis(page, 'after-safety-reject');
     logPass('Safety Guard intercepted rm -rf in UI and user rejection prevented execution');
 
     // -------------------------------------------------------------------------
-    logStep(6, totalSteps, 'Verify Checkpoint write, inline LCS Diff, and 1-click Undo');
+    logStep(6, totalSteps, 'Verify DiffReviewPane (Git 变更 + Checkpoint 快照 sub-tabs) & 1-click Undo');
     // -------------------------------------------------------------------------
     await composer.fill('写文件 demo-e2e.txt 并记录 checkpoint');
     await composer.press('Enter');
     const diffTabBtn = page.getByRole('button', { name: /±Diff \([1-9]/ }).first();
     await diffTabBtn.waitFor({ timeout: 12_000 });
     await waitIdle();
-    // Switch right pane to ±Diff tab
     await diffTabBtn.click();
+
+    // Verify Git 变更 sub-tab shows real untracked playground-demo.md
+    const gitSubTab = page.getByRole('tab', { name: /Git 变更/ });
+    await gitSubTab.waitFor({ timeout: 5000 });
+    await page.getByText('playground-demo.md').first().waitFor({ timeout: 5000 });
+
+    // Switch to Checkpoint 快照 sub-tab & execute 1-click Undo
+    const cpSubTab = page.getByRole('tab', { name: /Checkpoint 快照/ });
+    await cpSubTab.click();
     const undoBtn = page.getByRole('button', { name: /回滚到此步 Checkpoint/ }).first();
     await undoBtn.waitFor({ timeout: 10_000 });
     await undoBtn.click();
     await sleep(400);
-    logPass('Checkpoint diff rendered and 1-click Undo executed cleanly');
+    await assertNoRenderedEmojis(page, 'after-diff-undo');
+    logPass('Git 变更 hunk view, Checkpoint 快照 diff, and 1-click Undo executed cleanly');
 
     // -------------------------------------------------------------------------
     logStep(7, totalSteps, 'Verify Cross-model /review & Inline Annotatable Plan');
@@ -304,21 +369,21 @@ async function run() {
     const planGoalInput = page.getByPlaceholder('输入目标，生成可逐行批注的计划...').first();
     await planGoalInput.fill('实现端到端可观测性流水线');
     await page.getByRole('button', { name: '生成计划' }).first().click();
-    const annotateBtn = page.getByRole('button', { name: /💬 批注/ }).first();
+    const annotateBtn = page.getByRole('button', { name: '批注' }).first();
     await annotateBtn.waitFor({ timeout: 10_000 });
     await annotateBtn.click();
     const noteInput = page.getByPlaceholder('输入对此步骤的修改意见或约束...').first();
     await noteInput.fill('补充边界测试与回滚验证');
     await noteInput.press('Enter');
     await page.getByText(/补充边界测试与回滚验证/).first().waitFor({ timeout: 5000 });
-    logPass('Cross-model /review and inline annotatable Plan verified in UI');
+    await assertNoRenderedEmojis(page, 'after-plan-review');
+    logPass('Cross-model /review and inline annotatable Plan verified in UI (0 emojis)');
 
     // -------------------------------------------------------------------------
     logStep(8, totalSteps, 'Verify Session Create, Inline Rename, Search Filter, /fork & Delete');
     // -------------------------------------------------------------------------
     await page.locator('button:has-text("新建任务"):visible').first().click();
     await sleep(400);
-    // Rename newly created active session using inline edit button in sidebar
     const renameBtn = page.locator('button[title="重命名会话"]:visible').first();
     await renameBtn.waitFor({ timeout: 5000 });
     await renameBtn.click({ force: true });
@@ -327,17 +392,14 @@ async function run() {
     await page.locator('button[title="保存标题"]:visible').first().click();
     await page.getByText('E2E 自动化验证会话').first().waitFor({ timeout: 5000 });
 
-    // Filter sessions
     const searchInput = page.locator('input[aria-label="过滤会话列表"]:visible').first();
     await searchInput.fill('自动化验证');
     await page.getByText('E2E 自动化验证会话').first().waitFor({ timeout: 3000 });
     await searchInput.fill('');
 
-    // Test /fork button from composer
     await page.locator('button[title="从当前叶节点分叉 (Ctrl+Shift+F)"]:visible').first().click();
     await sleep(400);
 
-    // Delete the renamed session
     const deleteNamedBtn = page.locator('button[aria-label="删除会话 E2E 自动化验证会话"]:visible').first();
     await deleteNamedBtn.click({ force: true });
     await sleep(400);
@@ -346,86 +408,122 @@ async function run() {
     logPass('Session create, inline rename, search filter, /fork, and delete verified');
 
     // -------------------------------------------------------------------------
-    logStep(9, totalSteps, 'Verify Ctrl+Shift+M Dual-Mode Switch (Control <-> Visual Mode)');
+    logStep(9, totalSteps, 'Verify Ctrl+Shift+M Dual-Mode Switch (掌控 <-> 创造)');
     // -------------------------------------------------------------------------
     await page.keyboard.press('Control+Shift+M');
-    await sleep(300);
-    await page.screenshot({ path: path.join(screenshotDir, '03-desktop-1440-visual-mode.png') });
+    await page.getByText('创造态指令流').waitFor({ timeout: 4000 });
+    await assertNoRenderedEmojis(page, 'desktop-1440-visual-mode');
     await assertNoHorizontalOverflow(page, 'desktop-1440-visual-mode');
+    await page.screenshot({ path: path.join(screenshotDir, '03-desktop-1440-visual-mode.png') });
     await page.keyboard.press('Control+Shift+M');
     await sleep(250);
-    logPass('Ctrl+Shift+M switched smoothly between Control Mode and Visual Mode');
+    logPass('Ctrl+Shift+M switched cleanly between Control Mode and Visual Mode');
 
     // -------------------------------------------------------------------------
-    logStep(10, totalSteps, 'Verify Ctrl+K Global Command Palette');
+    logStep(10, totalSteps, 'Verify More Menu & Ctrl+K for Arena, Genes, Automation, Ecosystem, Mobile QR');
     // -------------------------------------------------------------------------
-    await page.keyboard.press('Control+k');
-    await page.getByPlaceholder(/搜索会话|输入命令|命令/).first().waitFor({ timeout: 5000 });
-    await page.keyboard.press('Escape');
-    await sleep(200);
-    logPass('Ctrl+K Command Palette opened and dismissed cleanly');
+    const moreBtn = page.getByRole('button', { name: '更多功能与扩展' });
 
-    // -------------------------------------------------------------------------
-    logStep(11, totalSteps, 'Verify Split Arena & Monitor Judge');
-    // -------------------------------------------------------------------------
-    await page.locator('button[title="多模型同屏盲测竞技场"]:visible').first().click();
+    // 1) Open Split Arena via More menu
+    await moreBtn.click();
+    await page.getByRole('button', { name: /多模型盲测/ }).click();
     const arenaPrompt = page.getByPlaceholder('输入同一条 Prompt，并发让多个异构模型同屏盲测对比...').first();
     await arenaPrompt.waitFor({ timeout: 5000 });
     await arenaPrompt.fill('对比事件驱动与微服务通信延迟权衡');
-    const arenaStartBtn = page.getByRole('button', { name: /开始盲测/ }).first();
-    await arenaStartBtn.click();
+    await page.getByRole('button', { name: /开始盲测/ }).first().click();
     await page.getByText(/旁听裁判模型点评 \(Monitor Judge\)/).first().waitFor({ timeout: 10_000 });
     const judgeBtn = page.getByRole('button', { name: /召唤旁听裁判模型点评/ }).first();
     if (await judgeBtn.isVisible().catch(() => false)) {
       await judgeBtn.click();
-      await sleep(600);
+      await page.getByText(/候选/).first().waitFor({ timeout: 8000 });
     }
+    await assertNoRenderedEmojis(page, 'split-arena');
     await page.locator('button[title="返回主对话流"]:visible').first().click();
-    logPass('Split Arena concurrent comparison + Monitor Judge verified');
 
-    // -------------------------------------------------------------------------
-    logStep(12, totalSteps, 'Verify Gene Matrix, Automation Center & Phase 3 Ecosystem Drawers');
-    // -------------------------------------------------------------------------
-    // Gene Matrix
-    await page.locator('button[title="百家基因插件仓 (0-Token 惰性加载)"]:visible').first().click();
-    await page.getByText(/百家基因|Gene/i).first().waitFor({ timeout: 5000 });
+    // 2) Open Gene Matrix via Ctrl+K Command Palette
+    await page.keyboard.press('Control+k');
+    const paletteSearch = page.getByPlaceholder(/搜索会话/).first();
+    await paletteSearch.waitFor({ timeout: 5000 });
+    await paletteSearch.fill('基因');
+    await paletteSearch.press('Enter');
+    await page.getByText(/百家基因插件仓/).first().waitFor({ timeout: 5000 });
+    await assertNoRenderedEmojis(page, 'gene-matrix');
     await page.keyboard.press('Escape');
     await sleep(200);
 
-    // Phase 2 Automation Drawer
-    await page.locator('button[title*="Phase 2 自动化中心"]:visible').first().click();
+    // 3) Open Automation Center via More menu
+    await moreBtn.click();
+    await page.getByRole('button', { name: /自动化中心/ }).click();
     await page.getByText(/自动化与自进化内核/).first().waitFor({ timeout: 5000 });
+    await assertNoRenderedEmojis(page, 'automation-drawer');
     await page.keyboard.press('Escape');
     await sleep(200);
 
-    // Phase 3 Ecosystem Panel
-    await page.locator('button[title*="Phase 3 开放生态中心"]:visible').first().click();
+    // 4) Open Ecosystem Panel via More menu & test Local RAG indexing
+    await moreBtn.click();
+    await page.getByRole('button', { name: /开放生态/ }).click();
     await page.getByLabel('Phase 3 开放生态互联与按需重装能力').first().waitFor({ timeout: 5000 });
     await page.getByRole('button', { name: /本地透明 RAG/ }).first().click();
     const indexBtn = page.getByRole('button', { name: /索引工作区/ }).first();
     await indexBtn.waitFor({ timeout: 5000 });
     await indexBtn.click();
-    await sleep(600);
+    await sleep(500);
+    await assertNoRenderedEmojis(page, 'ecosystem-panel');
     await page.keyboard.press('Escape');
     await sleep(200);
-    logPass('Gene Matrix, Automation Center, and Ecosystem Panel (RAG indexing) verified');
+
+    // 5) Open Mobile QR modal via More menu
+    await moreBtn.click();
+    await page.getByRole('button', { name: /手机扫码遥控/ }).click();
+    await page.getByLabel('手机局域网扫码遥控').first().waitFor({ timeout: 5000 });
+    await assertNoRenderedEmojis(page, 'mobile-qr-modal');
+    await page.keyboard.press('Escape');
+    await sleep(200);
+
+    logPass('More menu & Ctrl+K opened Arena, Genes, Automation, Ecosystem, and Mobile QR with 0 emojis');
 
     // -------------------------------------------------------------------------
-    logStep(13, totalSteps, 'Verify Gateway Settings Modal & Live daemon.log Viewer');
+    logStep(11, totalSteps, 'Verify 4-Tab Gateway Settings (daemon.log hidden in 模型渠道, visible in 诊断日志)');
     // -------------------------------------------------------------------------
     await page.locator('button[title="网关池、显式角色路由与主题设置 (Ctrl+,)"]:visible').first().click();
-    await page.getByLabel('8317 网关与显式角色路由设置中心').first().waitFor({ timeout: 5000 });
-    const logToggle = page.getByRole('button', { name: /Daemon 运行日志|查看.*daemon\.log/i }).first();
-    await logToggle.waitFor({ timeout: 5000 });
-    await logToggle.click();
-    await page.getByText(/\[omnikernel-daemon\] Listening on/).first().waitFor({ timeout: 5000 });
+    const settingsDialog = page.getByLabel('8317 网关与显式角色路由设置中心').first();
+    await settingsDialog.waitFor({ timeout: 5000 });
+
+    // Confirm default tab is 模型渠道 and daemon.log is NOT rendered here
+    const providersTab = settingsDialog.getByRole('tab', { name: '模型渠道' });
+    const routingTab = settingsDialog.getByRole('tab', { name: '角色路由' });
+    const safetyTab = settingsDialog.getByRole('tab', { name: '安全与外观' });
+    const diagTab = settingsDialog.getByRole('tab', { name: '诊断日志' });
+    assert.equal(await providersTab.getAttribute('aria-selected'), 'true');
+    assert.equal(
+      await settingsDialog.getByText(/Daemon 运行日志 \(daemon\.log\)/).count(),
+      0,
+      'daemon.log MUST NOT be visible in primary 模型渠道 tab',
+    );
+    await settingsDialog.getByLabel('接口协议').first().waitFor({ timeout: 3000 });
+
+    // Check 角色路由 tab
+    await routingTab.click();
+    await settingsDialog.getByText('主力对话 (Chat)').waitFor({ timeout: 3000 });
+    assert.equal(await settingsDialog.getByText(/Daemon 运行日志 \(daemon\.log\)/).count(), 0);
+
+    // Check 安全与外观 tab
+    await safetyTab.click();
+    await settingsDialog.getByText('单日费用熔断上限 (USD)').waitFor({ timeout: 3000 });
+    assert.equal(await settingsDialog.getByText(/Daemon 运行日志 \(daemon\.log\)/).count(), 0);
+
+    // Check 诊断日志 tab -> NOW daemon.log must be visible
+    await diagTab.click();
+    await settingsDialog.getByText(/Daemon 运行日志 \(daemon\.log\)/).waitFor({ timeout: 5000 });
+    await settingsDialog.getByText(/\[omnikernel-daemon\] Listening on/).first().waitFor({ timeout: 5000 });
+    await assertNoRenderedEmojis(page, 'settings-diagnostics');
     await page.screenshot({ path: path.join(screenshotDir, '04-desktop-1440-settings-logs.png') });
     await page.keyboard.press('Escape');
     await sleep(200);
-    logPass('Gateway Settings & live daemon.log viewer verified cleanly');
+    logPass('4-tab Gateway Settings verified cleanly (daemon.log isolated to 诊断日志)');
 
     // -------------------------------------------------------------------------
-    logStep(14, totalSteps, 'Verify Responsive Breakpoints (1024x768 & Hyprland 640x800 split-tiling)');
+    logStep(12, totalSteps, 'Verify Responsive Breakpoints (1024x768 & Hyprland 640x800 split-tiling)');
     // -------------------------------------------------------------------------
     await page.setViewportSize({ width: 1024, height: 768 });
     await sleep(300);
@@ -440,7 +538,6 @@ async function run() {
     await page.locator('button[title="切换左侧收件箱与分支树 (Alt+1)"]:visible').first().click();
     await page.locator('.omni-tiling-drawer').first().waitFor({ timeout: 4000 });
     await page.screenshot({ path: path.join(screenshotDir, '06-hyprland-640-drawer.png') });
-    // Click backdrop (right side outside 320px drawer)
     await page.mouse.click(580, 400);
     await sleep(250);
     await page.screenshot({ path: path.join(screenshotDir, '07-hyprland-640-clean.png') });
@@ -449,14 +546,14 @@ async function run() {
     );
 
     // -------------------------------------------------------------------------
-    logStep(15, totalSteps, 'Verify /mobile Companion Route at 390x844 (Overflow & Touch Target Check)');
+    logStep(13, totalSteps, 'Verify /mobile Companion Route at 390x844 (0 Overflow, 0 Emojis & Touch Targets >= 40px)');
     // -------------------------------------------------------------------------
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${baseUrl}/mobile?token=${token}`, { waitUntil: 'domcontentloaded' });
     await sleep(600);
     const m390 = await assertNoHorizontalOverflow(page, 'mobile-390x844');
+    await assertNoRenderedEmojis(page, 'mobile-390x844');
 
-    // Check touch targets on primary action buttons / nav tabs in /mobile
     const smallButtons = await page.evaluate(() => {
       const btns = Array.from(document.querySelectorAll('button'));
       return btns
@@ -478,15 +575,18 @@ async function run() {
 
     await page.screenshot({ path: path.join(screenshotDir, '08-mobile-390.png') });
     logPass(
-      `/mobile rendered at 390x844 (${m390.scrollWidth}/${m390.clientWidth}) with compliant touch targets`,
+      `/mobile rendered at 390x844 (${m390.scrollWidth}/${m390.clientWidth}) with 0 emojis & compliant touch targets`,
     );
 
-    // Final error gates
+    // -------------------------------------------------------------------------
+    logStep(14, totalSteps, 'Final Runtime Error Gates (0 console errors, 0 page errors, 0 HTTP >= 500)');
+    // -------------------------------------------------------------------------
     assert.equal(pageErrors.length, 0, `Uncaught pageerrors detected: ${JSON.stringify(pageErrors)}`);
     assert.equal(consoleErrors.length, 0, `Console errors detected: ${JSON.stringify(consoleErrors)}`);
     assert.equal(serverErrors.length, 0, `HTTP >= 500 responses detected: ${JSON.stringify(serverErrors)}`);
+    logPass('0 pageerrors, 0 console errors, 0 HTTP >= 500 responses');
 
-    console.log(`\nALL 15 CHROMIUM REAL-UI E2E GATES PASSED! Screenshots at: ${screenshotDir}`);
+    console.log(`\nALL 14 CHROMIUM REAL-UI E2E GATES PASSED! Screenshots at: ${screenshotDir}`);
   } finally {
     if (browser) {
       await browser.close().catch(() => {});
@@ -503,11 +603,7 @@ async function run() {
       });
     });
     logStream.end();
-    if (requestedShotDir) {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-    } else {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-    }
+    fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 }
 

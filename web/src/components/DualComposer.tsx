@@ -1,6 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   ClipboardList,
+  Clock,
+  CornerDownLeft,
   FileCode2,
   GitFork,
   Handshake,
@@ -39,9 +41,9 @@ export interface DualComposerProps {
 }
 
 const PERMISSION_LABELS: Record<PermissionMode, string> = {
-  readonly: '只读 readonly',
-  workspace: '工作区 workspace',
-  auto: '自动 auto',
+  readonly: '只读',
+  workspace: '工作区',
+  auto: '自动',
 };
 
 interface SlashCommandItem {
@@ -204,7 +206,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
   return (
     <div
-      className="relative p-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0"
+      className="relative w-full max-w-[780px] mx-auto px-4 pb-4 pt-1.5 shrink-0"
       onDragOver={(e) => {
         e.preventDefault();
         setDragging(true);
@@ -221,7 +223,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         <div
           role="listbox"
           aria-label="斜杠命令补全"
-          className="absolute left-2.5 right-2.5 bottom-full mb-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-1 z-30 max-h-56 overflow-y-auto"
+          className="absolute left-4 right-4 bottom-full mb-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-lg)] p-1.5 z-30 max-h-56 overflow-y-auto"
         >
           {slashSuggestions.map((item, idx) => {
             const active = idx === slashIdx % slashSuggestions.length;
@@ -231,10 +233,10 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 type="button"
                 onMouseEnter={() => setSlashIdx(idx)}
                 onClick={() => applySlashCommand(item)}
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs text-left cursor-pointer ${
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs text-left cursor-pointer transition-colors ${
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'text-[var(--fg-primary)] hover:bg-[var(--bg-elevated)]'
+                    : 'text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <span className="omni-mono font-semibold shrink-0">{item.command}</span>
@@ -251,18 +253,18 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           {attachments.map((att, idx) => (
             <span
               key={`${att.name}-${idx}`}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[var(--radius-sm)] text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] max-w-full"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-md)] text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] max-w-full"
             >
               {att.dataUrl ? (
                 <img
                   src={att.dataUrl}
                   alt={att.name}
-                  className="w-4 h-4 rounded-[2px] object-cover shrink-0"
+                  className="w-4 h-4 rounded-[3px] object-cover shrink-0"
                 />
               ) : att.mimeType.startsWith('image/') ? (
-                <ImageIcon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                <ImageIcon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
               ) : (
-                <FileCode2 className="w-3.5 h-3.5 text-[var(--status-info)] shrink-0" />
+                <FileCode2 className="w-3.5 h-3.5 text-[var(--status-info)] shrink-0" strokeWidth={1.5} />
               )}
               <span className="truncate max-w-[160px] omni-mono">{att.name}</span>
               <span className="text-[10px] text-[var(--fg-muted)] tabular-nums">
@@ -274,7 +276,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 onClick={() => onChangeAttachments(attachments.filter((_, i) => i !== idx))}
                 className="text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3 h-3" strokeWidth={1.5} />
               </button>
             </span>
           ))}
@@ -287,23 +289,29 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           {queuedItems.map((item) => (
             <span
               key={item.id}
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] max-w-full"
+              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] max-w-full"
             >
               <span
-                className={
+                className={`inline-flex items-center gap-1 ${
                   item.mode === 'inject' ? 'text-[var(--accent)]' : 'text-[var(--status-warn)]'
-                }
+                }`}
               >
-                {item.mode === 'inject' ? '⚡注入' : '⏳队列'}
+                {item.mode === 'inject' ? (
+                  <Zap className="w-3 h-3" strokeWidth={1.5} />
+                ) : (
+                  <Clock className="w-3 h-3" strokeWidth={1.5} />
+                )}
+                <span>{item.mode === 'inject' ? '注入' : '队列'}</span>
               </span>
               <span className="truncate max-w-[240px]">{item.content}</span>
               <button
                 type="button"
                 onClick={() => onCancelQueued(item.id)}
                 title="取消此队列指令"
+                aria-label="取消此队列指令"
                 className="text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3 h-3" strokeWidth={1.5} />
               </button>
             </span>
           ))}
@@ -312,9 +320,9 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
       {/* Running status steering bar */}
       {isRunning && (
-        <div className="mb-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--accent-soft)] flex items-center justify-between gap-2 text-xs">
+        <div className="mb-2 px-3 py-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5 min-w-0 text-[var(--accent)]">
-            <Zap className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+            <Zap className="w-3.5 h-3.5 shrink-0 animate-pulse" strokeWidth={1.5} />
             <span className="truncate">
               正在执行中：<strong>Enter</strong> 立即温和注入转向 · <strong>Tab</strong> 排入下轮队列
             </span>
@@ -322,9 +330,9 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           <button
             type="button"
             onClick={onAbort}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--status-danger)] text-[var(--status-danger)] hover:bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[11px] shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--status-danger)]/50 text-[var(--status-danger)] hover:bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-[11px] shrink-0 cursor-pointer"
           >
-            <Square className="w-3 h-3 fill-current" />
+            <Square className="w-3 h-3 fill-current" strokeWidth={1.5} />
             <span>中止</span>
           </button>
         </div>
@@ -342,10 +350,10 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       />
 
       <div
-        className={`rounded-[var(--radius-md)] border bg-[var(--bg-canvas)] transition-colors ${
+        className={`rounded-2xl border bg-[var(--bg-surface)] shadow-[var(--shadow-sm)] transition-colors ${
           dragging || isRunning
             ? 'border-[var(--accent)]'
-            : 'border-[var(--border-subtle)] focus-within:border-[var(--accent)]'
+            : 'border-[var(--border-subtle)] focus-within:border-[var(--accent)]/60'
         }`}
       >
         <textarea
@@ -364,25 +372,25 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               ? '运行中随时补充指令：Enter 立即注入本轮 / Tab 排入下轮队列...'
               : '输入指令、问题或 / 唤起快捷命令（Enter 发送 · Shift+Enter 换行 · 支持拖拽附件）...'
           }
-          className="w-full px-3 py-2 text-sm bg-transparent text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none resize-none"
+          className="w-full px-4 pt-3 pb-2 text-[14px] bg-transparent text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none resize-none leading-relaxed"
         />
 
         {/* Bottom action bar */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 border-t border-[var(--border-subtle)] text-[11px]">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 py-2 border-t border-[var(--border-subtle)] text-[11px]">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <button
               type="button"
               onClick={cyclePermission}
-              title="点击切换权限边界 (readonly / workspace / auto)"
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] cursor-pointer ${
+              title={`权限边界: ${permissionMode} (点击切换)`}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors ${
                 permissionMode === 'auto'
                   ? 'text-[var(--status-warn)]'
                   : permissionMode === 'readonly'
                     ? 'text-[var(--status-ok)]'
-                    : 'text-[var(--fg-primary)]'
+                    : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
               }`}
             >
-              <Shield className="w-3 h-3" />
+              <Shield className="w-3 h-3" strokeWidth={1.5} />
               <span>{PERMISSION_LABELS[permissionMode]}</span>
             </button>
 
@@ -390,7 +398,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               value={modelId}
               onChange={(e) => onChangeModel(e.target.value)}
               aria-label="选择当前对话模型"
-              className="max-w-[170px] px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)]"
+              className="max-w-[170px] px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)]"
             >
               {modelList.length === 0 ? (
                 <option value="">默认路由模型</option>
@@ -407,13 +415,13 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               type="button"
               onClick={onTogglePii}
               title="发送云端前本地可逆脱敏 API Key / 手机号 / 邮箱"
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border cursor-pointer transition-colors ${
                 piiRedaction
-                  ? 'border-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
+                  ? 'border-[var(--status-ok)]/50 bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-[var(--status-ok)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
               }`}
             >
-              <ShieldAlert className="w-3 h-3" />
+              <ShieldAlert className="w-3 h-3" strokeWidth={1.5} />
               <span>PII {piiRedaction ? '开' : '关'}</span>
             </button>
           </div>
@@ -424,9 +432,9 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               onClick={() => fileInputRef.current?.click()}
               title="添加代码文件或图片附件 (支持 Vision Helper 前置识图)"
               aria-label="添加附件"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] text-[var(--fg-primary)] cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
-              <Paperclip className="w-3 h-3 text-[var(--fg-muted)]" />
+              <Paperclip className="w-3.5 h-3.5" strokeWidth={1.5} />
               <span className="hidden min-[820px]:inline">附件</span>
             </button>
 
@@ -434,9 +442,10 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               type="button"
               onClick={onForkLatest}
               title="从当前叶节点分叉 (Ctrl+Shift+F)"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] text-[var(--fg-primary)] cursor-pointer"
+              aria-label="从当前叶节点分叉"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
-              <GitFork className="w-3 h-3 text-[var(--status-ok)]" />
+              <GitFork className="w-3.5 h-3.5 text-[var(--status-ok)]" strokeWidth={1.5} />
               <span className="hidden min-[740px]:inline">/fork</span>
             </button>
 
@@ -444,9 +453,10 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               type="button"
               onClick={onOpenHandoff}
               title="Amp 结构化可编辑交接 (Ctrl+Shift+H)"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] text-[var(--fg-primary)] cursor-pointer"
+              aria-label="打开结构化交接"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
-              <Handshake className="w-3 h-3 text-[var(--status-info)]" />
+              <Handshake className="w-3.5 h-3.5 text-[var(--status-info)]" strokeWidth={1.5} />
               <span className="hidden min-[740px]:inline">Handoff</span>
             </button>
 
@@ -454,9 +464,10 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               type="button"
               onClick={onProposePlan}
               title="先生成可批注执行计划 (Plan-before-edit)"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] text-[var(--fg-primary)] cursor-pointer"
+              aria-label="生成执行计划"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
-              <ClipboardList className="w-3 h-3 text-[var(--status-warn)]" />
+              <ClipboardList className="w-3.5 h-3.5 text-[var(--status-warn)]" strokeWidth={1.5} />
               <span className="hidden min-[740px]:inline">Plan</span>
             </button>
 
@@ -466,7 +477,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 disabled={!canSend}
                 onClick={() => onSend('queue')}
                 title="Tab 排入下轮队列"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--status-warn)] text-[var(--status-warn)] disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--status-warn)]/50 text-[var(--status-warn)] disabled:opacity-40 cursor-pointer"
               >
                 <span>排队</span>
               </button>
@@ -476,10 +487,11 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               type="button"
               disabled={!canSend}
               onClick={() => onSend(isRunning ? 'inject' : 'normal')}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 hover:opacity-90 cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-35 hover:opacity-90 transition-opacity cursor-pointer ml-0.5"
             >
-              <Send className="w-3 h-3" />
-              <span>{isRunning ? '注入 ↵' : '发送 ↵'}</span>
+              <Send className="w-3 h-3" strokeWidth={1.5} />
+              <span>{isRunning ? '注入' : '发送'}</span>
+              <CornerDownLeft className="w-3 h-3 opacity-80 hidden min-[640px]:inline" strokeWidth={1.5} />
             </button>
           </div>
         </div>

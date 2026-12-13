@@ -99,7 +99,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key}
-          className="omni-mono rounded px-1.5 py-0.5 text-[0.86em] bg-[var(--bg-elevated)] text-[var(--accent)] border border-[var(--border-subtle)]"
+          className="omni-mono rounded-[5px] px-1.5 py-0.5 text-[0.85em] bg-[var(--bg-elevated)] text-[var(--accent)] border border-[var(--border-subtle)]"
         >
           {token.slice(1, -1)}
         </code>,
@@ -112,7 +112,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       );
     } else if (token.startsWith('~~') && token.endsWith('~~')) {
       nodes.push(
-        <del key={key} className="opacity-70">
+        <del key={key} className="opacity-65">
           {renderInline(token.slice(2, -2), `${key}-s`)}
         </del>,
       );
@@ -131,7 +131,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
             href={linkMatch[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className="underline decoration-[var(--accent)] text-[var(--accent)] hover:opacity-85"
+            className="underline decoration-[var(--accent)]/60 underline-offset-2 text-[var(--accent)] hover:opacity-85 transition-opacity"
           >
             {linkMatch[1]}
           </a>,
@@ -161,19 +161,23 @@ const FencedCodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code 
   };
 
   return (
-    <div className="my-2 rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-      <div className="flex items-center justify-between px-3 py-1.5 text-xs border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)]">
+    <div className="my-3 rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <div className="flex items-center justify-between px-3.5 py-1.5 text-[11px] border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 text-[var(--fg-muted)]">
         <span className="omni-mono uppercase tracking-wider">{lang || 'code'}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="omni-touch-target inline-flex items-center justify-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+          className="omni-touch-target inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
         >
-          {copied ? <Check className="w-3 h-3 text-[var(--status-ok)]" /> : <Copy className="w-3 h-3" />}
+          {copied ? (
+            <Check className="w-3 h-3 text-[var(--status-ok)]" strokeWidth={1.5} />
+          ) : (
+            <Copy className="w-3 h-3" strokeWidth={1.5} />
+          )}
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
-      <pre className="p-3 overflow-x-auto text-xs leading-relaxed omni-mono text-[var(--fg-primary)] m-0">
+      <pre className="p-3.5 overflow-x-auto text-[12.5px] leading-[1.6] omni-mono text-[var(--fg-primary)] m-0">
         <code>{code}</code>
       </pre>
     </div>
@@ -202,7 +206,7 @@ const MarkdownBlock: React.FC<MarkdownBlockProps> = React.memo(
 
     // 2. Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-      return <hr className="my-3 border-t border-[var(--border-subtle)]" />;
+      return <hr className="my-4 border-t border-[var(--border-subtle)]" />;
     }
 
     // 3. Headings
@@ -212,10 +216,10 @@ const MarkdownBlock: React.FC<MarkdownBlockProps> = React.memo(
       const content = renderInline(headingMatch[2], 'h');
       const sizeClass =
         level === 1
-          ? 'text-lg font-semibold mt-3 mb-1.5'
+          ? 'text-[17px] font-semibold tracking-tight mt-4 mb-2'
           : level === 2
-            ? 'text-base font-semibold mt-2.5 mb-1'
-            : 'text-sm font-semibold mt-2 mb-1';
+            ? 'text-[15px] font-semibold tracking-tight mt-3.5 mb-1.5'
+            : 'text-[14px] font-semibold mt-2.5 mb-1';
       return <div className={`${sizeClass} text-[var(--fg-primary)]`}>{content}</div>;
     }
 
@@ -224,7 +228,7 @@ const MarkdownBlock: React.FC<MarkdownBlockProps> = React.memo(
     if (lines.every((l) => l.trimStart().startsWith('>'))) {
       const quoteText = lines.map((l) => l.replace(/^\s*>\s?/, '')).join('\n');
       return (
-        <blockquote className="my-2 pl-3 border-l-2 border-[var(--accent)] text-[var(--fg-muted)] text-sm whitespace-pre-wrap">
+        <blockquote className="my-2.5 pl-3.5 border-l-2 border-[var(--accent)]/60 text-[var(--fg-muted)] text-[14px] leading-[1.65] whitespace-pre-wrap">
           {renderInline(quoteText, 'bq')}
         </blockquote>
       );
@@ -246,12 +250,12 @@ const MarkdownBlock: React.FC<MarkdownBlockProps> = React.memo(
       const headers = parseRow(lines[0]);
       const bodyRows = lines.slice(2).map(parseRow);
       return (
-        <div className="my-2 overflow-x-auto rounded-md border border-[var(--border-subtle)]">
+        <div className="my-3 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           <table className="w-full text-xs border-collapse">
             <thead>
-              <tr className="bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)]">
+              <tr className="bg-[var(--bg-elevated)]/70 border-b border-[var(--border-subtle)]">
                 {headers.map((h, i) => (
-                  <th key={i} className="text-left px-2.5 py-1.5 font-semibold text-[var(--fg-primary)]">
+                  <th key={i} className="text-left px-3 py-2 font-semibold text-[var(--fg-primary)]">
                     {renderInline(h, `th-${i}`)}
                   </th>
                 ))}
@@ -261,7 +265,7 @@ const MarkdownBlock: React.FC<MarkdownBlockProps> = React.memo(
               {bodyRows.map((row, ri) => (
                 <tr key={ri} className="border-b border-[var(--border-subtle)] last:border-b-0">
                   {row.map((cell, ci) => (
-                    <td key={ci} className="px-2.5 py-1.5 text-[var(--fg-primary)]">
+                    <td key={ci} className="px-3 py-2 text-[var(--fg-primary)]">
                       {renderInline(cell, `td-${ri}-${ci}`)}
                     </td>
                   ))}
@@ -279,7 +283,7 @@ const MarkdownBlock: React.FC<MarkdownBlockProps> = React.memo(
       const Tag = isOrdered ? 'ol' : 'ul';
       return (
         <Tag
-          className={`my-1.5 pl-5 space-y-1 text-sm text-[var(--fg-primary)] ${
+          className={`my-2 pl-5 space-y-1.5 text-[14px] leading-[1.68] text-[var(--fg-primary)] ${
             isOrdered ? 'list-decimal' : 'list-disc'
           }`}
         >
@@ -293,7 +297,7 @@ const MarkdownBlock: React.FC<MarkdownBlockProps> = React.memo(
 
     // 7. Paragraph
     return (
-      <p className="my-1.5 text-sm leading-relaxed text-[var(--fg-primary)] whitespace-pre-wrap break-words">
+      <p className="my-2 text-[14px] leading-[1.68] text-[var(--fg-primary)] whitespace-pre-wrap break-words">
         {renderInline(block, 'p')}
         {isStreamingTail ? (
           <span
@@ -322,13 +326,13 @@ export const MemoMarkdown: React.FC<MemoMarkdownProps> = React.memo(
       return streaming ? (
         <span className="inline-flex items-center gap-1.5 text-xs text-[var(--fg-muted)]">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
-          <span>思考与生成中…</span>
+          <span>思考与生成中...</span>
         </span>
       ) : null;
     }
 
     return (
-      <div className={`min-w-0 max-w-full break-words ${className}`}>
+      <div className={`min-w-0 max-w-full break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 ${className}`}>
         {blocks.map((block, idx) => (
           <MarkdownBlock
             key={`${idx}-${idx === blocks.length - 1 ? 'tail' : block.slice(0, 24)}`}

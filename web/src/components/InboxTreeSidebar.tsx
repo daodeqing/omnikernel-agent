@@ -93,7 +93,7 @@ function statusDotClass(status: SessionInboxItem['status']): string {
     case 'error':
       return 'bg-[var(--status-danger)]';
     default:
-      return 'bg-[var(--fg-muted)] opacity-60';
+      return 'bg-[var(--fg-muted)] opacity-55';
   }
 }
 
@@ -177,22 +177,24 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
 
   if (compactRail) {
     return (
-      <aside className="h-full flex flex-col items-center py-2 gap-2 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)]">
+      <aside className="h-full flex flex-col items-center py-2.5 gap-2 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)]">
         <button
           type="button"
           onClick={onCreateSession}
           title="新建任务"
-          className="w-9 h-9 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center cursor-pointer"
+          aria-label="新建任务"
+          className="w-9 h-9 rounded-[var(--radius-md)] bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center cursor-pointer hover:opacity-90 transition-opacity"
         >
-          <Plus className="w-4 h-4" />
+          <Plus className="w-4 h-4" strokeWidth={1.5} />
         </button>
         <button
           type="button"
           onClick={onOpenCommandPalette}
           title="命令面板 (Ctrl+K)"
-          className="w-9 h-9 rounded-[var(--radius-sm)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] flex items-center justify-center cursor-pointer"
+          aria-label="打开命令面板"
+          className="w-9 h-9 rounded-[var(--radius-md)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] flex items-center justify-center cursor-pointer transition-colors"
         >
-          <Command className="w-4 h-4" />
+          <Command className="w-4 h-4" strokeWidth={1.5} />
         </button>
         <div className="w-6 border-t border-[var(--border-subtle)] my-0.5" />
         <div className="flex-1 w-full overflow-y-auto flex flex-col items-center gap-1.5 px-1">
@@ -202,10 +204,10 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
               type="button"
               onClick={() => onSelectSession(s.id)}
               title={`${s.title} (${statusLabel(s.status)})`}
-              className={`relative w-9 h-9 rounded-[var(--radius-sm)] flex items-center justify-center text-xs font-semibold border cursor-pointer ${
+              className={`relative w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center text-xs font-medium border cursor-pointer transition-colors ${
                 s.id === activeSessionId
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)]'
+                  ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-transparent bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--border-subtle)]'
               }`}
             >
               <span>{s.title.slice(0, 1).toUpperCase()}</span>
@@ -213,7 +215,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                 className={`absolute bottom-0.5 right-0.5 w-2 h-2 rounded-full ${statusDotClass(s.status)}`}
               />
               {(s.pending_approvals ?? 0) > 0 && (
-                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[var(--status-warn)] text-[var(--bg-canvas)] text-[9px] leading-3.5 font-bold">
+                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[var(--status-warn)] text-[var(--bg-canvas)] text-[9px] leading-3.5 font-semibold">
                   {s.pending_approvals}
                 </span>
               )}
@@ -225,9 +227,10 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
             type="button"
             onClick={onExpandRail}
             title="展开收件箱与分叉树 (Alt+1)"
-            className="w-9 h-9 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] flex items-center justify-center cursor-pointer"
+            aria-label="展开收件箱与分叉树"
+            className="w-9 h-9 rounded-[var(--radius-md)] border border-[var(--border-subtle)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] flex items-center justify-center cursor-pointer transition-colors"
           >
-            <ChevronRight className="w-4 h-4" />
+            <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
           </button>
         )}
       </aside>
@@ -237,20 +240,21 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   return (
     <aside className="h-full flex flex-col min-w-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] text-[var(--fg-primary)] overflow-hidden">
       {/* Top actions */}
-      <div className="p-2 border-b border-[var(--border-subtle)] flex items-center gap-1.5 shrink-0">
+      <div className="px-2.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           onClick={onCreateSession}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--bg-canvas)] hover:opacity-90 transition-opacity cursor-pointer"
+          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-md)] text-xs font-medium bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--fg-primary)] hover:border-[var(--accent)]/50 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
         >
-          <Plus className="w-3.5 h-3.5" />
+          <Plus className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
           <span>新建任务</span>
         </button>
         <button
           type="button"
           onClick={onOpenCommandPalette}
           title="打开全局命令面板 (Ctrl+K)"
-          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-[var(--radius-sm)] text-[11px] omni-mono border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:border-[var(--accent)] cursor-pointer"
+          aria-label="打开全局命令面板"
+          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-[var(--radius-md)] text-[11px] omni-mono border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
         >
           <span>Ctrl+K</span>
         </button>
@@ -258,42 +262,50 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
 
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
         {/* Section 1: Agent Manager Inbox */}
-        <section className="p-2">
+        <section className="p-2.5">
           <button
             type="button"
             onClick={() => setInboxOpen((v) => !v)}
-            className="w-full flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)] py-1 cursor-pointer"
+            className="w-full flex items-center justify-between text-[11px] font-medium text-[var(--fg-muted)] hover:text-[var(--fg-primary)] py-1 px-1 cursor-pointer transition-colors"
           >
             <span>任务收件箱 ({sessions.length})</span>
-            {inboxOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            {inboxOpen ? (
+              <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
+            )}
           </button>
           {inboxOpen && (
-            <div className="mt-1 space-y-1">
+            <div className="mt-1.5 space-y-0.5">
               {sessions.length > 1 && (
-                <div className="relative mb-1.5">
-                  <Search className="w-3 h-3 text-[var(--fg-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <div className="relative mb-2">
+                  <Search
+                    className="w-3 h-3 text-[var(--fg-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    strokeWidth={1.5}
+                  />
                   <input
                     type="text"
                     value={sessionFilter}
                     onChange={(e) => setSessionFilter(e.target.value)}
                     placeholder="过滤会话..."
                     aria-label="过滤会话列表"
-                    className="w-full pl-6 pr-6 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)]"
+                    className="w-full pl-7 pr-6 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   {sessionFilter && (
                     <button
                       type="button"
                       onClick={() => setSessionFilter('')}
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                      aria-label="清空会话过滤"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
                     >
-                      <X className="w-3 h-3" />
+                      <X className="w-3 h-3" strokeWidth={1.5} />
                     </button>
                   )}
                 </div>
               )}
 
               {filteredSessions.length === 0 ? (
-                <div className="px-2 py-2 text-[11px] text-[var(--fg-muted)] text-center">
+                <div className="px-2 py-3 text-[11px] text-[var(--fg-muted)] text-center">
                   无匹配会话
                 </div>
               ) : (
@@ -303,10 +315,10 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                   return (
                     <div
                       key={s.id}
-                      className={`group rounded-[var(--radius-sm)] border transition-colors ${
+                      className={`group rounded-[var(--radius-md)] transition-colors ${
                         active
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                          : 'border-transparent hover:bg-[var(--bg-elevated)]'
+                          ? 'bg-[var(--bg-elevated)]'
+                          : 'hover:bg-[var(--bg-hover)]'
                       }`}
                     >
                       {isEditing ? (
@@ -326,22 +338,24 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                               if (e.key === 'Escape') setEditingSessionId(null);
                             }}
                             aria-label="重命名会话标题"
-                            className="flex-1 min-w-0 px-1.5 py-0.5 text-xs rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none"
+                            className="flex-1 min-w-0 px-2 py-0.5 text-xs rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none"
                           />
                           <button
                             type="submit"
                             title="保存标题"
+                            aria-label="保存标题"
                             className="p-1 text-[var(--status-ok)] cursor-pointer"
                           >
-                            <Check className="w-3 h-3" />
+                            <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
                           </button>
                           <button
                             type="button"
                             onClick={() => setEditingSessionId(null)}
                             title="取消"
+                            aria-label="取消重命名"
                             className="p-1 text-[var(--fg-muted)] cursor-pointer"
                           >
-                            <X className="w-3 h-3" />
+                            <X className="w-3.5 h-3.5" strokeWidth={1.5} />
                           </button>
                         </form>
                       ) : (
@@ -352,13 +366,15 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                             className="flex-1 min-w-0 text-left cursor-pointer"
                           >
                             <div className="flex items-center justify-between gap-1.5">
-                              <div className="flex items-center gap-1.5 min-w-0">
+                              <div className="flex items-center gap-2 min-w-0">
                                 <span
-                                  className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass(s.status)}`}
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass(s.status)}`}
                                 />
                                 <span
-                                  className={`text-xs font-medium truncate ${
-                                    active ? 'text-[var(--accent)]' : 'text-[var(--fg-primary)]'
+                                  className={`text-xs truncate ${
+                                    active
+                                      ? 'font-medium text-[var(--fg-primary)]'
+                                      : 'text-[var(--fg-primary)]/85'
                                   }`}
                                 >
                                   {s.title}
@@ -396,7 +412,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                                   }}
                                   className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--accent)] cursor-pointer"
                                 >
-                                  <Pencil className="w-3 h-3" />
+                                  <Pencil className="w-3 h-3" strokeWidth={1.5} />
                                 </button>
                               )}
                               {onDeleteSession && (
@@ -410,7 +426,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                                   }}
                                   className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
                                 >
-                                  <Trash2 className="w-3 h-3" />
+                                  <Trash2 className="w-3 h-3" strokeWidth={1.5} />
                                 </button>
                               )}
                             </div>
@@ -426,17 +442,21 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
         </section>
 
         {/* Section 2: Pi Session Tree (/fork) */}
-        <section className="p-2">
+        <section className="p-2.5">
           <button
             type="button"
             onClick={() => setTreeOpen((v) => !v)}
-            className="w-full flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)] py-1 cursor-pointer"
+            className="w-full flex items-center justify-between text-[11px] font-medium text-[var(--fg-muted)] hover:text-[var(--fg-primary)] py-1 px-1 cursor-pointer transition-colors"
           >
-            <span className="inline-flex items-center gap-1">
-              <GitBranch className="w-3.5 h-3.5 text-[var(--accent)]" />
-              会话分叉树 (/fork)
+            <span className="inline-flex items-center gap-1.5">
+              <GitBranch className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
+              <span>会话分叉树 (/fork)</span>
             </span>
-            {treeOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            {treeOpen ? (
+              <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
+            )}
           </button>
 
           {treeOpen && (
@@ -450,22 +470,22 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                   const isActiveLeaf = node.id === activeLeafId;
                   const snippet =
                     node.branch_label ||
-                    node.content.replace(/\s+/g, ' ').slice(0, 32) ||
+                    node.content.replace(/\s+/g, ' ').slice(0, 30) ||
                     `[${node.role}]`;
                   return (
                     <div
                       key={node.id}
-                      style={{ paddingLeft: `${Math.min(depth, 5) * 12 + 4}px` }}
+                      style={{ paddingLeft: `${Math.min(depth, 5) * 12 + 6}px` }}
                       className={`group relative flex items-center justify-between gap-1 py-1 pr-1 rounded-[var(--radius-sm)] text-xs transition-colors ${
                         isActiveLeaf
                           ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                          : 'hover:bg-[var(--bg-elevated)] text-[var(--fg-primary)]'
+                          : 'hover:bg-[var(--bg-hover)] text-[var(--fg-primary)]'
                       }`}
                     >
                       {depth > 0 && (
                         <span
                           aria-hidden="true"
-                          style={{ left: `${Math.min(depth, 5) * 12 - 2}px` }}
+                          style={{ left: `${Math.min(depth, 5) * 12 - 1}px` }}
                           className="absolute top-0 bottom-0 w-px bg-[var(--border-subtle)]"
                         />
                       )}
@@ -476,7 +496,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                         className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
                       >
                         <span
-                          className={`w-2 h-2 rounded-full shrink-0 border ${
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 border ${
                             isActiveLeaf
                               ? 'bg-[var(--accent)] border-[var(--accent)]'
                               : isBranchStart
@@ -497,7 +517,10 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                         </span>
                         <span className="truncate">{snippet}</span>
                         {isActiveLeaf && (
-                          <Star className="w-3 h-3 text-[var(--accent)] fill-[var(--accent)] shrink-0" />
+                          <Star
+                            className="w-3 h-3 text-[var(--accent)] fill-[var(--accent)] shrink-0"
+                            strokeWidth={1.5}
+                          />
                         )}
                       </button>
 
@@ -505,18 +528,20 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                         <button
                           type="button"
                           onClick={() => onForkFromNode(node.id)}
-                          title="🌿 从此节点分叉 (/fork)"
-                          className="p-1 rounded hover:bg-[var(--bg-surface)] text-[var(--status-ok)] cursor-pointer text-[11px]"
+                          title="从此节点分叉 (/fork)"
+                          aria-label="从此节点分叉"
+                          className="p-1 rounded hover:bg-[var(--bg-surface)] text-[var(--status-ok)] cursor-pointer"
                         >
-                          🌿
+                          <GitBranch className="w-3 h-3" strokeWidth={1.5} />
                         </button>
                         <button
                           type="button"
                           onClick={() => onPruneNode(node.id)}
                           title="剪枝删除此子树"
+                          aria-label="剪枝删除此子树"
                           className="p-1 rounded hover:bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          <Trash2 className="w-3 h-3" strokeWidth={1.5} />
                         </button>
                       </div>
                     </div>
@@ -528,17 +553,21 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
         </section>
 
         {/* Section 3: Collapsible Memory Bank Markdown Editor */}
-        <section className="p-2">
+        <section className="p-2.5">
           <button
             type="button"
             onClick={() => setMemoryOpen((v) => !v)}
-            className="w-full flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)] py-1 cursor-pointer"
+            className="w-full flex items-center justify-between text-[11px] font-medium text-[var(--fg-muted)] hover:text-[var(--fg-primary)] py-1 px-1 cursor-pointer transition-colors"
           >
-            <span className="inline-flex items-center gap-1">
-              <FileText className="w-3.5 h-3.5 text-[var(--status-info)]" />
-              Memory Bank
+            <span className="inline-flex items-center gap-1.5">
+              <FileText className="w-3.5 h-3.5 text-[var(--status-info)]" strokeWidth={1.5} />
+              <span>Memory Bank</span>
             </span>
-            {memoryOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            {memoryOpen ? (
+              <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
+            )}
           </button>
           {memoryOpen && activeSpace && (
             <div className="mt-1.5 space-y-1.5">
@@ -547,7 +576,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                 onChange={(e) => setMemoryDraft(e.target.value)}
                 rows={5}
                 placeholder="记录本 Space 的架构红线、接口约定或目录说明（Markdown）..."
-                className="w-full p-2 text-xs omni-mono rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)] resize-y"
+                className="w-full p-2 text-xs omni-mono rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)] resize-y"
               />
               <div className="flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
                 <span className="tabular-nums">{memoryText.length} chars</span>
@@ -557,7 +586,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                   onClick={handleSaveMemory}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] text-[var(--accent)] disabled:opacity-40 cursor-pointer"
                 >
-                  <Save className="w-3 h-3" />
+                  <Save className="w-3 h-3" strokeWidth={1.5} />
                   <span>{savingMemory ? '保存中...' : '保存 Memory'}</span>
                 </button>
               </div>

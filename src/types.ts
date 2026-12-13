@@ -163,7 +163,10 @@ export type StreamEventType =
   | 'run.error'
   | 'extension.reloaded'
   | 'hook.blocked'
-  | 'worktree.updated';
+  | 'worktree.updated'
+  | 'arena.started'
+  | 'arena.delta'
+  | 'arena.candidate_done';
 
 export interface StreamEvent {
   seq: number;
@@ -185,10 +188,13 @@ export interface OmarchyPalette {
 
 // --- Gateways & Explicit Multi-Model Routing ---
 
+export type GatewayProtocol = 'openai' | 'anthropic';
+
 export interface GatewayEndpoint {
   id: string;
   name: string;
   baseUrl: string;
+  protocol?: GatewayProtocol;
   apiKeys: string[];
   enabled: boolean;
   models?: string[];
@@ -622,4 +628,43 @@ export interface RagStatus {
   chunksCount: number;
   memoryMb: number;
   lastIndexedAt?: number;
+}
+
+// --- Workspace Git Diff & Revert ---
+
+export interface GitDiffHunkLine {
+  kind: 'context' | 'add' | 'del' | 'meta';
+  text: string;
+  oldLine?: number;
+  newLine?: number;
+}
+
+export interface GitDiffHunk {
+  header: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: GitDiffHunkLine[];
+}
+
+export interface GitDiffFile {
+  filePath: string;
+  status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked';
+  staged: boolean;
+  additions: number;
+  deletions: number;
+  hunks: GitDiffHunk[];
+  binary?: boolean;
+}
+
+export interface GitDiffResult {
+  isGitRepo: boolean;
+  branch?: string;
+  workspacePath: string;
+  clean: boolean;
+  files: GitDiffFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+  error?: string;
 }

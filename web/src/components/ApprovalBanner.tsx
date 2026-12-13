@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldAlert } from 'lucide-react';
+import { AlertTriangle, ShieldAlert, X } from 'lucide-react';
 import type { ApprovalRecord } from '../../../src/types';
 
 export interface ApprovalBannerProps {
@@ -32,25 +32,28 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
   };
 
   return (
-    <div className="space-y-2 my-2" role="region" aria-label="安全熔断审批">
+    <div className="space-y-2.5 my-2" role="region" aria-label="安全熔断审批">
       {pending.map((item) => {
         const busy = submitting === item.id;
         return (
           <div
             key={item.id}
-            className="rounded-[var(--radius-md)] border-2 border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_10%,var(--bg-surface))] p-3 space-y-2.5"
+            className="rounded-[var(--radius-md)] border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_8%,var(--bg-surface))] p-3.5 space-y-3"
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-start gap-2 min-w-0">
-                <ShieldAlert className="w-4 h-4 text-[var(--status-danger)] shrink-0 mt-0.5" />
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <ShieldAlert
+                  className="w-4 h-4 text-[var(--status-danger)] shrink-0 mt-0.5"
+                  strokeWidth={1.5}
+                />
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[var(--fg-primary)] flex flex-wrap items-center gap-1.5">
+                  <div className="text-xs font-semibold text-[var(--fg-primary)] flex flex-wrap items-center gap-2">
                     <span>安全护栏拦截 · 等待人类确认</span>
                     <span className="px-1.5 py-0.5 rounded-[var(--radius-sm)] omni-mono text-[11px] bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)]">
                       {item.tool_name}
                     </span>
                   </div>
-                  <p className="text-xs text-[var(--status-warn)] mt-0.5 break-words">
+                  <p className="text-xs text-[var(--status-warn)] mt-1 break-words leading-relaxed">
                     {item.risk_reason}
                   </p>
                 </div>
@@ -60,7 +63,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
               </span>
             </div>
 
-            <pre className="p-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs omni-mono text-[var(--fg-primary)] overflow-x-auto max-h-40 m-0">
+            <pre className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs omni-mono text-[var(--fg-primary)] overflow-x-auto max-h-40 m-0">
               {formatArgs(item.args_json)}
             </pre>
 
@@ -78,17 +81,19 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
                   type="button"
                   disabled={busy}
                   onClick={() => handleDecision(item.id, 'rejected')}
-                  className="px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
                 >
-                  ❌ 拒绝并告诉原因
+                  <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>拒绝并告诉原因</span>
                 </button>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => handleDecision(item.id, 'approved')}
-                  className="px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium border border-[var(--status-warn)] bg-[var(--bg-elevated)] text-[var(--status-warn)] hover:bg-[color-mix(in_srgb,var(--status-warn)_16%,transparent)] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium border border-[var(--status-warn)] bg-[var(--bg-elevated)] text-[var(--status-warn)] hover:bg-[color-mix(in_srgb,var(--status-warn)_16%,transparent)] disabled:opacity-50 cursor-pointer"
                 >
-                  ⚠️ 仅本次放行
+                  <AlertTriangle className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>仅本次放行</span>
                 </button>
               </div>
             </div>

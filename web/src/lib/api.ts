@@ -13,7 +13,9 @@ import type {
   CrossReviewResult,
   ExtensionSummary,
   GatewayEndpoint,
+  GatewayProtocol,
   GeneDefinition,
+  GitDiffResult,
   HandoffDraft,
   HookDefinition,
   LspDiagnostic,
@@ -37,6 +39,8 @@ import type {
   UiMode,
   WorktreeInfo,
 } from '../../../src/types';
+
+export type { GatewayProtocol, GitDiffResult };
 
 export interface TauriDaemonBridge {
   token?: string;
@@ -288,6 +292,20 @@ export const api = {
   deleteSpace(id: string): Promise<{ deleted: boolean; reason?: string }> {
     return requestJson(`/api/spaces/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+
+  getSpaceGitDiff(spaceId: string): Promise<GitDiffResult> {
+    return requestJson<GitDiffResult>(`/api/spaces/${encodeURIComponent(spaceId)}/git-diff`);
+  },
+
+  revertSpaceGitFile(
+    spaceId: string,
+    filePath: string,
+  ): Promise<{ ok: boolean; filePath: string; action: 'checkout' | 'removed' }> {
+    return requestJson(`/api/spaces/${encodeURIComponent(spaceId)}/git-revert`, {
+      method: 'POST',
+      body: JSON.stringify({ filePath }),
     });
   },
 

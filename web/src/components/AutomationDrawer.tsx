@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
+  Check,
   Code2,
   FileCode2,
   GitBranch,
@@ -12,6 +13,7 @@ import {
   Trash2,
   Workflow,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   ExtensionSummary,
@@ -266,48 +268,52 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
   };
 
   const TABS: Array<{ id: AutomationTab; label: string; icon: React.ReactNode }> = [
-    { id: 'worktrees', label: 'Worktrees', icon: <GitBranch className="w-3.5 h-3.5" /> },
-    { id: 'extensions', label: '扩展 /reload', icon: <FileCode2 className="w-3.5 h-3.5" /> },
-    { id: 'hooks', label: '3层 Hooks', icon: <Shield className="w-3.5 h-3.5" /> },
-    { id: 'recipes', label: 'YAML Recipes', icon: <Workflow className="w-3.5 h-3.5" /> },
-    { id: 'script', label: 'Script Mode', icon: <Code2 className="w-3.5 h-3.5" /> },
+    { id: 'worktrees', label: 'Worktrees', icon: <GitBranch className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    { id: 'extensions', label: '扩展 /reload', icon: <FileCode2 className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    { id: 'hooks', label: '3层 Hooks', icon: <Shield className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    { id: 'recipes', label: 'YAML Recipes', icon: <Workflow className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    { id: 'script', label: 'Script Mode', icon: <Code2 className="w-3.5 h-3.5" strokeWidth={1.5} /> },
   ];
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg-canvas)_72%,transparent)] backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Phase 2 隔离、自进化扩展与确定性自动化中心"
     >
       <div className="w-full max-w-3xl h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] text-[var(--fg-primary)] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 shrink-0">
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold truncate">
-              ⚡ 自动化与自进化内核 (Worktrees · /reload · Hooks · Recipes · Script)
-            </h2>
-            <p className="text-[11px] text-[var(--fg-muted)]">
-              Phase 2 并发隔离、进程内热重载扩展与无网沙箱批处理
-            </p>
+        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Zap className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold truncate">
+                自动化与自进化内核 (Worktrees · /reload · Hooks · Recipes · Script)
+              </h2>
+              <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
+                Phase 2 并发隔离、进程内热重载扩展与无网沙箱批处理
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+            aria-label="关闭自动化中心"
+            className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap gap-1.5 shrink-0">
+        <div className="px-5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap gap-1.5 shrink-0">
           {TABS.map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
                 tab === t.id
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
@@ -320,32 +326,32 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
         </div>
 
         {error && (
-          <div className="mx-4 mt-3 px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-xs text-[var(--status-danger)]">
+          <div className="mx-5 mt-3 px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-xs text-[var(--status-danger)]">
             {error}
           </div>
         )}
 
         {/* Tab Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {/* 1. Worktrees */}
           {tab === 'worktrees' && (
-            <div className="space-y-3 text-xs">
-              <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-3.5 text-xs">
+              <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2 flex-1 min-w-[200px]">
                   <input
                     type="text"
                     value={baseBranch}
                     onChange={(e) => setBaseBranch(e.target.value)}
                     placeholder="可选基准分支 (默认当前 HEAD)"
-                    className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono"
+                    className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                   />
                   <button
                     type="button"
                     disabled={busy}
                     onClick={handleCreateWorktree}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-50 cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-50 cursor-pointer shrink-0"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
                     <span>惰性创建隔离 Worktree</span>
                   </button>
                 </div>
@@ -354,15 +360,15 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={handleGcWorktrees}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_12%,transparent)] text-[var(--status-warn)] cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[var(--status-warn)] cursor-pointer shrink-0"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>🧹 配额 GC 清理</span>
+                  <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>配额 GC 清理</span>
                 </button>
               </div>
 
               {gcSummary && (
-                <div className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-ok)] text-[var(--status-ok)]">
+                <div className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-ok)] text-[var(--status-ok)]">
                   {gcSummary}
                 </div>
               )}
@@ -373,11 +379,11 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                   <code className="omni-mono">node_modules</code>。
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {worktrees.map((wt) => (
                     <div
                       key={wt.id}
-                      className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5"
+                      className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold omni-mono text-[var(--accent)]">
@@ -409,7 +415,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
 
           {/* 2. Extensions + /reload + Guide */}
           {tab === 'extensions' && (
-            <div className="space-y-3 text-xs">
+            <div className="space-y-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
@@ -417,8 +423,11 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                   onClick={handleReloadExtensions}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-50 cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                  <span>🔄 一键 /reload 热重载 TS 扩展</span>
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`}
+                    strokeWidth={1.5}
+                  />
+                  <span>一键 /reload 热重载 TS 扩展</span>
                 </button>
 
                 <button
@@ -426,19 +435,19 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                   onClick={handleToggleGuide}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
                 >
-                  <BookOpen className="w-3.5 h-3.5 text-[var(--status-info)]" />
+                  <BookOpen className="w-3.5 h-3.5 text-[var(--status-info)]" strokeWidth={1.5} />
                   <span>{guideOpen ? '收起扩展开发指南' : '查看 SDK 指南 (EXTENSION_API.md)'}</span>
                 </button>
               </div>
 
               {reloadStatus && (
-                <div className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]">
+                <div className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-[var(--status-ok)]">
                   {reloadStatus}
                 </div>
               )}
 
               {guideOpen && (
-                <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] max-h-80 overflow-y-auto">
+                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] max-h-80 overflow-y-auto">
                   <MemoMarkdown content={guideMd || 'Loading guide...'} />
                 </div>
               )}
@@ -450,11 +459,11 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                   <code className="omni-mono">/reload</code> 即可实时生效。
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {extensions.map((ext) => (
                     <div
                       key={ext.id}
-                      className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5"
+                      className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
@@ -513,13 +522,13 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
 
           {/* 3. 3-Layer Hooks */}
           {tab === 'hooks' && (
-            <div className="space-y-3 text-xs">
+            <div className="space-y-3.5 text-xs">
               <form
                 onSubmit={handleAddHook}
-                className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
+                className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
               >
                 <div className="font-semibold text-[var(--fg-primary)]">
-                  + 注册确定性生命周期 Hook
+                  注册确定性生命周期 Hook
                 </div>
                 <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
                   <input
@@ -527,12 +536,12 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                     value={newHookName}
                     onChange={(e) => setNewHookName(e.target.value)}
                     placeholder="Hook 名称 (如: lint-on-edit)"
-                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   <select
                     value={newHookLayer}
                     onChange={(e) => setNewHookLayer(e.target.value as HookLayer)}
-                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                   >
                     <option value="PreToolUse">PreToolUse (工具前拦截)</option>
                     <option value="PostToolUse">PostToolUse (工具后检验)</option>
@@ -543,12 +552,12 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                     value={newHookMatcher}
                     onChange={(e) => setNewHookMatcher(e.target.value)}
                     placeholder="工具正则 Matcher (如: run_shell|write_file)"
-                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono"
+                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                   />
                   <select
                     value={newHookType}
                     onChange={(e) => setNewHookType(e.target.value as HookDefinition['type'])}
-                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                   >
                     <option value="shell">shell 命令</option>
                     <option value="http">http POST 回调</option>
@@ -562,7 +571,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                     value={newHookTarget}
                     onChange={(e) => setNewHookTarget(e.target.value)}
                     placeholder="命令或 URL (如: npm run typecheck)"
-                    className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono"
+                    className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                   />
                   <button
                     type="submit"
@@ -579,11 +588,11 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                   暂未配置确定性 Hooks（也可通过 <code className="omni-mono">.omnikernel/hooks.json</code> 版本化托管）。
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {hooks.map((h) => (
                     <div
                       key={h.id}
-                      className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2"
+                      className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -620,9 +629,10 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleDeleteHook(h.id)}
+                          aria-label={`删除 Hook ${h.name}`}
                           className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
                         </button>
                       </div>
                     </div>
@@ -634,7 +644,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
 
           {/* 4. YAML Recipes */}
           {tab === 'recipes' && (
-            <div className="space-y-3 text-xs">
+            <div className="space-y-3.5 text-xs">
               {recipes.length === 0 ? (
                 <div className="py-10 text-center text-[var(--fg-muted)]">
                   未扫描到 YAML Recipes。在 <code className="omni-mono">.omnikernel/recipes/*.yaml</code>{' '}
@@ -644,7 +654,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                 recipes.map((r) => (
                   <div
                     key={r.id}
-                    className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
+                    className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -655,9 +665,9 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                         type="button"
                         disabled={busy}
                         onClick={() => void handleRunRecipe(r.id)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                       >
-                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
                         <span>执行 Recipe ({r.steps.length} 步)</span>
                       </button>
                     </div>
@@ -679,7 +689,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                                 }))
                               }
                               placeholder={spec.description || spec.default || ''}
-                              className="w-full px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono"
+                              className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                             />
                           </label>
                         ))}
@@ -690,26 +700,40 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
               )}
 
               {recipeResult && (
-                <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
+                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
                   <div className="flex items-center justify-between font-semibold">
                     <span>执行结果: {recipeResult.recipeId}</span>
                     <span
-                      className={
+                      className={`inline-flex items-center gap-1 ${
                         recipeResult.ok ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'
-                      }
+                      }`}
                     >
-                      {recipeResult.ok ? '✓ 全部完成' : '✗ 存在失败步骤'}
+                      {recipeResult.ok ? (
+                        <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      ) : (
+                        <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      )}
+                      <span>{recipeResult.ok ? '全部完成' : '存在失败步骤'}</span>
                     </span>
                   </div>
                   {recipeResult.steps.map((st) => (
                     <div
                       key={st.stepId}
-                      className="p-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-1"
+                      className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-1"
                     >
                       <div className="flex justify-between tabular-nums">
                         <span className="omni-mono font-medium">{st.stepId}</span>
-                        <span className={st.ok ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'}>
-                          {st.ok ? '✓' : '✗'} {st.durationMs}ms
+                        <span
+                          className={`inline-flex items-center gap-1 ${
+                            st.ok ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'
+                          }`}
+                        >
+                          {st.ok ? (
+                            <Check className="w-3 h-3" strokeWidth={1.5} />
+                          ) : (
+                            <X className="w-3 h-3" strokeWidth={1.5} />
+                          )}
+                          <span>{st.durationMs}ms</span>
                         </span>
                       </div>
                       <pre className="omni-mono text-[11px] text-[var(--fg-muted)] whitespace-pre-wrap m-0">
@@ -724,9 +748,9 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
 
           {/* 5. Script Mode Playground */}
           {tab === 'script' && (
-            <div className="space-y-3 text-xs">
-              <div className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] flex items-center gap-2">
-                <Terminal className="w-4 h-4 text-[var(--accent)] shrink-0" />
+            <div className="space-y-3.5 text-xs">
+              <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
                 <span>
                   在隔离 <code className="omni-mono text-[var(--accent)]">node:vm</code> 沙箱中执行编程式工具编排：零网络、零{' '}
                   <code className="omni-mono">fs/process/require</code>，削减 40% 工具往返 Token。
@@ -750,7 +774,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                     step={500}
                     value={scriptTimeoutMs}
                     onChange={(e) => setScriptTimeoutMs(Number(e.target.value))}
-                    className="w-24 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono tabular-nums"
+                    className="w-24 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono tabular-nums focus:outline-none focus:border-[var(--accent)]"
                   />
                 </label>
 
@@ -760,37 +784,42 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                   onClick={handleRunScript}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer"
                 >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>{busy ? '沙箱执行中...' : '▶ 运行 Script Mode'}</span>
+                  <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
+                  <span>{busy ? '沙箱执行中...' : '运行 Script Mode'}</span>
                 </button>
               </div>
 
               {scriptResult && (
-                <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2 tabular-nums">
+                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2 tabular-nums">
                   <div className="flex items-center justify-between">
                     <span
-                      className={`font-semibold ${
+                      className={`inline-flex items-center gap-1 font-semibold ${
                         scriptResult.ok ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'
                       }`}
                     >
-                      {scriptResult.ok ? '✓ 沙箱执行成功' : '✗ 沙箱拦截 / 执行失败'}
+                      {scriptResult.ok ? (
+                        <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      ) : (
+                        <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      )}
+                      <span>{scriptResult.ok ? '沙箱执行成功' : '沙箱拦截 / 执行失败'}</span>
                     </span>
                     <span className="text-[var(--fg-muted)]">
                       {scriptResult.durationMs}ms · {scriptResult.toolCallsCount} tool calls
                     </span>
                   </div>
                   {scriptResult.error && (
-                    <pre className="p-2 rounded bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-[var(--status-danger)] omni-mono whitespace-pre-wrap m-0">
+                    <pre className="p-2.5 rounded bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-[var(--status-danger)] omni-mono whitespace-pre-wrap m-0">
                       {scriptResult.error}
                     </pre>
                   )}
                   {scriptResult.logs.length > 0 && (
-                    <pre className="p-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[var(--fg-muted)] whitespace-pre-wrap m-0">
+                    <pre className="p-2.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[var(--fg-muted)] whitespace-pre-wrap m-0">
                       {scriptResult.logs.join('\n')}
                     </pre>
                   )}
                   {scriptResult.result !== undefined && (
-                    <pre className="p-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[var(--fg-primary)] whitespace-pre-wrap m-0">
+                    <pre className="p-2.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[var(--fg-primary)] whitespace-pre-wrap m-0">
                       {JSON.stringify(scriptResult.result, null, 2)}
                     </pre>
                   )}

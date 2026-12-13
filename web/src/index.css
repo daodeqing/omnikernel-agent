@@ -21,7 +21,8 @@
     background-color: var(--bg-canvas);
     color: var(--fg-primary);
     font-family: var(--font-sans);
-    line-height: 1.5;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    line-height: 1.55;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -42,8 +43,8 @@
   }
 
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
   }
 
   ::-webkit-scrollbar-track {
@@ -51,12 +52,12 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: var(--border-subtle);
+    background: color-mix(in srgb, var(--fg-muted) 22%, transparent);
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: var(--fg-muted);
+    background: color-mix(in srgb, var(--fg-muted) 42%, transparent);
   }
 }
 
@@ -123,4 +124,8 @@
   min-width: 0;
   max-width: 100%;
   overflow-x: hidden;
+}
+
+.omni-card-shadow {
+  box-shadow: var(--shadow-md);
 }

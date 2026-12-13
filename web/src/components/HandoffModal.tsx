@@ -49,7 +49,11 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
   if (!open) return null;
 
   const modelOptions = Array.from(
-    new Set([targetModelId, draft?.suggestedTargetModelId, ...availableModels].filter(Boolean) as string[]),
+    new Set(
+      [targetModelId, draft?.suggestedTargetModelId, ...availableModels].filter(
+        Boolean,
+      ) as string[],
+    ),
   );
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -71,15 +75,15 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-[color-mix(in_srgb,var(--bg-canvas)_72%,transparent)] backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[color-mix(in_srgb,var(--bg-canvas)_74%,transparent)] backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Amp 结构化可编辑交接"
     >
       <div className="w-full max-w-3xl rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
+        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <Handshake className="w-4 h-4 text-[var(--status-info)] shrink-0" />
+            <Handshake className="w-4 h-4 text-[var(--status-info)] shrink-0" strokeWidth={1.5} />
             <h2 className="text-sm font-semibold truncate">
               Amp 可编辑结构化交接 (Editable Handoff)
             </h2>
@@ -92,21 +96,22 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+            aria-label="关闭交接弹窗"
+            className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 flex flex-col overflow-hidden p-4 gap-3">
+        <form onSubmit={handleSubmit} className="flex-1 flex flex-col overflow-hidden p-5 gap-3.5">
           {loading ? (
             <div className="py-12 text-center text-xs text-[var(--fg-muted)]">
               正在提炼当前线程的目标、已完成改动、关键文件与下一步计划...
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-1 min-[640px]:grid-cols-3 gap-2.5 text-xs">
-                <label className="flex flex-col gap-1">
+              <div className="grid grid-cols-1 min-[640px]:grid-cols-3 gap-3 text-xs">
+                <label className="flex flex-col gap-1.5">
                   <span className="text-[var(--fg-muted)]">新线程标题</span>
                   <input
                     type="text"
@@ -117,7 +122,7 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
                   />
                 </label>
 
-                <label className="flex flex-col gap-1">
+                <label className="flex flex-col gap-1.5">
                   <span className="text-[var(--fg-muted)]">跨厂商接力目标模型</span>
                   <select
                     value={targetModelId}
@@ -136,7 +141,7 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
                   </select>
                 </label>
 
-                <label className="flex flex-col gap-1">
+                <label className="flex flex-col gap-1.5">
                   <span className="text-[var(--fg-muted)]">目标工作空间 (Space)</span>
                   <select
                     value={targetSpaceId}
@@ -158,7 +163,7 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
                   {draft.keyFiles.map((file) => (
                     <span
                       key={file}
-                      className="px-1.5 py-0.5 rounded-[var(--radius-sm)] omni-mono bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--fg-primary)]"
+                      className="px-2 py-0.5 rounded-[var(--radius-sm)] omni-mono bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--fg-primary)]"
                     >
                       {file}
                     </span>
@@ -167,7 +172,7 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
               )}
 
               <div className="flex-1 flex flex-col min-h-[220px]">
-                <span className="text-[11px] text-[var(--fg-muted)] mb-1">
+                <span className="text-[11px] text-[var(--fg-muted)] mb-1.5">
                   可直接删改增补 Markdown 交接书（替代黑盒压缩，确保零上下文腐化）：
                 </span>
                 <textarea
@@ -179,21 +184,21 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
             </>
           )}
 
-          <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2">
+          <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+              className="px-3.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={loading || committing || !markdown.trim()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--bg-canvas)] disabled:opacity-40 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--bg-canvas)] hover:opacity-95 disabled:opacity-40 cursor-pointer"
             >
-              <Rocket className="w-3.5 h-3.5" />
-              <span>{committing ? '开启中...' : '🚀 开启洁净新线程'}</span>
+              <Rocket className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>{committing ? '开启中...' : '开启洁净新线程'}</span>
             </button>
           </div>
         </form>

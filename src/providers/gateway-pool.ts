@@ -1,6 +1,6 @@
 import type { AppConfig } from '../config.js';
 import type { OmniDatabase } from '../storage/database.js';
-import type { GatewayEndpoint, ToolCall, ToolDefinition } from '../types.js';
+import type { GatewayEndpoint, GatewayProtocol, ToolCall, ToolDefinition } from '../types.js';
 
 export type ChatContentPart =
   | { type: 'text'; text: string }
@@ -57,6 +57,7 @@ interface RawToolCallAccum {
   id: string;
   name: string;
   rawArguments: string;
+  initialInput?: Record<string, unknown>;
 }
 
 const GATEWAYS_KV_KEY = 'gateways';
@@ -118,6 +119,31 @@ function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
+export function normalizeAnthropicBaseUrl(url: string): string {
+  let clean = normalizeBaseUrl(url);
+  if (clean.endsWith('/messages')) {
+    clean = clean.slice(0, -'/messages'.length);
+  }
+  if (/\/v1$/i.test(clean)) {
+    return clean;
+  }
+  return `${clean}/v1`;
+}
+
+export function resolveEndpointProtocol(
+  ep: Pick<GatewayEndpoint, 'baseUrl' | 'protocol'>,
+  apiKey = '',
+): GatewayProtocol {
+  if (ep.protocol === 'anthropic' || ep.protocol === 'openai') {
+    return ep.protocol;
+  }
+  const lowerUrl = (ep.baseUrl || '').toLowerCase();
+  if (lowerUrl.includes('anthropic.com') || apiKey.trim().startsWith('sk-ant-')) {
+    return 'anthropic';
+  }
+  return 'openai';
+}
+
 function formatOpenAiTool(tool: unknown): unknown {
   if (!tool || typeof tool !== 'object') {
     return tool;
@@ -135,6 +161,37 @@ function formatOpenAiTool(tool: unknown): unknown {
       parameters: def.parameters,
     },
   };
+}
+
+function formatAnthropicTool(tool: unknown): Record<string, unknown> | null {
+  if (!tool || typeof tool !== 'object') {
+    return null;
+  }
+  const obj = tool as Record<string, unknown>;
+  if (obj.type === 'function' && obj.function && typeof obj.function === 'object') {
+    const fn = obj.function as Record<string, unknown>;
+    return {
+      name: String(fn.name ?? ''),
+      description: typeof fn.description === 'string' ? fn.description : '',
+      input_schema:
+        fn.parameters && typeof fn.parameters === 'object'
+          ? fn.parameters
+          : { type: 'object', properties: {} },
+    };
+  }
+  if (typeof obj.name === 'string') {
+    return {
+      name: obj.name,
+      description: typeof obj.description === 'string' ? obj.description : '',
+      input_schema:
+        obj.input_schema && typeof obj.input_schema === 'object'
+          ? obj.input_schema
+          : obj.parameters && typeof obj.parameters === 'object'
+            ? obj.parameters
+            : { type: 'object', properties: {} },
+    };
+  }
+  return null;
 }
 
 function safeParseToolArguments(raw: string): Record<string, unknown> {
@@ -225,6 +282,9 @@ export class GatewayPool {
       id: ep.id?.trim() || `gateway-${idx + 1}`,
       name: ep.name?.trim() || ep.id?.trim() || `Gateway ${idx + 1}`,
       baseUrl: normalizeBaseUrl(ep.baseUrl || ''),
+      ...(ep.protocol === 'anthropic' || ep.protocol === 'openai'
+        ? { protocol: ep.protocol }
+        : {}),
       apiKeys: Array.isArray(ep.apiKeys)
         ? ep.apiKeys.map((k) => k.trim()).filter((k) => k.length > 0)
         : [],
@@ -276,11 +336,20 @@ export class GatewayPool {
         for (const key of keys) {
           const startedAt = Date.now();
           try {
+            const protocol = resolveEndpointProtocol(ep, key);
             const headers: Record<string, string> = {};
-            if (key) {
+            let modelsUrl = `${normalizeBaseUrl(ep.baseUrl)}/models`;
+            if (protocol === 'anthropic') {
+              modelsUrl = `${normalizeAnthropicBaseUrl(ep.baseUrl)}/models`;
+              headers['anthropic-version'] = '2023-06-01';
+              if (key) {
+                headers['x-api-key'] = key;
+              }
+            } else if (key) {
               headers.Authorization = `Bearer ${key}`;
             }
-            const res = await fetch(`${normalizeBaseUrl(ep.baseUrl)}/models`, {
+
+            const res = await fetch(modelsUrl, {
               method: 'GET',
               headers,
               signal: AbortSignal.timeout(4000),
@@ -430,13 +499,15 @@ export class GatewayPool {
 
     let requestedGatewayId = req.gatewayId?.trim() || undefined;
     let effectiveModel = req.model?.trim() || '';
+    let hasExplicitPrefixGateway = false;
 
     // Support explicit "<gatewayId>/<modelId>" prefix ONLY when prefix matches a configured gateway id
     if (effectiveModel.includes('/')) {
       const slashIdx = effectiveModel.indexOf('/');
       const maybeGw = effectiveModel.slice(0, slashIdx);
       if (enabledGateways.some((g) => g.id === maybeGw)) {
-        requestedGatewayId = requestedGatewayId || maybeGw;
+        requestedGatewayId = maybeGw;
+        hasExplicitPrefixGateway = true;
         effectiveModel = effectiveModel.slice(slashIdx + 1);
       }
     }
@@ -445,6 +516,26 @@ export class GatewayPool {
       const pgGw = enabledGateways.find((g) => g.baseUrl === PLAYGROUND_BASE_URL);
       if (pgGw) {
         requestedGatewayId = pgGw.id;
+        hasExplicitPrefixGateway = true;
+      }
+    }
+
+    if (!hasExplicitPrefixGateway && effectiveModel) {
+      const currentTarget = requestedGatewayId
+        ? enabledGateways.find((g) => g.id === requestedGatewayId)
+        : undefined;
+      const targetHasProbedMismatch =
+        !currentTarget ||
+        (Array.isArray(currentTarget.models) &&
+          currentTarget.models.length > 0 &&
+          !currentTarget.models.includes(effectiveModel));
+      if (targetHasProbedMismatch) {
+        const affinityGw = enabledGateways.find(
+          (g) => Array.isArray(g.models) && g.models.includes(effectiveModel),
+        );
+        if (affinityGw) {
+          requestedGatewayId = affinityGw.id;
+        }
       }
     }
 
@@ -471,7 +562,6 @@ export class GatewayPool {
       }
 
       const keys = ep.apiKeys.length > 0 ? ep.apiKeys : [''];
-      const modelToUse = effectiveModel || ep.models?.[0] || 'gpt-4o';
 
       for (let keyIndex = 0; keyIndex < keys.length; keyIndex += 1) {
         if (req.signal?.aborted) {
@@ -479,34 +569,55 @@ export class GatewayPool {
         }
 
         const apiKey = keys[keyIndex] ?? '';
-        const url = `${normalizeBaseUrl(ep.baseUrl)}/chat/completions`;
-        const payload: Record<string, unknown> = {
-          model: modelToUse,
-          messages: req.messages,
-          stream: wantStream,
-        };
-        if (wantStream) {
-          payload.stream_options = { include_usage: true };
-        }
-        if (formattedTools) {
-          payload.tools = formattedTools;
-        }
-        if (typeof req.temperature === 'number') {
-          payload.temperature = req.temperature;
-        }
-        if (typeof req.maxTokens === 'number') {
-          payload.max_tokens = req.maxTokens;
-        }
+        const protocol = resolveEndpointProtocol(ep, apiKey);
+        const modelToUse =
+          effectiveModel ||
+          ep.models?.[0] ||
+          (protocol === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o');
 
-        const startedAt = Date.now();
-        try {
-          const headers: Record<string, string> = {
+        let url: string;
+        let headers: Record<string, string>;
+        let payload: Record<string, unknown>;
+
+        if (protocol === 'anthropic') {
+          url = `${normalizeAnthropicBaseUrl(ep.baseUrl)}/messages`;
+          headers = {
+            'Content-Type': 'application/json',
+            'anthropic-version': '2023-06-01',
+          };
+          if (apiKey) {
+            headers['x-api-key'] = apiKey;
+          }
+          payload = this.buildAnthropicPayload(req, modelToUse, wantStream);
+        } else {
+          url = `${normalizeBaseUrl(ep.baseUrl)}/chat/completions`;
+          headers = {
             'Content-Type': 'application/json',
           };
           if (apiKey) {
             headers.Authorization = `Bearer ${apiKey}`;
           }
+          payload = {
+            model: modelToUse,
+            messages: req.messages,
+            stream: wantStream,
+          };
+          if (wantStream) {
+            payload.stream_options = { include_usage: true };
+          }
+          if (formattedTools) {
+            payload.tools = formattedTools;
+          }
+          if (typeof req.temperature === 'number') {
+            payload.temperature = req.temperature;
+          }
+          if (typeof req.maxTokens === 'number') {
+            payload.max_tokens = req.maxTokens;
+          }
+        }
 
+        const startedAt = Date.now();
+        try {
           const response = await fetch(url, {
             method: 'POST',
             headers,
@@ -536,7 +647,19 @@ export class GatewayPool {
           const contentType = (response.headers.get('content-type') || '').toLowerCase();
           let parsed: CompleteChatResponse;
 
-          if (!wantStream || contentType.includes('application/json')) {
+          if (protocol === 'anthropic') {
+            if (!wantStream || contentType.includes('application/json')) {
+              const json = (await response.json()) as Record<string, unknown>;
+              parsed = this.parseAnthropicJsonCompletion(json, modelToUse, ep.id, req.onDelta);
+            } else {
+              parsed = await this.parseAnthropicSseOrJsonStream(
+                response,
+                modelToUse,
+                ep.id,
+                req.onDelta,
+              );
+            }
+          } else if (!wantStream || contentType.includes('application/json')) {
             const json = (await response.json()) as Record<string, unknown>;
             parsed = this.parseJsonCompletion(json, modelToUse, ep.id, req.onDelta);
           } else {
@@ -719,7 +842,7 @@ export class GatewayPool {
     if (lastMsg?.role === 'tool') {
       const toolOut = this.extractMessageText(lastMsg.content);
       if (toolOut.includes('create_artifact') && availableToolNames.has('create_artifact') && !toolOut.includes('artifactId')) {
-        const artifactHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>OmniKernel Interactive Canvas</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d0f14;color:#e6edf3;font-family:system-ui,sans-serif}.card{width:min(420px,90vw);padding:20px;border-radius:14px;border:1px solid rgba(255,255,255,.12);background:#141821;box-shadow:0 20px 50px rgba(0,0,0,.45)}h1{margin:0 0 8px;font-size:18px;color:#58a6ff}p{margin:0 0 14px;font-size:13px;color:#8b949e}button{padding:8px 14px;border-radius:8px;border:1px solid #58a6ff;background:rgba(88,166,255,.16);color:#e6edf3;cursor:pointer;font-weight:600}.score{font-size:28px;font-weight:700;margin:12px 0;font-variant-numeric:tabular-nums}</style></head><body><div class="card"><h1>OmniKernel 交互微应用沙盒</h1><p>已通过零 Schema ToolSearch 按需加载并实时渲染。点击下方按钮测试交互状态：</p><div class="score" id="count">0</div><button id="btn">⚡ 触发脉冲 +1</button></div><script>let n=0;const c=document.getElementById('count');document.getElementById('btn').onclick=()=>{n+=1;c.textContent=String(n);};</script></body></html>`;
+        const artifactHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>OmniKernel Interactive Canvas</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d0f14;color:#e6edf3;font-family:system-ui,sans-serif}.card{width:min(420px,90vw);padding:20px;border-radius:14px;border:1px solid rgba(255,255,255,.12);background:#141821;box-shadow:0 20px 50px rgba(0,0,0,.45)}h1{margin:0 0 8px;font-size:18px;color:#58a6ff}p{margin:0 0 14px;font-size:13px;color:#8b949e}button{padding:8px 14px;border-radius:8px;border:1px solid #58a6ff;background:rgba(88,166,255,.16);color:#e6edf3;cursor:pointer;font-weight:600}.score{font-size:28px;font-weight:700;margin:12px 0;font-variant-numeric:tabular-nums}</style></head><body><div class="card"><h1>OmniKernel 交互微应用沙盒</h1><p>已通过零 Schema ToolSearch 按需加载并实时渲染。点击下方按钮测试交互状态：</p><div class="score" id="count">0</div><button id="btn">触发脉冲 +1</button></div><script>let n=0;const c=document.getElementById('count');document.getElementById('btn').onclick=()=>{n+=1;c.textContent=String(n);};</script></body></html>`;
         const callArgs = JSON.stringify({
           title: 'OmniKernel Interactive Pulse Card',
           category: 'web',
@@ -862,7 +985,7 @@ export class GatewayPool {
       '  1. 发送「**做一个交互网站画布**」→ 体验 `ToolSearch` 唤醒与右侧 **SEP-1865 实时沙盒** + 截屏对比；',
       '  2. 发送「**写文件测试 Checkpoint**」→ 体验右侧 **±Diff 审查**、`/review` 与秒级 Undo；',
       '  3. 发送「**测试危险命令 rm -rf**」→ 体验 **SafetyGuard 高危熔断审批** 与 `/mobile` 遥控同步；',
-      '  4. 在顶部 ⚙️ 设置中随时探测本地 `8317` / Ollama 或填入真实 API Key 切换生产模型。',
+      '  4. 在顶部「设置」中随时探测本地 `8317` / Ollama 或填入真实 API Key 切换生产模型。',
     ].join('\n');
 
     await streamChunks(reply, '分析用户指令并流式组织清晰响应...');
@@ -1168,6 +1291,534 @@ export class GatewayPool {
         arguments: safeParseToolArguments(acc.rawArguments),
         rawArguments: acc.rawArguments,
       }));
+
+    return {
+      content,
+      ...(reasoningContent ? { reasoningContent } : {}),
+      toolCalls,
+      modelUsed,
+      gatewayId,
+      promptTokens,
+      completionTokens,
+      cachedTokens,
+      ...(finishReason ? { finishReason } : {}),
+    };
+  }
+
+  private buildAnthropicPayload(
+    req: CompleteChatRequest,
+    model: string,
+    wantStream: boolean,
+  ): Record<string, unknown> {
+    const systemParts: string[] = [];
+    const anthropicMessages: Array<{
+      role: 'user' | 'assistant';
+      content: Array<Record<string, unknown>>;
+    }> = [];
+
+    const appendMessageBlocks = (
+      role: 'user' | 'assistant',
+      blocks: Array<Record<string, unknown>>,
+    ) => {
+      if (blocks.length === 0) return;
+      const last = anthropicMessages[anthropicMessages.length - 1];
+      if (last && last.role === role) {
+        last.content.push(...blocks);
+      } else {
+        anthropicMessages.push({ role, content: [...blocks] });
+      }
+    };
+
+    const convertContentParts = (parts: ChatContentPart[]): Array<Record<string, unknown>> => {
+      const blocks: Array<Record<string, unknown>> = [];
+      for (const part of parts) {
+        if (part.type === 'text') {
+          if (part.text) {
+            blocks.push({ type: 'text', text: part.text });
+          }
+        } else if (part.type === 'image_url') {
+          const imgUrl = part.image_url?.url || '';
+          const dataMatch = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(imgUrl);
+          if (dataMatch) {
+            blocks.push({
+              type: 'image',
+              source: {
+                type: 'base64',
+                media_type: dataMatch[1].trim(),
+                data: dataMatch[2].replace(/\s+/g, ''),
+              },
+            });
+          } else if (/^https?:\/\//i.test(imgUrl)) {
+            blocks.push({
+              type: 'image',
+              source: {
+                type: 'url',
+                url: imgUrl,
+              },
+            });
+          }
+        }
+      }
+      return blocks;
+    };
+
+    for (const msg of req.messages) {
+      if (msg.role === 'system') {
+        const sysText =
+          typeof msg.content === 'string' ? msg.content : this.extractMessageText(msg.content);
+        if (sysText.trim()) {
+          systemParts.push(sysText.trim());
+        }
+        continue;
+      }
+
+      if (msg.role === 'user') {
+        if (typeof msg.content === 'string') {
+          appendMessageBlocks('user', [{ type: 'text', text: msg.content || ' ' }]);
+        } else if (Array.isArray(msg.content)) {
+          const blocks = convertContentParts(msg.content);
+          appendMessageBlocks('user', blocks.length > 0 ? blocks : [{ type: 'text', text: ' ' }]);
+        }
+        continue;
+      }
+
+      if (msg.role === 'assistant') {
+        const blocks: Array<Record<string, unknown>> = [];
+        if (typeof msg.content === 'string' && msg.content.length > 0) {
+          blocks.push({ type: 'text', text: msg.content });
+        } else if (Array.isArray(msg.content)) {
+          for (const part of msg.content) {
+            if (part.type === 'text' && part.text) {
+              blocks.push({ type: 'text', text: part.text });
+            }
+          }
+        }
+        if (Array.isArray(msg.tool_calls)) {
+          for (const tc of msg.tool_calls) {
+            blocks.push({
+              type: 'tool_use',
+              id: tc.id,
+              name: tc.function.name,
+              input: safeParseToolArguments(tc.function.arguments),
+            });
+          }
+        }
+        appendMessageBlocks('assistant', blocks);
+        continue;
+      }
+
+      if (msg.role === 'tool') {
+        const toolOut =
+          typeof msg.content === 'string' ? msg.content : this.extractMessageText(msg.content);
+        appendMessageBlocks('user', [
+          {
+            type: 'tool_result',
+            tool_use_id: msg.tool_call_id || 'tool_call',
+            content: toolOut,
+          },
+        ]);
+      }
+    }
+
+    if (anthropicMessages.length === 0) {
+      anthropicMessages.push({
+        role: 'user',
+        content: [{ type: 'text', text: ' ' }],
+      });
+    }
+
+    const anthropicTools =
+      Array.isArray(req.tools) && req.tools.length > 0
+        ? req.tools
+            .map((t) => formatAnthropicTool(t))
+            .filter((t): t is Record<string, unknown> => Boolean(t && t.name))
+        : undefined;
+
+    const payload: Record<string, unknown> = {
+      model,
+      max_tokens: typeof req.maxTokens === 'number' ? req.maxTokens : 4096,
+      messages: anthropicMessages,
+      stream: wantStream,
+    };
+
+    const systemPrompt = systemParts.join('\n\n');
+    if (systemPrompt) {
+      payload.system = systemPrompt;
+    }
+    if (anthropicTools && anthropicTools.length > 0) {
+      payload.tools = anthropicTools;
+    }
+    if (typeof req.temperature === 'number') {
+      payload.temperature = req.temperature;
+    }
+
+    return payload;
+  }
+
+  private parseAnthropicJsonCompletion(
+    data: Record<string, unknown>,
+    fallbackModel: string,
+    gatewayId: string,
+    onDelta?: (d: { text?: string; reasoning?: string }) => void,
+  ): CompleteChatResponse {
+    const modelUsed = typeof data.model === 'string' && data.model ? data.model : fallbackModel;
+    const blocks = Array.isArray(data.content)
+      ? (data.content as Array<Record<string, unknown>>)
+      : [];
+
+    const textParts: string[] = [];
+    const thinkingParts: string[] = [];
+    const toolCalls: ToolCall[] = [];
+
+    for (const block of blocks) {
+      if (!block || typeof block !== 'object') continue;
+      if (block.type === 'text' && typeof block.text === 'string') {
+        textParts.push(block.text);
+      } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+        thinkingParts.push(block.thinking);
+      } else if (block.type === 'tool_use') {
+        const args =
+          block.input && typeof block.input === 'object' && !Array.isArray(block.input)
+            ? (block.input as Record<string, unknown>)
+            : {};
+        const rawArguments = JSON.stringify(args);
+        toolCalls.push({
+          id:
+            typeof block.id === 'string' && block.id
+              ? block.id
+              : `toolu_${toolCalls.length + 1}`,
+          name: typeof block.name === 'string' ? block.name : '',
+          arguments: args,
+          rawArguments,
+        });
+      }
+    }
+
+    const content = textParts.join('');
+    const reasoningRaw = thinkingParts.join('');
+
+    if (reasoningRaw && onDelta) {
+      onDelta({ reasoning: reasoningRaw });
+    }
+    if (content && onDelta) {
+      onDelta({ text: content });
+    }
+
+    const usage = (data.usage as Record<string, unknown> | undefined) ?? {};
+    const baseIn = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0;
+    const cacheRead =
+      typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0;
+    const cacheCreate =
+      typeof usage.cache_creation_input_tokens === 'number'
+        ? usage.cache_creation_input_tokens
+        : 0;
+    const promptTokens = baseIn + cacheRead + cacheCreate;
+    const completionTokens = typeof usage.output_tokens === 'number' ? usage.output_tokens : 0;
+    const cachedTokens = cacheRead;
+
+    const rawStop = typeof data.stop_reason === 'string' ? data.stop_reason : undefined;
+    const finishReason =
+      rawStop === 'tool_use' ? 'tool_calls' : rawStop === 'end_turn' ? 'stop' : rawStop;
+
+    return {
+      content,
+      ...(reasoningRaw ? { reasoningContent: reasoningRaw } : {}),
+      toolCalls,
+      modelUsed,
+      gatewayId,
+      promptTokens,
+      completionTokens,
+      cachedTokens,
+      ...(finishReason ? { finishReason } : {}),
+    };
+  }
+
+  private async parseAnthropicSseOrJsonStream(
+    response: Response,
+    fallbackModel: string,
+    gatewayId: string,
+    onDelta?: (d: { text?: string; reasoning?: string }) => void,
+  ): Promise<CompleteChatResponse> {
+    if (!response.body) {
+      const text = await response.text();
+      if (text.trim().startsWith('{')) {
+        return this.parseAnthropicJsonCompletion(
+          JSON.parse(text) as Record<string, unknown>,
+          fallbackModel,
+          gatewayId,
+          onDelta,
+        );
+      }
+      return {
+        content: text,
+        toolCalls: [],
+        modelUsed: fallbackModel,
+        gatewayId,
+        promptTokens: 0,
+        completionTokens: 0,
+        cachedTokens: 0,
+      };
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let lineBuffer = '';
+    let rawNonSseBody = '';
+    let detectedJson = false;
+    let sawSseLine = false;
+    let currentEventName = '';
+
+    let content = '';
+    let reasoningContent = '';
+    let modelUsed = fallbackModel;
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let cachedTokens = 0;
+    let finishReason: string | undefined;
+    const toolAccum = new Map<number, RawToolCallAccum>();
+
+    const processLine = (rawLine: string): boolean => {
+      const line = rawLine.trim();
+      if (!line) {
+        currentEventName = '';
+        return false;
+      }
+
+      if (
+        !sawSseLine &&
+        !line.startsWith('data:') &&
+        !line.startsWith(':') &&
+        !line.startsWith('event:') &&
+        line.startsWith('{')
+      ) {
+        detectedJson = true;
+        return false;
+      }
+
+      if (line.startsWith('event:')) {
+        sawSseLine = true;
+        currentEventName = line.slice(6).trim();
+        return false;
+      }
+
+      if (line.startsWith(':') || line.startsWith('id:') || line.startsWith('retry:')) {
+        sawSseLine = true;
+        return false;
+      }
+
+      if (!line.startsWith('data:')) {
+        return false;
+      }
+
+      sawSseLine = true;
+      const dataStr = line.slice(5).trim();
+      if (!dataStr) return false;
+      if (dataStr === '[DONE]') {
+        return true;
+      }
+
+      let chunk: Record<string, unknown>;
+      try {
+        chunk = JSON.parse(dataStr) as Record<string, unknown>;
+      } catch {
+        return false;
+      }
+
+      const eventType =
+        (typeof chunk.type === 'string' && chunk.type ? chunk.type : currentEventName) || '';
+      currentEventName = '';
+
+      if (eventType === 'ping' || eventType === 'content_block_stop') {
+        return false;
+      }
+
+      if (eventType === 'error') {
+        const errObj = (chunk.error as Record<string, unknown> | undefined) ?? chunk;
+        const msg =
+          typeof errObj.message === 'string' ? errObj.message : JSON.stringify(errObj);
+        throw new Error(`Anthropic stream error: ${msg}`);
+      }
+
+      if (eventType === 'message_start') {
+        const message = (chunk.message as Record<string, unknown> | undefined) ?? {};
+        if (typeof message.model === 'string' && message.model) {
+          modelUsed = message.model;
+        }
+        if (message.usage && typeof message.usage === 'object') {
+          const u = message.usage as Record<string, unknown>;
+          const baseIn = typeof u.input_tokens === 'number' ? u.input_tokens : 0;
+          const cacheRead =
+            typeof u.cache_read_input_tokens === 'number' ? u.cache_read_input_tokens : 0;
+          const cacheCreate =
+            typeof u.cache_creation_input_tokens === 'number' ? u.cache_creation_input_tokens : 0;
+          promptTokens = baseIn + cacheRead + cacheCreate;
+          cachedTokens = cacheRead;
+          if (typeof u.output_tokens === 'number') {
+            completionTokens = u.output_tokens;
+          }
+        }
+        return false;
+      }
+
+      if (eventType === 'content_block_start') {
+        const index = typeof chunk.index === 'number' ? chunk.index : 0;
+        const block = chunk.content_block as Record<string, unknown> | undefined;
+        if (!block || typeof block !== 'object') return false;
+
+        if (block.type === 'tool_use') {
+          const initialInput =
+            block.input &&
+            typeof block.input === 'object' &&
+            !Array.isArray(block.input) &&
+            Object.keys(block.input as Record<string, unknown>).length > 0
+              ? (block.input as Record<string, unknown>)
+              : undefined;
+          toolAccum.set(index, {
+            id: typeof block.id === 'string' && block.id ? block.id : `toolu_${index + 1}`,
+            name: typeof block.name === 'string' ? block.name : '',
+            rawArguments: '',
+            ...(initialInput ? { initialInput } : {}),
+          });
+        } else if (block.type === 'text' && typeof block.text === 'string' && block.text.length > 0) {
+          content += block.text;
+          onDelta?.({ text: block.text });
+        } else if (
+          block.type === 'thinking' &&
+          typeof block.thinking === 'string' &&
+          block.thinking.length > 0
+        ) {
+          reasoningContent += block.thinking;
+          onDelta?.({ reasoning: block.thinking });
+        }
+        return false;
+      }
+
+      if (eventType === 'content_block_delta') {
+        const index = typeof chunk.index === 'number' ? chunk.index : 0;
+        const delta = chunk.delta as Record<string, unknown> | undefined;
+        if (!delta || typeof delta !== 'object') return false;
+
+        if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text.length > 0) {
+          content += delta.text;
+          onDelta?.({ text: delta.text });
+        } else if (
+          delta.type === 'thinking_delta' &&
+          typeof delta.thinking === 'string' &&
+          delta.thinking.length > 0
+        ) {
+          reasoningContent += delta.thinking;
+          onDelta?.({ reasoning: delta.thinking });
+        } else if (
+          delta.type === 'input_json_delta' &&
+          typeof delta.partial_json === 'string'
+        ) {
+          const existing = toolAccum.get(index) ?? {
+            id: `toolu_${index + 1}`,
+            name: '',
+            rawArguments: '',
+          };
+          existing.rawArguments += delta.partial_json;
+          toolAccum.set(index, existing);
+        }
+        return false;
+      }
+
+      if (eventType === 'message_delta') {
+        const delta = chunk.delta as Record<string, unknown> | undefined;
+        if (delta && typeof delta.stop_reason === 'string' && delta.stop_reason) {
+          finishReason =
+            delta.stop_reason === 'tool_use'
+              ? 'tool_calls'
+              : delta.stop_reason === 'end_turn'
+                ? 'stop'
+                : delta.stop_reason;
+        }
+        if (chunk.usage && typeof chunk.usage === 'object') {
+          const u = chunk.usage as Record<string, unknown>;
+          if (typeof u.output_tokens === 'number') {
+            completionTokens = u.output_tokens;
+          }
+          if (typeof u.input_tokens === 'number' && u.input_tokens > 0) {
+            const cacheRead =
+              typeof u.cache_read_input_tokens === 'number' ? u.cache_read_input_tokens : cachedTokens;
+            const cacheCreate =
+              typeof u.cache_creation_input_tokens === 'number' ? u.cache_creation_input_tokens : 0;
+            promptTokens = u.input_tokens + cacheRead + cacheCreate;
+            cachedTokens = cacheRead;
+          }
+        }
+        return false;
+      }
+
+      if (eventType === 'message_stop') {
+        return true;
+      }
+
+      return false;
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          const tail = decoder.decode();
+          if (tail) {
+            rawNonSseBody += tail;
+            lineBuffer += tail;
+          }
+          break;
+        }
+        const chunkText = decoder.decode(value, { stream: true });
+        rawNonSseBody += chunkText;
+        lineBuffer += chunkText;
+
+        const lines = lineBuffer.split(/\r?\n/);
+        lineBuffer = lines.pop() ?? '';
+        let finished = false;
+        for (const line of lines) {
+          if (processLine(line)) {
+            finished = true;
+            break;
+          }
+          if (detectedJson) {
+            break;
+          }
+        }
+        if (finished) {
+          break;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (detectedJson && !sawSseLine) {
+      const json = JSON.parse(rawNonSseBody.trim()) as Record<string, unknown>;
+      return this.parseAnthropicJsonCompletion(json, fallbackModel, gatewayId, onDelta);
+    }
+
+    if (lineBuffer.trim()) {
+      processLine(lineBuffer);
+    }
+
+    const toolCalls: ToolCall[] = [...toolAccum.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([, acc]) => {
+        if (!acc.rawArguments.trim() && acc.initialInput) {
+          return {
+            id: acc.id,
+            name: acc.name,
+            arguments: acc.initialInput,
+            rawArguments: JSON.stringify(acc.initialInput),
+          };
+        }
+        return {
+          id: acc.id,
+          name: acc.name,
+          arguments: safeParseToolArguments(acc.rawArguments),
+          rawArguments: acc.rawArguments,
+        };
+      });
 
     return {
       content,

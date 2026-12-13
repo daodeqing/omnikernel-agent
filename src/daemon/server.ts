@@ -22,6 +22,11 @@ import {
   PLAYGROUND_MODELS,
 } from '../providers/gateway-pool.js';
 import { RecipeEngine } from '../recipes/recipe-engine.js';
+import {
+  GitDiffError,
+  getWorkspaceGitDiff,
+  revertWorkspaceGitFile,
+} from '../runtime/git-diff.js';
 import { HookManager } from '../runtime/hook-manager.js';
 import { OmarchyThemeWatcher } from '../runtime/omarchy-theme.js';
 import { PiiRedactor } from '../runtime/pii-redactor.js';
@@ -657,6 +662,52 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         throw new HttpRequestError(400, result.reason || `Unable to delete space: ${spaceId}`);
       }
       sendJson(res, 200, result);
+      return;
+    }
+
+    // GET /api/spaces/:id/git-diff
+    if (
+      method === 'GET' &&
+      segments.length === 4 &&
+      segments[1] === 'spaces' &&
+      segments[3] === 'git-diff'
+    ) {
+      const spaceId = segments[2];
+      const space = db.getSpace(spaceId);
+      if (!space) {
+        throw new HttpRequestError(404, `Space not found: ${spaceId}`);
+      }
+      const diff = await getWorkspaceGitDiff(space.workspace_path);
+      sendJson(res, 200, diff);
+      return;
+    }
+
+    // POST /api/spaces/:id/git-revert
+    if (
+      method === 'POST' &&
+      segments.length === 4 &&
+      segments[1] === 'spaces' &&
+      segments[3] === 'git-revert'
+    ) {
+      const spaceId = segments[2];
+      const space = db.getSpace(spaceId);
+      if (!space) {
+        throw new HttpRequestError(404, `Space not found: ${spaceId}`);
+      }
+      const body = await readJsonBody(req);
+      const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : '';
+      if (!filePath) {
+        throw new HttpRequestError(400, 'filePath is required');
+      }
+      try {
+        const result = await revertWorkspaceGitFile(space.workspace_path, filePath);
+        sendJson(res, 200, result);
+      } catch (err) {
+        if (err instanceof GitDiffError) {
+          throw new HttpRequestError(err.status, err.message);
+        }
+        throw err;
+      }
       return;
     }
 
@@ -2318,7 +2369,15 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
           sendWsEvent(ws, event);
           return;
         }
-        if (event.type === 'extension.reloaded' || event.type === 'worktree.updated') {
+        const isArenaEvent =
+          event.type === 'arena.started' ||
+          event.type === 'arena.delta' ||
+          event.type === 'arena.candidate_done';
+        if (
+          event.type === 'extension.reloaded' ||
+          event.type === 'worktree.updated' ||
+          (isArenaEvent && (!state.sessionId || event.sessionId === 'global'))
+        ) {
           if (state.sessionId && event.sessionId === state.sessionId) {
             if (event.seq <= state.lastSentSeq) {
               return;
