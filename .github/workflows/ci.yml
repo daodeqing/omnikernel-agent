@@ -1,0 +1,76 @@
+name: CI — Build & Verify OmniKernel
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Build & Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check blueprint integrity
+        shell: bash
+        run: |
+          test -f AGENTS.md
+          test -f docs/IMPLEMENTATION_PLAN.md
+          test -f docs/ARCHITECTURE_SPECS.md
+          test -f docs/UI_DESIGN_SPEC.md
+          test -f docs/CLIENT_BENCHMARK_MATRIX.md
+          test -f docs/TASKS.md
+          echo "Blueprint & contract files verified."
+
+      - name: Detect application source
+        id: detect
+        shell: bash
+        run: |
+          if [ -f package.json ]; then
+            echo "has_app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app=false" >> "$GITHUB_OUTPUT"
+            echo "Blueprint-only commit detected; Node/Vite build will activate automatically once Phase 1 code lands."
+          fi
+
+      - name: Setup Node.js 24
+        if: steps.detect.outputs.has_app == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install root & web dependencies
+        if: steps.detect.outputs.has_app == 'true'
+        shell: bash
+        run: |
+          npm install
+          if [ -f web/package.json ]; then
+            npm --prefix web install
+          fi
+
+      - name: Typecheck
+        if: steps.detect.outputs.has_app == 'true'
+        shell: bash
+        run: npm run typecheck
+
+      - name: Build Daemon & Web UI
+        if: steps.detect.outputs.has_app == 'true'
+        shell: bash
+        run: npm run build
+
+      - name: Run Phase 1 Automated Verification Suite
+        if: steps.detect.outputs.has_app == 'true'
+        shell: bash
+        run: |
+          if [ -f scripts/verify-phase1.mjs ]; then
+            node scripts/verify-phase1.mjs
+          fi
