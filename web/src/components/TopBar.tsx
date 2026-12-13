@@ -3,6 +3,7 @@ import {
   ChevronDown,
   Cpu,
   Dna,
+  Globe,
   LayoutPanelLeft,
   PanelRight,
   Plus,
@@ -36,6 +37,7 @@ export interface TopBarProps {
   genes: GeneDefinition[];
   onOpenGenes: () => void;
   onOpenAutomation: () => void;
+  onOpenEcosystem: () => void;
   onOpenMobileQr: () => void;
   onOpenSettings: () => void;
   coldStart: ColdStartBreakdown;
@@ -67,6 +69,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   genes,
   onOpenGenes,
   onOpenAutomation,
+  onOpenEcosystem,
   onOpenMobileQr,
   onOpenSettings,
   coldStart,
@@ -307,6 +310,16 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Workflow className="w-3.5 h-3.5 text-[var(--accent)]" />
           <span className="hidden min-[960px]:inline">自动化</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenEcosystem}
+          title="Phase 3 开放生态中心 (ACP Workers / 按需 LSP / 本地透明 RAG)"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)] cursor-pointer shrink-0"
+        >
+          <Globe className="w-3.5 h-3.5 text-[var(--status-ok)]" />
+          <span className="hidden min-[1024px]:inline">生态</span>
         </button>
       </div>
 

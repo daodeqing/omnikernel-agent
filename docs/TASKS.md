@@ -70,6 +70,6 @@
 
 ## Phase 3：开放生态互联与按需重装能力
 
-- [ ] **ACP（Agent Client Protocol）外部 Worker 接入槽**：统一编排本机已装的 Claude Code / Codex / OpenCode CLI
-- [ ] **按需唤醒 + 闲置 3 分钟自动休眠的 LSP 诊断自纠错闭环**（根治常驻吃 1.2GB 内存痛点）
-- [ ] **本地透明分块 RAG 调试器**（支持 PDF/Markdown 溯源引用与分块可视化，默认休眠占 0 内存）
+- [x] **ACP（Agent Client Protocol）外部 Worker 接入槽**：统一编排本机已装的 Claude Code / Codex / OpenCode CLI
+- [x] **按需唤醒 + 闲置 3 分钟自动休眠的 LSP 诊断自纠错闭环**（根治常驻吃 1.2GB 内存痛点）
+- [x] **本地透明分块 RAG 调试器**（支持 PDF/Markdown 溯源引用与分块可视化，默认休眠占 0 内存）

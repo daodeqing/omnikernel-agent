@@ -6,6 +6,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { type AppConfig, ensureDaemonToken, loadConfig } from '../config.js';
+import { AcpManager } from '../ecosystem/acp-adapter.js';
+import { LocalRagEngine } from '../ecosystem/local-rag.js';
+import { LspManager } from '../ecosystem/lsp-manager.js';
 import { ExtensionManager } from '../extensions/extension-manager.js';
 import { GeneCatalog } from '../genes/gene-catalog.js';
 import { Orchestrator } from '../genes/orchestrator.js';
@@ -25,6 +28,7 @@ import { WorktreeManager } from '../runtime/worktree-manager.js';
 import { OmniDatabase } from '../storage/database.js';
 import { SessionTree } from '../storage/session-tree.js';
 import type {
+  AcpWorkerInfo,
   AppSettings,
   ApprovalStatus,
   ArenaRunRequest,
@@ -410,10 +414,25 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     emitEvent,
   });
 
+  const lspIdleRaw = process.env.OMNIKERNEL_LSP_IDLE_MS?.trim();
+  const lspIdleMs =
+    lspIdleRaw && Number.isFinite(Number(lspIdleRaw)) && Number(lspIdleRaw) > 0
+      ? Number(lspIdleRaw)
+      : undefined;
+  const acpManager = new AcpManager(db);
+  const lspManager = new LspManager({
+    workspaceDir: config.workspaceDir,
+    ...(lspIdleMs !== undefined ? { idleSleepMs: lspIdleMs } : {}),
+  });
+  const ragEngine = new LocalRagEngine(config.dataDir);
+
   toolRegistry.setRecipeEngine(recipeEngine);
   toolRegistry.setScriptSandbox(scriptSandbox);
   toolRegistry.setWorktreeManager(worktreeManager);
   toolRegistry.setExtensionManager(extensionManager);
+  toolRegistry.setAcpManager(acpManager);
+  toolRegistry.setLspManager(lspManager);
+  toolRegistry.setRagEngine(ragEngine);
 
   agentLoop.setHookManager(hookManager);
   agentLoop.setExtensionHooks(extensionManager);
@@ -1550,6 +1569,195 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       return;
     }
 
+    // --- Phase 3: ACP External Workers, On-Demand LSP, Transparent Local RAG ---
+
+    // GET /api/acp/workers
+    if (method === 'GET' && pathname === '/api/acp/workers') {
+      sendJson(res, 200, { workers: acpManager.listWorkers() });
+      return;
+    }
+
+    // POST /api/acp/workers
+    if (method === 'POST' && pathname === '/api/acp/workers') {
+      const body = await readJsonBody(req);
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      const command = typeof body.command === 'string' ? body.command.trim() : '';
+      if (!name || !command) {
+        throw new HttpRequestError(400, 'Both name and command are required');
+      }
+      const worker = acpManager.registerWorker({
+        ...(typeof body.id === 'string' && body.id.trim() ? { id: body.id.trim() } : {}),
+        name,
+        ...(typeof body.provider === 'string' && body.provider.trim()
+          ? { provider: body.provider.trim() as AcpWorkerInfo['provider'] }
+          : {}),
+        command,
+        ...(Array.isArray(body.args)
+          ? { args: body.args.map((a) => String(a)) }
+          : {}),
+      });
+      sendJson(res, 201, worker);
+      return;
+    }
+
+    // POST /api/acp/workers/detect
+    if (method === 'POST' && pathname === '/api/acp/workers/detect') {
+      const workers = await acpManager.detectWorkers();
+      sendJson(res, 200, { workers });
+      return;
+    }
+
+    // DELETE /api/acp/workers/:id
+    if (
+      method === 'DELETE' &&
+      segments.length === 4 &&
+      segments[1] === 'acp' &&
+      segments[2] === 'workers'
+    ) {
+      const workerId = segments[3];
+      sendJson(res, 200, { removed: acpManager.removeWorker(workerId) });
+      return;
+    }
+
+    // POST /api/acp/workers/:id/prompt
+    if (
+      method === 'POST' &&
+      segments.length === 5 &&
+      segments[1] === 'acp' &&
+      segments[2] === 'workers' &&
+      segments[4] === 'prompt'
+    ) {
+      const workerId = segments[3];
+      const body = await readJsonBody(req);
+      const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+      if (!prompt.trim()) {
+        throw new HttpRequestError(400, 'prompt is required');
+      }
+      const sessionId =
+        typeof body.sessionId === 'string' && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : undefined;
+      const workspaceDir =
+        typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+          ? path.resolve(body.workspaceDir.trim())
+          : typeof body.cwd === 'string' && body.cwd.trim()
+            ? path.resolve(body.cwd.trim())
+            : resolveWorkspaceDir(sessionId);
+      const timeoutMs =
+        typeof body.timeoutMs === 'number' && body.timeoutMs > 0 ? body.timeoutMs : undefined;
+
+      const startedAt = Date.now();
+      const result = await acpManager.promptWorker(workerId, prompt, {
+        sessionId,
+        workspaceDir,
+        timeoutMs,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        workerId: result.workerId,
+        sessionId: result.sessionId,
+        output: result.output,
+        notifications: result.notifications,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+      });
+      return;
+    }
+
+    // GET /api/lsp/status
+    if (method === 'GET' && pathname === '/api/lsp/status') {
+      sendJson(res, 200, lspManager.getStatus());
+      return;
+    }
+
+    // POST /api/lsp/diagnose
+    if (method === 'POST' && pathname === '/api/lsp/diagnose') {
+      const body = await readJsonBody(req);
+      const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : '';
+      if (!filePath) {
+        throw new HttpRequestError(400, 'filePath is required');
+      }
+      const sessionId =
+        typeof body.sessionId === 'string' && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : undefined;
+      const workspaceDir =
+        typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+          ? path.resolve(body.workspaceDir.trim())
+          : resolveWorkspaceDir(sessionId);
+
+      const diagResult = await lspManager.diagnose(filePath, workspaceDir);
+      sendJson(res, 200, diagResult);
+      return;
+    }
+
+    // POST /api/lsp/sleep
+    if (method === 'POST' && pathname === '/api/lsp/sleep') {
+      const status = await lspManager.sleep();
+      sendJson(res, 200, status);
+      return;
+    }
+
+    // GET /api/rag/status
+    if (method === 'GET' && pathname === '/api/rag/status') {
+      sendJson(res, 200, ragEngine.getStatus());
+      return;
+    }
+
+    // POST /api/rag/index
+    if (method === 'POST' && pathname === '/api/rag/index') {
+      const body = await readJsonBody(req);
+      const sessionId =
+        typeof body.sessionId === 'string' && body.sessionId.trim()
+          ? body.sessionId.trim()
+          : undefined;
+      const dirPath =
+        typeof body.dirPath === 'string' && body.dirPath.trim()
+          ? path.resolve(body.dirPath.trim())
+          : typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+            ? path.resolve(body.workspaceDir.trim())
+            : resolveWorkspaceDir(sessionId);
+      const maxFiles =
+        typeof body.maxFiles === 'number' && body.maxFiles > 0 ? body.maxFiles : undefined;
+      const extensions = Array.isArray(body.extensions)
+        ? body.extensions.filter((e): e is string => typeof e === 'string')
+        : undefined;
+
+      const status = await ragEngine.indexDirectory(dirPath, { maxFiles, extensions });
+      sendJson(res, 200, status);
+      return;
+    }
+
+    // POST /api/rag/query
+    if (method === 'POST' && pathname === '/api/rag/query') {
+      const body = await readJsonBody(req);
+      const query = typeof body.query === 'string' ? body.query : '';
+      if (!query.trim()) {
+        throw new HttpRequestError(400, 'query is required');
+      }
+      const topK = typeof body.topK === 'number' && body.topK > 0 ? body.topK : 5;
+      sendJson(res, 200, ragEngine.query(query, topK));
+      return;
+    }
+
+    // GET /api/rag/chunks
+    if (method === 'GET' && pathname === '/api/rag/chunks') {
+      const rawLimit = Number(url.searchParams.get('limit') ?? '50');
+      const rawOffset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 50;
+      const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+      sendJson(res, 200, {
+        chunks: ragEngine.listChunks(limit, offset),
+        total: ragEngine.getStatus().chunksCount,
+      });
+      return;
+    }
+
+    // POST /api/rag/sleep
+    if (method === 'POST' && pathname === '/api/rag/sleep') {
+      sendJson(res, 200, ragEngine.sleep());
+      return;
+    }
+
     throw new HttpRequestError(404, `API endpoint not found: ${method} ${pathname}`);
   }
 
@@ -1944,6 +2152,14 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     isStopped = true;
 
     omarchyWatcher.stop();
+    await acpManager.stopAll().catch(() => {});
+    await lspManager.sleep().catch(() => {});
+    try {
+      ragEngine.sleep();
+    } catch {
+      // ignore
+    }
+
     try {
       safetyGuard.rejectAllPending('Daemon stopping');
     } catch {
@@ -2006,6 +2222,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     scriptSandbox,
     extensionManager,
     recipeEngine,
+    acpManager,
+    lspManager,
+    ragEngine,
     start,
     stop,
   };

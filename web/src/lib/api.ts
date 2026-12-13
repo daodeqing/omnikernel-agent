@@ -1,4 +1,5 @@
 import type {
+  AcpWorkerInfo,
   AppSettings,
   ApprovalRecord,
   ArenaRunRequest,
@@ -14,12 +15,17 @@ import type {
   GeneDefinition,
   HandoffDraft,
   HookDefinition,
+  LspDiagnostic,
+  LspStatus,
   MessageRecord,
   ModelRole,
   ModelRoutingConfig,
   PermissionMode,
   PlanProposal,
   QueuedMessage,
+  RagChunk,
+  RagQueryResult,
+  RagStatus,
   RecipeRunResult,
   RecipeSummary,
   ScriptRunResult,
@@ -720,5 +726,140 @@ export const api = {
       return res;
     }
     return unwrapField<ScriptRunResult>(res, 'data');
+  },
+
+  // --- Phase 3: ACP External Workers, On-Demand LSP, Transparent Local RAG ---
+
+  async listAcpWorkers(): Promise<AcpWorkerInfo[]> {
+    const res = await requestJson<AcpWorkerInfo[] | { workers: AcpWorkerInfo[] }>(
+      '/api/acp/workers',
+    );
+    return unwrapField<AcpWorkerInfo[]>(res, 'workers');
+  },
+
+  async detectAcpWorkers(): Promise<AcpWorkerInfo[]> {
+    const res = await requestJson<AcpWorkerInfo[] | { workers: AcpWorkerInfo[] }>(
+      '/api/acp/workers/detect',
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+    return unwrapField<AcpWorkerInfo[]>(res, 'workers');
+  },
+
+  async registerAcpWorker(input: {
+    id?: string;
+    name: string;
+    provider?: AcpWorkerInfo['provider'];
+    command: string;
+    args?: string[];
+  }): Promise<AcpWorkerInfo> {
+    const res = await requestJson<AcpWorkerInfo | { worker: AcpWorkerInfo }>(
+      '/api/acp/workers',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return unwrapField<AcpWorkerInfo>(res, 'worker');
+  },
+
+  removeAcpWorker(workerId: string): Promise<{ removed: boolean }> {
+    return requestJson(`/api/acp/workers/${encodeURIComponent(workerId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  promptAcpWorker(
+    workerId: string,
+    input: { prompt: string; cwd?: string; timeoutMs?: number },
+  ): Promise<{
+    ok: boolean;
+    output: string;
+    sessionId?: string;
+    error?: string;
+    latencyMs?: number;
+  }> {
+    return requestJson(`/api/acp/workers/${encodeURIComponent(workerId)}/prompt`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async getLspStatus(): Promise<LspStatus> {
+    const res = await requestJson<LspStatus | { status: LspStatus }>('/api/lsp/status');
+    if (res && typeof res === 'object' && 'servers' in res && 'active' in res) {
+      return res;
+    }
+    return unwrapField<LspStatus>(res, 'status');
+  },
+
+  diagnoseFile(input: {
+    filePath: string;
+    workspaceDir?: string;
+  }): Promise<{ diagnostics: LspDiagnostic[]; formatted: string; status: LspStatus }> {
+    return requestJson('/api/lsp/diagnose', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async sleepLsp(): Promise<LspStatus> {
+    const res = await requestJson<LspStatus | { status: LspStatus }>('/api/lsp/sleep', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (res && typeof res === 'object' && 'servers' in res && 'active' in res) {
+      return res;
+    }
+    return unwrapField<LspStatus>(res, 'status');
+  },
+
+  async getRagStatus(): Promise<RagStatus> {
+    const res = await requestJson<RagStatus | { status: RagStatus }>('/api/rag/status');
+    if (res && typeof res === 'object' && 'documentsCount' in res && 'chunksCount' in res) {
+      return res;
+    }
+    return unwrapField<RagStatus>(res, 'status');
+  },
+
+  async indexRagDirectory(input: {
+    dirPath?: string;
+    workspaceDir?: string;
+  } = {}): Promise<RagStatus> {
+    const res = await requestJson<RagStatus | { status: RagStatus }>('/api/rag/index', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    if (res && typeof res === 'object' && 'documentsCount' in res && 'chunksCount' in res) {
+      return res;
+    }
+    return unwrapField<RagStatus>(res, 'status');
+  },
+
+  queryRag(input: { query: string; topK?: number }): Promise<RagQueryResult> {
+    return requestJson('/api/rag/query', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listRagChunks(
+    limit = 20,
+    offset = 0,
+  ): Promise<{ chunks: RagChunk[]; total?: number }> {
+    return requestJson(`/api/rag/chunks?limit=${limit}&offset=${offset}`);
+  },
+
+  async sleepRag(): Promise<RagStatus> {
+    const res = await requestJson<RagStatus | { status: RagStatus }>('/api/rag/sleep', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (res && typeof res === 'object' && 'documentsCount' in res && 'chunksCount' in res) {
+      return res;
+    }
+    return unwrapField<RagStatus>(res, 'status');
   },
 };

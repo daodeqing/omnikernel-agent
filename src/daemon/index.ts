@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ensureDaemonToken, loadConfig } from '../config.js';
+import { AcpManager } from '../ecosystem/acp-adapter.js';
+import { LocalRagEngine } from '../ecosystem/local-rag.js';
+import { LspManager } from '../ecosystem/lsp-manager.js';
 import { ExtensionManager } from '../extensions/extension-manager.js';
 import { RecipeEngine } from '../recipes/recipe-engine.js';
 import { HookManager } from '../runtime/hook-manager.js';
@@ -25,6 +28,9 @@ export {
   ScriptSandbox,
   ExtensionManager,
   RecipeEngine,
+  AcpManager,
+  LspManager,
+  LocalRagEngine,
 };
 
 function isCliEntrypoint(): boolean {

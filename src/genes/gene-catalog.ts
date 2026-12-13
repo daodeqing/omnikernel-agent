@@ -198,6 +198,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     enabled: true,
     lazy: true,
     tokenCost: 0,
+    tools: ['acp_dispatch'],
     phase: 3,
   },
   {
@@ -209,6 +210,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     enabled: true,
     lazy: true,
     tokenCost: 0,
+    tools: ['lsp_diagnose'],
     phase: 3,
   },
   {
@@ -220,6 +222,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     enabled: true,
     lazy: true,
     tokenCost: 0,
+    tools: ['rag_search'],
     phase: 3,
   },
 ];

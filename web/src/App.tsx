@@ -59,6 +59,7 @@ import { CommandBlock } from './components/CommandBlock';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { DiffReviewPane } from './components/DiffReviewPane';
 import { DualComposer } from './components/DualComposer';
+import { EcosystemPanel } from './components/EcosystemPanel';
 import { GatewaySettings } from './components/GatewaySettings';
 import { GeneMatrixDrawer } from './components/GeneMatrixDrawer';
 import { HandoffModal } from './components/HandoffModal';
@@ -210,6 +211,7 @@ export function App() {
   const [genesOpen, setGenesOpen] = useState(false);
   const [automationOpen, setAutomationOpen] = useState(false);
   const [automationRefreshSignal, setAutomationRefreshSignal] = useState(0);
+  const [ecosystemOpen, setEcosystemOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
@@ -840,6 +842,7 @@ export function App() {
         else if (settingsOpen) setSettingsOpen(false);
         else if (genesOpen) setGenesOpen(false);
         else if (automationOpen) setAutomationOpen(false);
+        else if (ecosystemOpen) setEcosystemOpen(false);
         else if (mobileQrOpen) setMobileQrOpen(false);
         else if (leftDrawerOpen) setLeftDrawerOpen(false);
         else if (rightDrawerOpen) setRightDrawerOpen(false);
@@ -905,6 +908,7 @@ export function App() {
     settingsOpen,
     genesOpen,
     automationOpen,
+    ecosystemOpen,
     mobileQrOpen,
     leftDrawerOpen,
     rightDrawerOpen,
@@ -979,6 +983,12 @@ export function App() {
         group: '自动化',
         label: '打开 ⚡ Phase 2 自动化中心 (Worktrees / /reload / Hooks / Recipes / Script)',
         run: () => setAutomationOpen(true),
+      },
+      {
+        id: 'open-ecosystem',
+        group: '生态',
+        label: '打开 🌐 Phase 3 开放生态中心 (ACP Workers / 按需 LSP / 本地透明 RAG)',
+        run: () => setEcosystemOpen(true),
       },
       {
         id: 'open-settings',
@@ -1305,6 +1315,7 @@ export function App() {
         genes={genes}
         onOpenGenes={() => setGenesOpen(true)}
         onOpenAutomation={() => setAutomationOpen(true)}
+        onOpenEcosystem={() => setEcosystemOpen(true)}
         onOpenMobileQr={() => void handleOpenMobileQr()}
         onOpenSettings={() => setSettingsOpen(true)}
         coldStart={coldStart}
@@ -2035,6 +2046,16 @@ export function App() {
         activeSessionId={activeSessionId}
         onClose={() => setAutomationOpen(false)}
         refreshSignal={automationRefreshSignal}
+      />
+
+      <EcosystemPanel
+        open={ecosystemOpen}
+        activeSpacePath={activeSpace?.workspace_path}
+        onInsertPrompt={(text) => {
+          handleComposerChange(composerText ? `${composerText}\n${text}` : text);
+          setEcosystemOpen(false);
+        }}
+        onClose={() => setEcosystemOpen(false)}
       />
 
       {renderAuthModal()}

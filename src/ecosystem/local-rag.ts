@@ -1,0 +1,531 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { RagChunk, RagQueryResult, RagStatus } from '../types.js';
+
+const DEFAULT_SUPPORTED_EXTENSIONS = new Set<string>([
+  '.md',
+  '.markdown',
+  '.txt',
+  '.ts',
+  '.tsx',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.rs',
+  '.py',
+  '.json',
+  '.toml',
+  '.yaml',
+  '.yml',
+]);
+
+const IGNORED_DIRS = new Set<string>([
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  'target',
+  '.next',
+  '.omnikernel-data',
+  '.ext-cache',
+  'worktrees',
+  'snapshots',
+  'artifacts',
+]);
+
+const MAX_FILE_BYTES = 1024 * 1024; // 1 MB per file guard
+const DEFAULT_MAX_FILES = 2000;
+const MAX_CHUNK_CHARS = 1800;
+const MAX_CHUNK_LINES = 45;
+
+export interface RagIndexOptions {
+  maxFiles?: number;
+  extensions?: string[];
+}
+
+interface IndexedChunkRecord {
+  chunk: RagChunk;
+  termFreq: Map<string, number>;
+  tokenCount: number;
+  trigrams: Set<string>;
+  normalizedText: string;
+}
+
+function tokenizeText(text: string): string[] {
+  const tokens: string[] = [];
+  // Split identifiers including camelCase boundaries
+  const rawParts = text
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9\u4e00-\u9fff]+/g);
+
+  for (const part of rawParts) {
+    if (!part) continue;
+    tokens.push(part);
+    // Add CJK character bigrams for Chinese/Japanese retrieval
+    if (/[\u4e00-\u9fff]/.test(part) && part.length >= 2) {
+      for (let i = 0; i < part.length - 1; i += 1) {
+        tokens.push(part.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+function buildTrigrams(text: string): Set<string> {
+  const normalized = text.toLowerCase().replace(/\s+/g, ' ').trim();
+  const set = new Set<string>();
+  if (normalized.length < 3) {
+    if (normalized.length > 0) set.add(normalized);
+    return set;
+  }
+  for (let i = 0; i <= normalized.length - 3; i += 1) {
+    set.add(normalized.slice(i, i + 3));
+  }
+  return set;
+}
+
+function inferLanguage(ext: string): string | undefined {
+  switch (ext) {
+    case '.ts':
+    case '.tsx':
+      return 'typescript';
+    case '.js':
+    case '.jsx':
+    case '.mjs':
+    case '.cjs':
+      return 'javascript';
+    case '.py':
+      return 'python';
+    case '.rs':
+      return 'rust';
+    case '.md':
+    case '.markdown':
+      return 'markdown';
+    case '.json':
+      return 'json';
+    case '.toml':
+      return 'toml';
+    case '.yaml':
+    case '.yml':
+      return 'yaml';
+    case '.txt':
+      return 'text';
+    default:
+      return undefined;
+  }
+}
+
+interface LineEntry {
+  text: string;
+  startOffset: number;
+  endOffset: number;
+  lineNumber: number; // 1-based
+}
+
+function splitLinesWithOffsets(content: string): LineEntry[] {
+  const entries: LineEntry[] = [];
+  let offset = 0;
+  let lineNumber = 1;
+  const rawLines = content.split('\n');
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const rawLine = rawLines[i];
+    const hasNext = i < rawLines.length - 1;
+    const endOffset = offset + rawLine.length;
+    entries.push({
+      text: rawLine.replace(/\r$/, ''),
+      startOffset: offset,
+      endOffset,
+      lineNumber,
+    });
+    offset = endOffset + (hasNext ? 1 : 0);
+    lineNumber += 1;
+  }
+  return entries;
+}
+
+function isStructuralBoundary(lineText: string, isMarkdown: boolean): boolean {
+  const trimmed = lineText.trim();
+  if (isMarkdown) {
+    return /^#{1,6}\s+/.test(trimmed);
+  }
+  return /^(?:export\s+(?:async\s+)?(?:function|class|interface|type|const|enum)|(?:async\s+)?function\s+|class\s+|interface\s+|def\s+|fn\s+|impl\s+|struct\s+|\[[^\]]+\])/.test(
+    trimmed,
+  );
+}
+
+function chunkDocument(
+  relPath: string,
+  absPath: string,
+  content: string,
+  ext: string,
+): RagChunk[] {
+  const lines = splitLinesWithOffsets(content);
+  if (lines.length === 0) {
+    return [];
+  }
+
+  const isMarkdown = ext === '.md' || ext === '.markdown';
+  const language = inferLanguage(ext);
+  const chunks: RagChunk[] = [];
+
+  let currentHeading: string | undefined;
+  let chunkStartIdx = 0;
+  let chunkChars = 0;
+
+  const flushChunk = (endIdxInclusive: number) => {
+    if (endIdxInclusive < chunkStartIdx) return;
+    const slice = lines.slice(chunkStartIdx, endIdxInclusive + 1);
+    const chunkContent = slice.map((l) => l.text).join('\n').trim();
+    if (!chunkContent) {
+      chunkStartIdx = endIdxInclusive + 1;
+      chunkChars = 0;
+      return;
+    }
+
+    const startLine = slice[0].lineNumber;
+    const endLine = slice[slice.length - 1].lineNumber;
+    const startOffset = slice[0].startOffset;
+    const endOffset = slice[slice.length - 1].endOffset;
+    const chunkIndex = chunks.length;
+
+    chunks.push({
+      id: `${relPath}#${chunkIndex}`,
+      documentPath: relPath,
+      documentTitle: path.basename(relPath),
+      chunkIndex,
+      content: chunkContent,
+      score: 0,
+      startOffset,
+      endOffset,
+      metadata: {
+        startLine,
+        endLine,
+        citation: `${relPath}:L${startLine}-L${endLine}`,
+        ...(currentHeading ? { heading: currentHeading } : {}),
+        ...(language ? { language } : {}),
+        absolutePath: absPath,
+      },
+    });
+
+    chunkStartIdx = endIdxInclusive + 1;
+    chunkChars = 0;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineCount = i - chunkStartIdx;
+    const headingMatch = isMarkdown ? /^#{1,6}\s+(.+)$/.exec(line.text.trim()) : null;
+    const structuralBreak = i > chunkStartIdx && isStructuralBoundary(line.text, isMarkdown);
+
+    const shouldBreakForHeading = Boolean(headingMatch && i > chunkStartIdx);
+    const shouldBreakForCodeStructure = Boolean(
+      !isMarkdown && structuralBreak && lineCount >= 8,
+    );
+    const shouldBreakForSize =
+      lineCount >= MAX_CHUNK_LINES || (chunkChars + line.text.length > MAX_CHUNK_CHARS && lineCount >= 6);
+
+    if (shouldBreakForHeading || shouldBreakForCodeStructure || shouldBreakForSize) {
+      flushChunk(i - 1);
+    }
+
+    if (headingMatch) {
+      currentHeading = headingMatch[1].trim();
+    }
+    chunkChars += line.text.length + 1;
+  }
+
+  flushChunk(lines.length - 1);
+  return chunks;
+}
+
+export class LocalRagEngine {
+  readonly dataDir: string;
+
+  private state: RagStatus['state'] = 'dormant';
+  private documentsCount = 0;
+  private memoryMb = 0;
+  private lastIndexedAt?: number;
+
+  private records: IndexedChunkRecord[] = [];
+  private invertedIndex = new Map<string, Map<number, number>>();
+  private docFreq = new Map<string, number>();
+  private avgDocLen = 0;
+
+  constructor(dataDir: string) {
+    this.dataDir = dataDir === ':memory:' ? ':memory:' : path.resolve(dataDir);
+  }
+
+  getStatus(): RagStatus {
+    return {
+      state: this.state,
+      documentsCount: this.documentsCount,
+      chunksCount: this.records.length,
+      memoryMb: this.memoryMb,
+      ...(this.lastIndexedAt !== undefined ? { lastIndexedAt: this.lastIndexedAt } : {}),
+    };
+  }
+
+  async indexDirectory(dirPath: string, options: RagIndexOptions = {}): Promise<RagStatus> {
+    const rootDir = path.resolve(dirPath);
+    if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
+      this.state = 'error';
+      throw new Error(`Directory not found for RAG indexing: ${rootDir}`);
+    }
+
+    this.state = 'indexing';
+
+    const allowedExts =
+      options.extensions && options.extensions.length > 0
+        ? new Set(options.extensions.map((e) => (e.startsWith('.') ? e.toLowerCase() : `.${e.toLowerCase()}`)))
+        : DEFAULT_SUPPORTED_EXTENSIONS;
+    const maxFiles =
+      typeof options.maxFiles === 'number' && options.maxFiles > 0
+        ? Math.floor(options.maxFiles)
+        : DEFAULT_MAX_FILES;
+
+    const files: string[] = [];
+    const stack: string[] = [rootDir];
+
+    while (stack.length > 0 && files.length < maxFiles) {
+      const current = stack.pop()!;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(current, { withFileTypes: true }).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+      } catch {
+        continue;
+      }
+
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue;
+        const fullPath = path.join(current, entry.name);
+        if (entry.isDirectory()) {
+          if (!IGNORED_DIRS.has(entry.name)) {
+            stack.push(fullPath);
+          }
+        } else if (entry.isFile()) {
+          const ext = path.extname(entry.name).toLowerCase();
+          if (allowedExts.has(ext)) {
+            files.push(fullPath);
+            if (files.length >= maxFiles) break;
+          }
+        }
+      }
+    }
+
+    const nextRecords: IndexedChunkRecord[] = [];
+    const nextInverted = new Map<string, Map<number, number>>();
+    const nextDocFreq = new Map<string, number>();
+    let totalTokens = 0;
+    let indexedDocs = 0;
+    let rawCharBytes = 0;
+
+    for (const absFile of files) {
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(absFile);
+      } catch {
+        continue;
+      }
+      if (stat.size > MAX_FILE_BYTES) {
+        continue;
+      }
+
+      let content: string;
+      try {
+        content = fs.readFileSync(absFile, 'utf8');
+      } catch {
+        continue;
+      }
+
+      const relPath = path.relative(rootDir, absFile).split(path.sep).join('/');
+      const ext = path.extname(absFile).toLowerCase();
+      const docChunks = chunkDocument(relPath, absFile, content, ext);
+      if (docChunks.length === 0) {
+        continue;
+      }
+
+      indexedDocs += 1;
+      for (const chunk of docChunks) {
+        const chunkIdx = nextRecords.length;
+        const combinedForTokens = `${relPath} ${chunk.metadata?.heading ?? ''} ${chunk.content}`;
+        const tokens = tokenizeText(combinedForTokens);
+        const termFreq = new Map<string, number>();
+
+        for (const tok of tokens) {
+          termFreq.set(tok, (termFreq.get(tok) ?? 0) + 1);
+        }
+
+        for (const [term, freq] of termFreq.entries()) {
+          nextDocFreq.set(term, (nextDocFreq.get(term) ?? 0) + 1);
+          let postings = nextInverted.get(term);
+          if (!postings) {
+            postings = new Map<number, number>();
+            nextInverted.set(term, postings);
+          }
+          postings.set(chunkIdx, freq);
+        }
+
+        const normalizedText = chunk.content.toLowerCase();
+        const trigrams = buildTrigrams(chunk.content);
+        totalTokens += tokens.length;
+        rawCharBytes += Buffer.byteLength(chunk.content, 'utf8');
+
+        nextRecords.push({
+          chunk,
+          termFreq,
+          tokenCount: Math.max(1, tokens.length),
+          trigrams,
+          normalizedText,
+        });
+      }
+    }
+
+    this.records = nextRecords;
+    this.invertedIndex = nextInverted;
+    this.docFreq = nextDocFreq;
+    this.documentsCount = indexedDocs;
+    this.avgDocLen = nextRecords.length > 0 ? totalTokens / nextRecords.length : 0;
+    this.lastIndexedAt = Date.now();
+    // Estimate memory footprint of stored chunks, postings, and trigrams
+    const estimatedBytes = rawCharBytes * 3.5 + nextRecords.length * 512;
+    this.memoryMb =
+      nextRecords.length === 0 ? 0 : Math.max(0.01, Number((estimatedBytes / (1024 * 1024)).toFixed(2)));
+    this.state = 'ready';
+
+    return this.getStatus();
+  }
+
+  query(queryText: string, topK = 5): RagQueryResult {
+    const startedAt = Date.now();
+    const trimmedQuery = queryText.trim();
+    const limit = Math.max(1, Math.min(50, Math.floor(topK)));
+
+    if (this.state === 'dormant' || this.records.length === 0 || !trimmedQuery) {
+      return {
+        query: queryText,
+        chunks: [],
+        totalChunksSearched: this.records.length,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+
+    const queryTokens = tokenizeText(trimmedQuery);
+    const uniqueQueryTokens = Array.from(new Set(queryTokens));
+    const queryTrigrams = buildTrigrams(trimmedQuery);
+    const normalizedQuery = trimmedQuery.toLowerCase();
+    const N = this.records.length;
+    const k1 = 1.5;
+    const b = 0.75;
+
+    const bm25Scores = new Map<number, number>();
+    let maxBm25 = 0;
+
+    for (const term of uniqueQueryTokens) {
+      const postings = this.invertedIndex.get(term);
+      if (!postings) continue;
+      const df = this.docFreq.get(term) ?? 0;
+      const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+
+      for (const [docIdx, tf] of postings.entries()) {
+        const docLen = this.records[docIdx].tokenCount;
+        const normFactor = 1 - b + b * (docLen / Math.max(1, this.avgDocLen));
+        const termScore = idf * ((tf * (k1 + 1)) / (tf + k1 * normFactor));
+        const next = (bm25Scores.get(docIdx) ?? 0) + termScore;
+        bm25Scores.set(docIdx, next);
+        if (next > maxBm25) {
+          maxBm25 = next;
+        }
+      }
+    }
+
+    // Also include chunks with strong substring/trigram similarity even if tokenizer missed exact form
+    const candidateIndices = new Set<number>(bm25Scores.keys());
+    if (candidateIndices.size < limit * 3) {
+      for (let i = 0; i < this.records.length; i += 1) {
+        if (!candidateIndices.has(i) && this.records[i].normalizedText.includes(normalizedQuery)) {
+          candidateIndices.add(i);
+        }
+      }
+    }
+
+    const scored: RagChunk[] = [];
+    for (const docIdx of candidateIndices) {
+      const rec = this.records[docIdx];
+      const bm25 = bm25Scores.get(docIdx) ?? 0;
+      const normBm25 = maxBm25 > 0 ? bm25 / maxBm25 : 0;
+
+      let trigramHits = 0;
+      for (const tri of queryTrigrams) {
+        if (rec.trigrams.has(tri)) {
+          trigramHits += 1;
+        }
+      }
+      const trigramScore = queryTrigrams.size > 0 ? trigramHits / queryTrigrams.size : 0;
+
+      const exactPhraseBoost = rec.normalizedText.includes(normalizedQuery) ? 1 : 0;
+      const pathOrHeadingBoost =
+        rec.chunk.documentPath.toLowerCase().includes(normalizedQuery) ||
+        String(rec.chunk.metadata?.heading ?? '').toLowerCase().includes(normalizedQuery)
+          ? 1
+          : 0;
+
+      const rerankScore = Number(
+        Math.min(
+          1,
+          normBm25 * 0.6 + trigramScore * 0.25 + exactPhraseBoost * 0.1 + pathOrHeadingBoost * 0.05,
+        ).toFixed(4),
+      );
+      const finalScore = Number((bm25 + exactPhraseBoost * 0.5).toFixed(4));
+
+      if (finalScore <= 0 && rerankScore <= 0) {
+        continue;
+      }
+
+      scored.push({
+        ...rec.chunk,
+        metadata: rec.chunk.metadata ? { ...rec.chunk.metadata } : undefined,
+        score: finalScore,
+        rerankScore,
+      });
+    }
+
+    scored.sort((a, b) => {
+      const diff = (b.rerankScore ?? 0) - (a.rerankScore ?? 0);
+      if (Math.abs(diff) > 1e-6) return diff;
+      return b.score - a.score;
+    });
+
+    return {
+      query: queryText,
+      chunks: scored.slice(0, limit),
+      totalChunksSearched: this.records.length,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  listChunks(limit = 50, offset = 0): RagChunk[] {
+    const safeOffset = Math.max(0, Math.floor(offset));
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    return this.records.slice(safeOffset, safeOffset + safeLimit).map((r) => ({
+      ...r.chunk,
+      metadata: r.chunk.metadata ? { ...r.chunk.metadata } : undefined,
+    }));
+  }
+
+  sleep(): RagStatus {
+    this.records = [];
+    this.invertedIndex.clear();
+    this.docFreq.clear();
+    this.avgDocLen = 0;
+    this.documentsCount = 0;
+    this.memoryMb = 0;
+    this.lastIndexedAt = undefined;
+    this.state = 'dormant';
+    return this.getStatus();
+  }
+}
