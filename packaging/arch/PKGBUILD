@@ -7,13 +7,12 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/daodeqing/omnikernel-agent"
 license=('MIT')
 depends=(
-  'nodejs>=24'
   'webkit2gtk-4.1'
   'gtk3'
   'libayatana-appindicator'
   'librsvg'
 )
-makedepends=('rust' 'cargo' 'npm' 'git')
+makedepends=('nodejs>=24' 'rust' 'cargo' 'npm' 'git')
 optdepends=(
   'chromium: headless 0-token screenshots and frameless --app fallback'
 )
@@ -28,7 +27,7 @@ prepare() {
 
 build() {
   cd "${srcdir}/${pkgname}"
-  npm run build
+  npm run build:desktop:prep
   if [[ -f "src-tauri/Cargo.lock" ]]; then
     cargo build --release --locked --manifest-path src-tauri/Cargo.toml
   else
@@ -42,12 +41,15 @@ package() {
   # Native Tauri v2 desktop binary
   install -Dm755 "src-tauri/target/release/omnikernel-agent" "${pkgdir}/usr/bin/omnikernel-agent"
 
-  # Bundled Node 24 microkernel daemon + launcher fallback assets
+  # Bundled zero-dependency Node 24 sidecar + microkernel daemon + web assets
+  install -Dm755 "src-tauri/target/release/omnikernel-node" "${pkgdir}/usr/lib/${pkgname}/omnikernel-node"
   install -Dm644 "dist/daemon.mjs" "${pkgdir}/usr/lib/${pkgname}/daemon.mjs"
   install -Dm644 "dist/daemon.mjs" "${pkgdir}/usr/share/${pkgname}/dist/daemon.mjs"
   install -Dm755 "scripts/launcher.mjs" "${pkgdir}/usr/share/${pkgname}/scripts/launcher.mjs"
 
-  # Built web assets for browser / launcher fallback
+  # Built web assets for standalone /mobile and launcher fallback
+  install -d "${pkgdir}/usr/lib/${pkgname}/web-dist"
+  cp -a web/dist/. "${pkgdir}/usr/lib/${pkgname}/web-dist/"
   install -d "${pkgdir}/usr/share/${pkgname}/web/dist"
   cp -a web/dist/. "${pkgdir}/usr/share/${pkgname}/web/dist/"
 
@@ -84,7 +86,7 @@ EOF
       "${pkgdir}/usr/share/icons/hicolor/128x128/apps/${pkgname}.png"
   fi
 
-  # systemd --user background daemon unit
+  # systemd --user background daemon unit (uses bundled sidecar)
   install -d "${pkgdir}/usr/lib/systemd/user"
   cat > "${pkgdir}/usr/lib/systemd/user/omnikernel-daemon.service" <<'EOF'
 [Unit]
@@ -94,10 +96,11 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h
-ExecStart=/usr/bin/node /usr/lib/omnikernel-agent/daemon.mjs
+ExecStart=/usr/lib/omnikernel-agent/omnikernel-node /usr/lib/omnikernel-agent/daemon.mjs
 Environment=OMNIKERNEL_HOST=127.0.0.1
 Environment=OMNIKERNEL_PORT=18700
 Environment=OMNIKERNEL_DATA_DIR=%h/.local/share/omnikernel-agent
+Environment=OMNIKERNEL_WEB_DIST_DIR=/usr/lib/omnikernel-agent/web-dist
 Restart=on-failure
 RestartSec=2
 

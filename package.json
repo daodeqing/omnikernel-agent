@@ -14,10 +14,14 @@
     "build:daemon": "esbuild src/daemon/index.ts --bundle --platform=node --format=esm --target=node24 --external:node:sqlite --external:bufferutil --external:utf-8-validate --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/daemon.mjs",
     "build:web": "npm --prefix web run build",
     "build": "npm run build:daemon && npm run build:web",
+    "prepare:sidecar": "node scripts/prepare-sidecar.mjs",
+    "build:desktop:prep": "npm run build && node scripts/prepare-sidecar.mjs",
+    "build:desktop": "npx @tauri-apps/cli build",
     "start": "node dist/daemon.mjs",
     "launch": "node scripts/launcher.mjs",
     "verify": "node scripts/verify-phase1.mjs",
     "verify:ui": "node scripts/verify-ui-e2e.mjs",
+    "verify:standalone": "node scripts/verify-standalone-app.mjs",
     "verify:all": "node scripts/verify-phase1.mjs && node scripts/verify-phase2.mjs && node scripts/verify-phase3.mjs"
   },
   "dependencies": {

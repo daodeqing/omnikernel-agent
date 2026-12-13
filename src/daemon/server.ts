@@ -140,7 +140,10 @@ function constantTimeEqual(a: string, b: string): boolean {
 
 function resolveWebDistDir(): string | null {
   const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const envDir = process.env.OMNIKERNEL_WEB_DIST_DIR?.trim();
   const candidates = [
+    ...(envDir ? [path.resolve(envDir)] : []),
+    path.resolve(moduleDir, 'web-dist'),
     path.resolve(moduleDir, '..', 'web', 'dist'),
     path.resolve(moduleDir, '../..', 'web', 'dist'),
     path.resolve(process.cwd(), 'web', 'dist'),
@@ -160,7 +163,10 @@ function resolveWebDistDir(): string | null {
 
 function resolveWebPublicFavicon(): string | null {
   const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const envDir = process.env.OMNIKERNEL_WEB_DIST_DIR?.trim();
   const candidates = [
+    ...(envDir ? [path.resolve(envDir, 'favicon.svg')] : []),
+    path.resolve(moduleDir, 'web-dist', 'favicon.svg'),
     path.resolve(moduleDir, '..', 'web', 'public', 'favicon.svg'),
     path.resolve(moduleDir, '../..', 'web', 'public', 'favicon.svg'),
     path.resolve(process.cwd(), 'web', 'public', 'favicon.svg'),

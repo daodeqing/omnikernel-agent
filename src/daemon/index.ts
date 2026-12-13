@@ -94,6 +94,7 @@ async function runCli(): Promise<void> {
     started.host === '0.0.0.0' || started.host === '::' ? '127.0.0.1' : started.host;
 
   console.log(`[omnikernel-daemon] Listening on http://${started.host}:${started.port}`);
+  console.log(`[omnikernel-daemon] Runtime: Node ${process.versions.node} (${process.execPath})`);
   console.log(`[omnikernel-daemon] Healthcheck: http://${connectHost}:${started.port}/healthz`);
   console.log(`[omnikernel-daemon] Data directory: ${config.dataDir}`);
   console.log(`[omnikernel-daemon] Token secret file: ${secretPath}`);

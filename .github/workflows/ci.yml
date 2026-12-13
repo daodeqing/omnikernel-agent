@@ -51,6 +51,8 @@ jobs:
           bash -n packaging/omarchy/omnikernel-wayland.sh
           bash -n packaging/arch/PKGBUILD
           node --check scripts/launcher.mjs
+          node --check scripts/prepare-sidecar.mjs
+          node --check scripts/verify-standalone-app.mjs
 
       - name: Typecheck
         shell: bash

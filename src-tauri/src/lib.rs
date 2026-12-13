@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 18700;
-const STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 
 static SANDBOX_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -116,12 +116,80 @@ fn check_daemon_health(host: &str, port: u16) -> bool {
     is_ok_status && has_ok_payload
 }
 
-fn resolve_port() -> u16 {
-    std::env::var("OMNIKERNEL_PORT")
+fn resolve_or_pick_port() -> u16 {
+    if let Some(explicit) = std::env::var("OMNIKERNEL_PORT")
         .ok()
         .and_then(|raw| raw.trim().parse::<u16>().ok())
         .filter(|p| *p > 0)
-        .unwrap_or(DEFAULT_PORT)
+    {
+        return explicit;
+    }
+
+    if check_daemon_health(DEFAULT_HOST, DEFAULT_PORT) {
+        return DEFAULT_PORT;
+    }
+
+    if let Ok(listener) = std::net::TcpListener::bind((DEFAULT_HOST, DEFAULT_PORT)) {
+        drop(listener);
+        return DEFAULT_PORT;
+    }
+
+    if let Ok(listener) = std::net::TcpListener::bind((DEFAULT_HOST, 0)) {
+        if let Ok(addr) = listener.local_addr() {
+            let port = addr.port();
+            if port > 0 {
+                return port;
+            }
+        }
+    }
+
+    DEFAULT_PORT
+}
+
+fn is_safe_cwd_workspace(dir: &Path, home_dir: Option<&Path>, exe_dir: Option<&Path>) -> bool {
+    if dir == Path::new("/") {
+        return false;
+    }
+    if home_dir.is_some_and(|h| h == dir) {
+        return false;
+    }
+    if exe_dir.is_some_and(|e| e == dir) {
+        return false;
+    }
+
+    #[cfg(unix)]
+    {
+        let lossy = dir.to_string_lossy();
+        if lossy.starts_with("/tmp/.mount_")
+            || lossy == "/usr"
+            || lossy.starts_with("/usr/")
+            || lossy == "/bin"
+            || lossy.starts_with("/bin/")
+            || lossy == "/sbin"
+            || lossy.starts_with("/sbin/")
+            || lossy == "/opt"
+            || lossy.starts_with("/opt/")
+            || lossy == "/etc"
+            || lossy.starts_with("/etc/")
+            || lossy == "/var"
+            || lossy.starts_with("/var/")
+        {
+            return false;
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let lower = dir.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+        if lower.contains("\\program files")
+            || lower.contains("\\windows")
+            || lower.contains("\\appdata\\local\\programs")
+        {
+            return false;
+        }
+    }
+
+    true
 }
 
 fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
@@ -147,12 +215,15 @@ fn resolve_workspace_and_data_dir(app: &AppHandle) -> (PathBuf, PathBuf) {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
 
+    let home_dir = app.path().home_dir().ok();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+
     let cwd_repo = std::env::current_dir()
         .ok()
         .and_then(|d| find_repo_root_from(&d));
-    let exe_repo = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().and_then(find_repo_root_from));
+    let exe_repo = exe_dir.as_deref().and_then(find_repo_root_from);
     let repo_root = cwd_repo.or(exe_repo);
 
     let workspace_dir = std::env::var("OMNIKERNEL_WORKSPACE_DIR")
@@ -162,25 +233,17 @@ fn resolve_workspace_and_data_dir(app: &AppHandle) -> (PathBuf, PathBuf) {
         .map(PathBuf::from)
         .or_else(|| repo_root.clone())
         .or_else(|| {
-            std::env::current_dir().ok().filter(|dir| {
-                #[cfg(unix)]
-                {
-                    dir != Path::new("/") && !dir.starts_with("/usr")
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = dir;
-                    true
-                }
-            })
+            std::env::current_dir()
+                .ok()
+                .filter(|dir| is_safe_cwd_workspace(dir, home_dir.as_deref(), exe_dir.as_deref()))
         })
-        .or_else(|| app.path().home_dir().ok())
+        .or_else(|| home_dir.as_ref().map(|h| h.join("OmniKernelWorkspace")))
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let systemd_data_dir = app
-        .path()
-        .home_dir()
-        .ok()
+    let _ = fs::create_dir_all(&workspace_dir);
+
+    let systemd_data_dir = home_dir
+        .as_ref()
         .map(|h| h.join(".local").join("share").join("omnikernel-agent"))
         .filter(|d| d.join("daemon-token.secret").is_file());
 
@@ -192,7 +255,7 @@ fn resolve_workspace_and_data_dir(app: &AppHandle) -> (PathBuf, PathBuf) {
         systemd_dir
     } else if let Ok(app_data) = app.path().app_data_dir() {
         app_data
-    } else if let Ok(home) = app.path().home_dir() {
+    } else if let Some(home) = home_dir {
         home.join(".omnikernel-data")
     } else {
         PathBuf::from(".omnikernel-data")
@@ -324,6 +387,16 @@ fn ensure_daemon_token(data_dir: &Path) -> Result<String, String> {
 }
 
 fn locate_daemon_mjs(app: &AppHandle) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("OMNIKERNEL_DAEMON_PATH") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     if let Ok(res_dir) = app.path().resource_dir() {
@@ -361,6 +434,55 @@ fn locate_daemon_mjs(app: &AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+fn locate_web_dist_dir(app: &AppHandle) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("OMNIKERNEL_WEB_DIST_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.join("index.html").is_file() {
+                return Some(p);
+            }
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("web-dist"));
+        candidates.push(res_dir.join("_up_").join("web").join("dist"));
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join("web-dist"));
+            candidates.push(exe_dir.join("resources").join("web-dist"));
+            let mut ancestor = Some(exe_dir);
+            for _ in 0..5 {
+                if let Some(dir) = ancestor {
+                    candidates.push(dir.join("web").join("dist"));
+                    ancestor = dir.parent();
+                }
+            }
+        }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("web").join("dist"));
+        candidates.push(cwd.join("..").join("web").join("dist"));
+        candidates.push(cwd.join("web-dist"));
+    }
+
+    #[cfg(unix)]
+    {
+        candidates.push(PathBuf::from("/usr/lib/omnikernel-agent/web-dist"));
+        candidates.push(PathBuf::from("/usr/share/omnikernel-agent/web/dist"));
+    }
+
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("index.html").is_file())
+}
+
 fn is_executable_file(path: &Path) -> bool {
     if !path.is_file() {
         return false;
@@ -373,6 +495,30 @@ fn is_executable_file(path: &Path) -> bool {
         }
     }
     true
+}
+
+fn is_node_v24_or_newer(path: &Path) -> bool {
+    if !is_executable_file(path) {
+        return false;
+    }
+    let Ok(out) = Command::new(path)
+        .arg("-v")
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let trimmed = raw.trim().trim_start_matches('v');
+    let major = trimmed
+        .split('.')
+        .next()
+        .and_then(|seg| seg.parse::<u32>().ok())
+        .unwrap_or(0);
+    major >= 24
 }
 
 fn locate_node_binary(app: &AppHandle) -> Option<PathBuf> {
@@ -388,6 +534,36 @@ fn locate_node_binary(app: &AppHandle) -> Option<PathBuf> {
         }
     }
 
+    // 1. Prioritize bundled zero-dependency sidecar binary shipped alongside executable/resources
+    #[cfg(windows)]
+    let sidecar_name = "omnikernel-node.exe";
+    #[cfg(not(windows))]
+    let sidecar_name = "omnikernel-node";
+
+    let mut sidecar_candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            sidecar_candidates.push(exe_dir.join(sidecar_name));
+            sidecar_candidates.push(exe_dir.join("binaries").join(sidecar_name));
+        }
+    }
+    if let Ok(res_dir) = app.path().resource_dir() {
+        sidecar_candidates.push(res_dir.join(sidecar_name));
+        sidecar_candidates.push(res_dir.join("binaries").join(sidecar_name));
+    }
+    #[cfg(unix)]
+    {
+        sidecar_candidates.push(PathBuf::from("/usr/lib/omnikernel-agent/omnikernel-node"));
+    }
+
+    if let Some(found) = sidecar_candidates
+        .into_iter()
+        .find(|p| is_executable_file(p))
+    {
+        return Some(found);
+    }
+
+    // 2. Fallback to host system Node >= 24 (dev builds / legacy installs)
     #[cfg(windows)]
     let bin_name = "node.exe";
     #[cfg(not(windows))]
@@ -396,7 +572,7 @@ fn locate_node_binary(app: &AppHandle) -> Option<PathBuf> {
     if let Some(path_os) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_os) {
             let candidate = dir.join(bin_name);
-            if is_executable_file(&candidate) {
+            if is_node_v24_or_newer(&candidate) {
                 return Some(candidate);
             }
         }
@@ -417,7 +593,6 @@ fn locate_node_binary(app: &AppHandle) -> Option<PathBuf> {
 
     #[cfg(windows)]
     {
-        let _ = app;
         if let Ok(pf) = std::env::var("ProgramFiles") {
             fallbacks.push(PathBuf::from(pf).join("nodejs").join("node.exe"));
         }
@@ -432,11 +607,21 @@ fn locate_node_binary(app: &AppHandle) -> Option<PathBuf> {
         fallbacks.push(PathBuf::from(r"C:\Program Files\nodejs\node.exe"));
     }
 
-    fallbacks.into_iter().find(|p| is_executable_file(p))
+    fallbacks.into_iter().find(|p| is_node_v24_or_newer(p))
+}
+
+fn read_log_tail(data_dir: &Path, max_lines: usize) -> String {
+    let log_path = data_dir.join("daemon.log");
+    let Ok(content) = fs::read_to_string(&log_path) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
 }
 
 fn ensure_or_spawn_daemon(app: &AppHandle) -> Result<(DaemonInfo, Option<Child>), String> {
-    let port = resolve_port();
+    let port = resolve_or_pick_port();
     let base_url = format!("http://{DEFAULT_HOST}:{port}");
     let (workspace_dir, data_dir) = resolve_workspace_and_data_dir(app);
 
@@ -455,12 +640,10 @@ fn ensure_or_spawn_daemon(app: &AppHandle) -> Result<(DaemonInfo, Option<Child>)
 
     let token = ensure_daemon_token(&data_dir)?;
     let daemon_entry = locate_daemon_mjs(app).ok_or_else(|| {
-        "Unable to locate dist/daemon.mjs. Run `npm run build` before launching the desktop app."
-            .to_string()
+        "Unable to locate bundled daemon.mjs runtime asset.".to_string()
     })?;
     let node_bin = locate_node_binary(app).ok_or_else(|| {
-        "Unable to locate Node.js (>= 24) binary in PATH or standard installation paths."
-            .to_string()
+        "Unable to locate bundled omnikernel-node runtime or system Node.js (>= 24).".to_string()
     })?;
 
     let mut cmd = Command::new(&node_bin);
@@ -475,6 +658,10 @@ fn ensure_or_spawn_daemon(app: &AppHandle) -> Result<(DaemonInfo, Option<Child>)
         .stdin(Stdio::null())
         .stdout(daemon_log_stdio(&data_dir))
         .stderr(daemon_log_stdio(&data_dir));
+
+    if let Some(web_dist) = locate_web_dist_dir(app) {
+        cmd.env("OMNIKERNEL_WEB_DIST_DIR", &web_dist);
+    }
 
     #[cfg(windows)]
     {
@@ -506,8 +693,9 @@ fn ensure_or_spawn_daemon(app: &AppHandle) -> Result<(DaemonInfo, Option<Child>)
         }
 
         if let Ok(Some(status)) = child.try_wait() {
+            let tail = read_log_tail(&data_dir, 20);
             return Err(format!(
-                "OmniKernel daemon exited early during startup with status: {status}"
+                "OmniKernel daemon exited early during startup with status: {status}\n{tail}"
             ));
         }
 
@@ -516,8 +704,10 @@ fn ensure_or_spawn_daemon(app: &AppHandle) -> Result<(DaemonInfo, Option<Child>)
 
     let _ = child.kill();
     let _ = child.wait();
+    let tail = read_log_tail(&data_dir, 20);
     Err(format!(
-        "Timed out after 5s waiting for OmniKernel daemon healthcheck at {base_url}/healthz"
+        "Timed out after {}s waiting for OmniKernel daemon healthcheck at {base_url}/healthz\n{tail}",
+        STARTUP_WAIT_TIMEOUT.as_secs()
     ))
 }
 
