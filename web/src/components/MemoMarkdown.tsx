@@ -167,7 +167,7 @@ const FencedCodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code 
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+          className="omni-touch-target inline-flex items-center justify-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
         >
           {copied ? <Check className="w-3 h-3 text-[var(--status-ok)]" /> : <Copy className="w-3 h-3" />}
           <span>{copied ? '已复制' : '复制'}</span>

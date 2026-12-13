@@ -471,9 +471,10 @@ fn ensure_or_spawn_daemon(app: &AppHandle) -> Result<(DaemonInfo, Option<Child>)
         .env("OMNIKERNEL_DATA_DIR", &data_dir)
         .env("OMNIKERNEL_WORKSPACE_DIR", &workspace_dir)
         .env("OMNIKERNEL_DAEMON_TOKEN", &token)
+        .env("OMNIKERNEL_DAEMON_LOG_MANAGED", "1")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(daemon_log_stdio(&data_dir))
+        .stderr(daemon_log_stdio(&data_dir));
 
     #[cfg(windows)]
     {
@@ -548,6 +549,46 @@ fn terminate_child(child: &mut Child) {
     let _ = child.wait();
 }
 
+static QUIT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TRAY_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn daemon_log_stdio(data_dir: &std::path::Path) -> Stdio {
+    let _ = std::fs::create_dir_all(data_dir);
+    let log_path = data_dir.join("daemon.log");
+    if let Ok(meta) = std::fs::metadata(&log_path) {
+        if meta.len() > 2 * 1024 * 1024 {
+            if let Ok(bytes) = std::fs::read(&log_path) {
+                let start = bytes.len().saturating_sub(512 * 1024);
+                let _ = std::fs::write(&log_path, &bytes[start..]);
+            }
+        }
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null())
+}
+
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn terminate_daemon_state(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<DaemonState>() {
+        if let Ok(mut guard) = state.child.lock() {
+            if let Some(mut child) = guard.take() {
+                terminate_child(&mut child);
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -578,7 +619,79 @@ pub fn run() {
                     .build()?;
             }
 
+            let show_item =
+                tauri::menu::MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
+            let new_task_item = tauri::menu::MenuItem::with_id(
+                app,
+                "new_session",
+                "新建任务 / 显示窗口",
+                true,
+                None::<&str>,
+            )?;
+            let quit_item = tauri::menu::MenuItem::with_id(
+                app,
+                "quit",
+                "完全退出 OmniKernel",
+                true,
+                None::<&str>,
+            )?;
+            let tray_menu =
+                tauri::menu::Menu::with_items(app, &[&show_item, &new_task_item, &quit_item])?;
+
+            let mut tray_builder = tauri::tray::TrayIconBuilder::with_id("omnikernel-tray")
+                .tooltip("OmniKernel Agent")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => focus_main_window(app),
+                    "new_session" => {
+                        focus_main_window(app);
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.eval(
+                                "document.querySelector('button[title*=\"新建\"]')?.click();",
+                            );
+                        }
+                    }
+                    "quit" => {
+                        QUIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                        terminate_daemon_state(app);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let tauri::tray::TrayIconEvent::Click {
+                        button: tauri::tray::MouseButton::Left,
+                        button_state: tauri::tray::MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        focus_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+
+            match tray_builder.build(app) {
+                Ok(_) => TRAY_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst),
+                Err(err) => eprintln!("[OmniKernel] tray init skipped: {err}"),
+            }
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if TRAY_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+                        && !QUIT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_daemon_info,
@@ -587,15 +700,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building OmniKernel Agent Tauri application");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
-            if let Some(state) = app_handle.try_state::<DaemonState>() {
-                if let Ok(mut guard) = state.child.lock() {
-                    if let Some(mut child) = guard.take() {
-                        terminate_child(&mut child);
-                    }
-                }
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, .. } => {
+            if TRAY_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+                && !QUIT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                api.prevent_exit();
             }
         }
+        RunEvent::Exit => {
+            terminate_daemon_state(app_handle);
+        }
+        _ => {}
     });
 }

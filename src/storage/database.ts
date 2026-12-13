@@ -386,6 +386,19 @@ export class OmniDatabase {
     return this.getSpace(id);
   }
 
+  deleteSpace(id: string): { deleted: boolean; reason?: string } {
+    const spaces = this.listSpaces();
+    if (spaces.length <= 1) {
+      return { deleted: false, reason: '至少需要保留一个工作空间 (Space)' };
+    }
+    const existing = this.getSpace(id);
+    if (!existing) {
+      return { deleted: false, reason: `Space not found: ${id}` };
+    }
+    this.db.prepare('DELETE FROM spaces WHERE id = ?').run(id);
+    return { deleted: true };
+  }
+
   // --- Sessions ---
 
   listSessions(spaceId?: string): SessionInboxItem[] {
@@ -469,6 +482,25 @@ export class OmniDatabase {
       .run(title, status, activeLeafId, uiMode, permissionMode, modelId, updatedAt, id);
 
     return this.getSession(id);
+  }
+
+  deleteSession(id: string): { deleted: boolean; replacementSession?: SessionRecord } {
+    const existing = this.getSession(id);
+    if (!existing) {
+      return { deleted: false };
+    }
+    this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+    const remaining = this.listSessions();
+    if (remaining.length === 0) {
+      const replacement = this.createSession({
+        spaceId: existing.space_id,
+        title: 'Main Session',
+        uiMode: existing.ui_mode,
+        permissionMode: existing.permission_mode,
+      });
+      return { deleted: true, replacementSession: replacement };
+    }
+    return { deleted: true };
   }
 
   // --- Checkpoints ---

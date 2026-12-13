@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { AppConfig } from '../config.js';
 import type { Orchestrator } from '../genes/orchestrator.js';
 import {
+  type ChatContentPart,
   type ChatMessagePayload,
   estimateUsageUsd,
   type GatewayPool,
@@ -11,6 +12,7 @@ import type { OmniDatabase } from '../storage/database.js';
 import type { SessionTree } from '../storage/session-tree.js';
 import type {
   AppSettings,
+  AttachmentInput,
   BudgetStatus,
   HookContext,
   HookDecision,
@@ -55,6 +57,7 @@ interface SendMessageInput {
   roleOverride?: ModelRole;
   modelOverride?: string;
   piiRedaction?: boolean;
+  attachments?: AttachmentInput[];
 }
 
 interface SendMessageResponse {
@@ -312,10 +315,19 @@ export class AgentLoop {
       };
     }
 
+    const attachments = Array.isArray(input.attachments) ? input.attachments : [];
+    const attachmentLabels = attachments.map(
+      (a) => `${a.name} (${Math.max(1, Math.round(a.size / 1024))} KB)`,
+    );
+    const storedContent =
+      attachmentLabels.length > 0
+        ? `${input.content}\n\n[附件: ${attachmentLabels.join(', ')}]`
+        : input.content;
+
     const userMessage = this.sessionTree.appendMessage({
       sessionId: input.sessionId,
       role: 'user',
-      content: input.content,
+      content: storedContent,
     });
 
     const runId = `run_${crypto.randomUUID().slice(0, 10)}`;
@@ -458,12 +470,18 @@ export class AgentLoop {
     try {
       const shouldRedact = this.resolvePiiRedaction(input.piiRedaction);
       const routing = this.orchestrator.getModelRouting();
+      const attachments = Array.isArray(input.attachments) ? input.attachments : [];
+      const hasImages = attachments.some((a) => Boolean(a.dataUrl && a.mimeType.startsWith('image/')));
 
       // Optional ChatWise helper pre-route on initial prompt when helper role is explicitly configured
       let helperContextNote = '';
-      if (input.roleOverride === 'visionHelper' || input.roleOverride === 'reasoningHelper') {
+      if (
+        input.roleOverride === 'visionHelper' ||
+        input.roleOverride === 'reasoningHelper' ||
+        (hasImages && Boolean(routing.visionHelper?.modelId))
+      ) {
         const pre = await this.orchestrator.runPreRoute(sessionId, input.content, {
-          hasImages: input.roleOverride === 'visionHelper',
+          hasImages: input.roleOverride === 'visionHelper' || hasImages,
           useReasoningHelper: input.roleOverride === 'reasoningHelper',
         });
         if (pre.helperNotes) {
@@ -517,6 +535,35 @@ export class AgentLoop {
           space?.memory_bank_md,
         );
         const messages = this.buildChatHistory(sessionId, systemPrompt, shouldRedact);
+        if (step === 0 && attachments.length > 0) {
+          const textAttachBlocks = attachments
+            .filter((a) => typeof a.textContent === 'string' && a.textContent.length > 0)
+            .map((a) => {
+              const body = shouldRedact
+                ? this.piiRedactor.redact(a.textContent!).redacted
+                : a.textContent!;
+              return `\n\n--- Attached File: ${a.name} ---\n${body.slice(0, 12000)}`;
+            })
+            .join('');
+          const imageParts: ChatContentPart[] = attachments
+            .filter((a) => Boolean(a.dataUrl && a.mimeType.startsWith('image/')))
+            .map((a) => ({ type: 'image_url', image_url: { url: a.dataUrl! } }));
+          const lastUserIdx = [...messages].reverse().findIndex((m) => m.role === 'user');
+          if (lastUserIdx !== -1) {
+            const targetIdx = messages.length - 1 - lastUserIdx;
+            const prevText =
+              typeof messages[targetIdx].content === 'string' ? messages[targetIdx].content : '';
+            const combinedText = `${prevText}${textAttachBlocks}`;
+            if (imageParts.length > 0) {
+              messages[targetIdx] = {
+                role: 'user',
+                content: [{ type: 'text', text: combinedText }, ...imageParts],
+              };
+            } else if (textAttachBlocks) {
+              messages[targetIdx] = { role: 'user', content: combinedText };
+            }
+          }
+        }
         if (step === 0 && helperContextNote) {
           messages.push({
             role: 'user',

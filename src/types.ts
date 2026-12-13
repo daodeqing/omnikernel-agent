@@ -411,6 +411,14 @@ export interface BudgetStatus {
   cacheHitRate: number;
 }
 
+export interface AttachmentInput {
+  name: string;
+  mimeType: string;
+  size: number;
+  dataUrl?: string;
+  textContent?: string;
+}
+
 export interface AppSettings {
   themeMode: ThemeMode;
   uiMode: UiMode;
@@ -419,6 +427,7 @@ export interface AppSettings {
   piiRedaction: boolean;
   telemetry: false;
   allowLanRemote: boolean;
+  localPlaygroundEnabled?: boolean;
   gateways: GatewayEndpoint[];
   modelRouting: ModelRoutingConfig;
 }

@@ -3,10 +3,12 @@ import {
   ClipboardList,
   Eye,
   FileDiff,
+  FlaskConical,
   GitFork,
   KeyRound,
   MessageSquare,
   PanelLeftClose,
+  Radar,
   Send,
   Sparkles,
   X,
@@ -15,6 +17,7 @@ import type {
   AppSettings,
   ApprovalRecord,
   ArtifactRecord,
+  AttachmentInput,
   BootstrapPayload,
   CheckpointRecord,
   ColdStartBreakdown,
@@ -233,6 +236,12 @@ export function App() {
 
   // Composer draft
   const [composerText, setComposerText] = useState('');
+  const [composerAttachments, setComposerAttachments] = useState<AttachmentInput[]>([]);
+  const [onboardingBusy, setOnboardingBusy] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [bootstrapReady, setBootstrapReady] = useState(false);
+  const autoDiscoveryRef = useRef(false);
+  const openHandoffRef = useRef<() => void>(() => {});
   const [probedModels, setProbedModels] = useState<string[]>([]);
   const [newPlanGoal, setNewPlanGoal] = useState('');
 
@@ -379,6 +388,27 @@ export function App() {
       applyBootstrapData(boot);
       void setCachedBootstrap(boot);
       setAuthModalOpen(false);
+      setBootstrapReady(true);
+      if (
+        !autoDiscoveryRef.current &&
+        !boot.settings?.localPlaygroundEnabled &&
+        !boot.settings?.modelRouting?.chat?.modelId
+      ) {
+        autoDiscoveryRef.current = true;
+        void (async () => {
+          try {
+            const disc = await api.discoverGateways(true);
+            if (disc.models.length > 0) {
+              setProbedModels((prev) => Array.from(new Set([...prev, ...disc.models])));
+              const refreshed = await api.getBootstrap();
+              applyBootstrapData(refreshed);
+              void setCachedBootstrap(refreshed);
+            }
+          } catch {
+            // ignore silent local probe failure
+          }
+        })();
+      }
     } catch (err) {
       if (err instanceof ApiAuthError) {
         setAuthModalOpen(true);
@@ -751,15 +781,110 @@ export function App() {
     [activeSessionId, loadSessionDetails],
   );
 
+  const handleRenameSession = useCallback(
+    async (sessionId: string, title: string) => {
+      try {
+        await api.updateSession(sessionId, { title });
+        await refreshBootstrap();
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshBootstrap],
+  );
+
+  const handleDeleteSession = useCallback(
+    async (sessionId: string) => {
+      try {
+        await api.deleteSession(sessionId);
+        await refreshBootstrap();
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshBootstrap],
+  );
+
+  const handleDeleteSpace = useCallback(
+    async (spaceId: string) => {
+      try {
+        await api.deleteSpace(spaceId);
+        await refreshBootstrap();
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshBootstrap],
+  );
+
+  const handleDiscoverGateways = useCallback(
+    async (silent = false) => {
+      if (!silent) setOnboardingBusy(true);
+      try {
+        const res = await api.discoverGateways(silent);
+        if (res.models.length > 0) {
+          setProbedModels(res.models);
+        }
+        await refreshBootstrap();
+        return res;
+      } catch (err) {
+        if (!silent) {
+          setErrorBanner(err instanceof Error ? err.message : String(err));
+        }
+        return {
+          endpoints: [],
+          models: [],
+          discoveredProviders: [],
+          routing: settings.modelRouting,
+        };
+      } finally {
+        if (!silent) setOnboardingBusy(false);
+      }
+    },
+    [refreshBootstrap, settings.modelRouting],
+  );
+
+  const handleTogglePlayground = useCallback(
+    async (enabled: boolean): Promise<void> => {
+      setOnboardingBusy(true);
+      try {
+        await api.togglePlayground(enabled);
+        setOnboardingDismissed(enabled);
+        await refreshBootstrap();
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      } finally {
+        setOnboardingBusy(false);
+      }
+    },
+    [refreshBootstrap],
+  );
+
   const handleSend = useCallback(
     async (mode: SendMode, explicitText?: string) => {
-      const content = (explicitText ?? composerText).trim();
+      const rawContent = (explicitText ?? composerText).trim();
+      const outgoingAttachments = !explicitText && mode === 'normal' ? composerAttachments : [];
+      const content =
+        rawContent || (outgoingAttachments.length > 0 ? '请结合附件内容进行分析与处理。' : '');
       if (!content || !activeSessionId) return;
+
       if (!explicitText) {
         setComposerText('');
         void setCachedDraft(activeSessionId, '');
+        if (mode === 'normal' && composerAttachments.length > 0) {
+          setComposerAttachments([]);
+        }
       }
       setErrorBanner(null);
+
+      if (content === '/arena') {
+        setArenaOpen(true);
+        return;
+      }
+      if (content === '/handoff') {
+        openHandoffRef.current();
+        return;
+      }
 
       try {
         const res = await api.sendMessage(activeSessionId, {
@@ -767,9 +892,13 @@ export function App() {
           mode,
           modelOverride: activeSession?.model_id || undefined,
           piiRedaction: settings.piiRedaction,
+          attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
         });
         if (!res.accepted && res.error) {
           setErrorBanner(res.error);
+        }
+        if (res.command === 'fork' || res.command === 'clear') {
+          await refreshBootstrap();
         }
         if (mode === 'normal') {
           await loadSessionDetails(activeSessionId);
@@ -778,7 +907,15 @@ export function App() {
         setErrorBanner(err instanceof Error ? err.message : String(err));
       }
     },
-    [composerText, activeSessionId, activeSession?.model_id, settings.piiRedaction, loadSessionDetails],
+    [
+      composerText,
+      composerAttachments,
+      activeSessionId,
+      activeSession?.model_id,
+      settings.piiRedaction,
+      loadSessionDetails,
+      refreshBootstrap,
+    ],
   );
 
   const handleOpenHandoff = useCallback(async () => {
@@ -795,6 +932,10 @@ export function App() {
       setHandoffLoading(false);
     }
   }, [activeSessionId, availableModels]);
+
+  openHandoffRef.current = () => {
+    void handleOpenHandoff();
+  };
 
   const handleProposePlan = useCallback(
     async (goalText?: string) => {
@@ -1308,6 +1449,7 @@ export function App() {
           await refreshBootstrap();
           setActiveSpaceId(sp.id);
         }}
+        onDeleteSpace={handleDeleteSpace}
         uiMode={uiMode}
         onToggleUiMode={handleToggleUiMode}
         arenaOpen={arenaOpen}
@@ -1325,6 +1467,7 @@ export function App() {
         activeModelId={activeSession?.model_id || settings.modelRouting.chat?.modelId || ''}
         gatewayLabel={gatewayLabel}
         wsState={wsState}
+        localPlaygroundEnabled={Boolean(settings.localPlaygroundEnabled)}
         onToggleLeftDrawer={() => {
           if (uiMode === 'visual') setVisualRailOpen((v) => !v);
           else setLeftDrawerOpen((v) => !v);
@@ -1480,6 +1623,8 @@ export function App() {
                 activeLeafId={activeLeafId}
                 onSelectSession={handleSelectSession}
                 onCreateSession={handleCreateSession}
+                onRenameSession={handleRenameSession}
+                onDeleteSession={handleDeleteSession}
                 onOpenCommandPalette={() => setPaletteOpen(true)}
                 onSelectLeaf={handleSelectLeaf}
                 onForkFromNode={handleForkFromNode}
@@ -1500,6 +1645,8 @@ export function App() {
                 activeLeafId={activeLeafId}
                 onSelectSession={handleSelectSession}
                 onCreateSession={handleCreateSession}
+                onRenameSession={handleRenameSession}
+                onDeleteSession={handleDeleteSession}
                 onOpenCommandPalette={() => setPaletteOpen(true)}
                 onSelectLeaf={handleSelectLeaf}
                 onForkFromNode={handleForkFromNode}
@@ -1511,6 +1658,14 @@ export function App() {
           </div>
 
           {/* Left Slide-Over Drawer for <=1439px / Hyprland 600-959px */}
+          {leftDrawerOpen && (
+            <div
+              aria-hidden="true"
+              onClick={() => setLeftDrawerOpen(false)}
+              className="fixed inset-x-0 top-[var(--topbar-height)] bottom-0 z-30 backdrop-blur-[1px] min-[1440px]:hidden"
+              style={{ backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 68%, transparent)' }}
+            />
+          )}
           {leftDrawerOpen && (
             <div className="omni-tiling-drawer fixed top-[var(--topbar-height)] bottom-0 left-0 z-40 w-[min(320px,88vw)] bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] shadow-2xl flex flex-col overflow-hidden min-[1440px]:hidden">
               <div className="px-2.5 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between text-xs">
@@ -1532,6 +1687,8 @@ export function App() {
                   activeLeafId={activeLeafId}
                   onSelectSession={handleSelectSession}
                   onCreateSession={handleCreateSession}
+                  onRenameSession={handleRenameSession}
+                  onDeleteSession={handleDeleteSession}
                   onOpenCommandPalette={() => setPaletteOpen(true)}
                   onSelectLeaf={handleSelectLeaf}
                   onForkFromNode={handleForkFromNode}
@@ -1591,19 +1748,97 @@ export function App() {
                   />
 
                   {ancestryChain.length === 0 && !sessionLive.text ? (
-                    <div className="h-full flex flex-col items-center justify-center text-center py-12 text-xs text-[var(--fg-muted)] space-y-2">
-                      <Sparkles className="w-7 h-7 text-[var(--accent)] opacity-75" />
-                      <p className="text-sm font-medium text-[var(--fg-primary)]">
-                        OmniKernel 微内核已就绪（冷启动 {coldStart.totalTokens} Tokens）
-                      </p>
-                      <p>
-                        仅加载 4 把原子核心工具 + ToolSearch。在下方输入指令，或按{' '}
-                        <kbd className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono">
-                          Ctrl+K
-                        </kbd>{' '}
-                        打开命令面板。
-                      </p>
-                    </div>
+                    bootstrapReady && availableModels.length === 0 && !settings.localPlaygroundEnabled && !onboardingDismissed ? (
+                      <div className="h-full flex flex-col items-center justify-center py-8 px-2">
+                        <div className="w-full max-w-lg rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-lg space-y-4">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-start gap-3">
+                              <div className="p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)] shrink-0">
+                                <Sparkles className="w-5 h-5" />
+                              </div>
+                              <div className="space-y-1">
+                                <h2 className="text-sm font-semibold text-[var(--fg-primary)]">
+                                  OmniKernel 微内核已就绪（冷启动 {coldStart.totalTokens} Tokens）
+                                </h2>
+                                <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                                  尚未检测到可用模型渠道。可一键探测本地网关、接入 BYOK Key，或显式开启零成本本地演练模式立即体验全链路功能。
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setOnboardingDismissed(true)}
+                              className="p-1 rounded-lg text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-elevated)]"
+                              title="稍后配置"
+                              aria-label="关闭引导卡片"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={onboardingBusy}
+                              onClick={() => void handleDiscoverGateways(false)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)] disabled:opacity-50"
+                            >
+                              <Radar className="w-3.5 h-3.5 text-[var(--accent)]" />
+                              自动探测 8317 / Ollama
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSettingsOpen(true)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)]"
+                            >
+                              <KeyRound className="w-3.5 h-3.5 text-[var(--accent)]" />
+                              配置 API Key
+                            </button>
+                            <button
+                              type="button"
+                              disabled={onboardingBusy}
+                              onClick={() => void handleTogglePlayground(true)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent)] text-[var(--bg-canvas)] hover:opacity-90 disabled:opacity-50"
+                            >
+                              <FlaskConical className="w-3.5 h-3.5" />
+                              开启本地演练模式 Playground
+                            </button>
+                          </div>
+
+                          <p className="text-[11px] text-[var(--fg-muted)]">
+                            提示：本地演练模式 (`omnikernel://playground`) 仅作为显式沙盒体验渠道，绝不静默伪造付费模型；输入{' '}
+                            <kbd className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] omni-mono">
+                              /
+                            </kbd>{' '}
+                            可唤起内置斜杠指令，或按{' '}
+                            <kbd className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] omni-mono">
+                              Ctrl+K
+                            </kbd>{' '}
+                            打开命令面板。
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="h-full flex flex-col items-center justify-center text-center py-12 text-xs text-[var(--fg-muted)] space-y-2.5">
+                        <Sparkles className="w-7 h-7 text-[var(--accent)] opacity-75" />
+                        <p className="text-sm font-medium text-[var(--fg-primary)]">
+                          OmniKernel 微内核已就绪（冷启动 {coldStart.totalTokens} Tokens）
+                        </p>
+                        {settings.localPlaygroundEnabled && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] border border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)]">
+                            <FlaskConical className="w-3 h-3" />
+                            本地演练模式已启用 · $0 沙盒
+                          </span>
+                        )}
+                        <p>
+                          仅加载 4 把原子核心工具 + ToolSearch。在下方输入指令，或按{' '}
+                          <kbd className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono">
+                            Ctrl+K
+                          </kbd>{' '}
+                          打开命令面板。
+                        </p>
+                      </div>
+                    )
                   ) : (
                     ancestryChain.map((msg, idx) => renderMessageItem(msg, idx))
                   )}
@@ -1660,6 +1895,8 @@ export function App() {
                 <DualComposer
                   value={composerText}
                   onChange={handleComposerChange}
+                  attachments={composerAttachments}
+                  onChangeAttachments={setComposerAttachments}
                   isRunning={isRunning}
                   permissionMode={activeSession?.permission_mode ?? settings.defaultPermissionMode}
                   onChangePermissionMode={async (mode: PermissionMode) => {
@@ -1872,6 +2109,14 @@ export function App() {
 
           {/* Right Slide-Over Drawer for Hyprland 600-959px */}
           {rightDrawerOpen && (
+            <div
+              aria-hidden="true"
+              onClick={() => setRightDrawerOpen(false)}
+              className="fixed inset-x-0 top-[var(--topbar-height)] bottom-0 z-30 backdrop-blur-[1px] min-[960px]:hidden"
+              style={{ backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 68%, transparent)' }}
+            />
+          )}
+          {rightDrawerOpen && (
             <div className="omni-tiling-drawer fixed top-[var(--topbar-height)] bottom-0 right-0 z-40 w-[min(380px,90vw)] bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] shadow-2xl flex flex-col overflow-hidden min-[960px]:hidden">
               <div className="px-2.5 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between text-xs">
                 <div className="flex items-center gap-1">
@@ -2004,6 +2249,8 @@ export function App() {
           wsRef.current?.setThemeMode(merged.themeMode);
           await refreshBootstrap();
         }}
+        onDiscoverGateways={() => handleDiscoverGateways(false)}
+        onTogglePlayground={handleTogglePlayground}
         onClose={() => setSettingsOpen(false)}
       />
 

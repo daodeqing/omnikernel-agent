@@ -11,6 +11,7 @@ import {
   Smartphone,
   Swords,
   AlertTriangle,
+  Trash2,
   Wifi,
   WifiOff,
   Workflow,
@@ -30,6 +31,7 @@ export interface TopBarProps {
   activeSpaceId: string;
   onSelectSpace: (spaceId: string) => void;
   onCreateSpace: (input: { name: string; workspacePath: string }) => Promise<void>;
+  onDeleteSpace?: (spaceId: string) => Promise<void>;
   uiMode: UiMode;
   onToggleUiMode: (mode: UiMode) => void;
   arenaOpen: boolean;
@@ -46,6 +48,7 @@ export interface TopBarProps {
   routing: ModelRoutingConfig;
   activeModelId: string;
   gatewayLabel: string;
+  localPlaygroundEnabled?: boolean;
   wsState: WsConnectionState;
   onToggleLeftDrawer: () => void;
   onToggleRightDrawer: () => void;
@@ -62,6 +65,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeSpaceId,
   onSelectSpace,
   onCreateSpace,
+  onDeleteSpace,
   uiMode,
   onToggleUiMode,
   arenaOpen,
@@ -78,6 +82,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   routing,
   activeModelId,
   gatewayLabel,
+  localPlaygroundEnabled = false,
   wsState,
   onToggleLeftDrawer,
   onToggleRightDrawer,
@@ -180,24 +185,38 @@ export const TopBar: React.FC<TopBarProps> = ({
 
               <div className="max-h-48 overflow-y-auto space-y-0.5">
                 {spaces.map((sp) => (
-                  <button
+                  <div
                     key={sp.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectSpace(sp.id);
-                      setSpaceMenuOpen(false);
-                    }}
-                    className={`w-full text-left px-2 py-1.5 rounded-[var(--radius-sm)] text-xs flex flex-col cursor-pointer ${
+                    className={`flex items-center gap-1 px-2 py-1.5 rounded-[var(--radius-sm)] text-xs ${
                       sp.id === activeSpaceId
                         ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                         : 'hover:bg-[var(--bg-elevated)] text-[var(--fg-primary)]'
                     }`}
                   >
-                    <span className="font-medium truncate">{sp.name}</span>
-                    <span className="text-[11px] text-[var(--fg-muted)] omni-mono truncate">
-                      {sp.workspace_path}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectSpace(sp.id);
+                        setSpaceMenuOpen(false);
+                      }}
+                      className="flex-1 min-w-0 text-left flex flex-col cursor-pointer"
+                    >
+                      <span className="font-medium truncate">{sp.name}</span>
+                      <span className="text-[11px] text-[var(--fg-muted)] omni-mono truncate">
+                        {sp.workspace_path}
+                      </span>
+                    </button>
+                    {onDeleteSpace && spaces.length > 1 && (
+                      <button
+                        type="button"
+                        title={`删除工作空间 ${sp.name}`}
+                        onClick={() => void onDeleteSpace(sp.id)}
+                        className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
 
@@ -463,7 +482,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             <WifiOff className="w-3.5 h-3.5 text-[var(--status-warn)]" />
           )}
           <Settings className="w-3.5 h-3.5 text-[var(--fg-muted)]" />
-          <span className="hidden min-[700px]:inline omni-mono text-[11px]">{gatewayLabel}</span>
+          <span className="hidden min-[700px]:inline omni-mono text-[11px]">
+            {localPlaygroundEnabled ? '演练' : gatewayLabel}
+          </span>
         </button>
 
         {uiMode === 'control' && (

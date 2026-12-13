@@ -2,9 +2,13 @@ import type { AppConfig } from '../config.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type { GatewayEndpoint, ToolCall, ToolDefinition } from '../types.js';
 
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 export interface ChatMessagePayload {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string | null;
+  content: string | ChatContentPart[] | null;
   tool_calls?: Array<{
     id: string;
     type: 'function';
@@ -57,6 +61,13 @@ interface RawToolCallAccum {
 
 const GATEWAYS_KV_KEY = 'gateways';
 
+export const PLAYGROUND_BASE_URL = 'omnikernel://playground';
+export const PLAYGROUND_MODELS = [
+  'omnikernel-playground',
+  'omnikernel-playground-fast',
+  'omnikernel-playground-judge',
+];
+
 /**
  * Rough transparent price estimation (USD) per 1M tokens when gateway does not report cost.
  * Zero hidden markups: purely local telemetry-free heuristic for daily budget guardrails.
@@ -71,7 +82,15 @@ export function estimateUsageUsd(
   let inputPerMillion = 1.5;
   let outputPerMillion = 6.0;
 
-  if (lower.includes('opus')) {
+  if (
+    lower.includes('playground') ||
+    lower.includes('ollama') ||
+    lower.includes('local') ||
+    lower.includes('llama')
+  ) {
+    inputPerMillion = 0;
+    outputPerMillion = 0;
+  } else if (lower.includes('opus')) {
     inputPerMillion = 15.0;
     outputPerMillion = 75.0;
   } else if (lower.includes('sonnet') || lower.includes('claude')) {
@@ -86,9 +105,6 @@ export function estimateUsageUsd(
   } else if (lower.includes('deepseek') || lower.includes('qwen')) {
     inputPerMillion = 0.3;
     outputPerMillion = 1.2;
-  } else if (lower.includes('ollama') || lower.includes('local') || lower.includes('llama')) {
-    inputPerMillion = 0;
-    outputPerMillion = 0;
   }
 
   const uncachedPrompt = Math.max(0, promptTokens - cachedTokens);
@@ -231,6 +247,29 @@ export class GatewayPool {
         if (!ep.enabled || !ep.baseUrl) {
           return ep;
         }
+        if (ep.baseUrl === PLAYGROUND_BASE_URL) {
+          const modelIds = ep.models && ep.models.length > 0 ? ep.models : [...PLAYGROUND_MODELS];
+          for (const modelId of modelIds) {
+            const dedupeKey = `${ep.id}::${modelId}`;
+            if (!seen.has(dedupeKey)) {
+              seen.add(dedupeKey);
+              allModels.push({
+                id: modelId,
+                gatewayId: ep.id,
+                gatewayName: ep.name,
+                latencyMs: 1,
+              });
+            }
+          }
+          const nextEp: GatewayEndpoint = {
+            ...ep,
+            models: modelIds,
+            latencyMs: 1,
+          };
+          delete nextEp.lastError;
+          return nextEp;
+        }
+
         const keys = ep.apiKeys.length > 0 ? ep.apiKeys : [''];
         let lastErr: string | undefined;
 
@@ -244,7 +283,7 @@ export class GatewayPool {
             const res = await fetch(`${normalizeBaseUrl(ep.baseUrl)}/models`, {
               method: 'GET',
               headers,
-              signal: AbortSignal.timeout(6000),
+              signal: AbortSignal.timeout(4000),
             });
             const latencyMs = Math.max(1, Date.now() - startedAt);
             if (!res.ok) {
@@ -312,6 +351,76 @@ export class GatewayPool {
     };
   }
 
+  async discoverLocalGateways(): Promise<{
+    endpoints: GatewayEndpoint[];
+    models: ProbedModelInfo[];
+    discoveredProviders: string[];
+  }> {
+    const existing = this.getGateways();
+    const candidateSpecs: Array<{ id: string; name: string; baseUrl: string; key: string }> = [
+      {
+        id: 'default-8317',
+        name: 'Local CLIProxyAPI (8317)',
+        baseUrl: 'http://127.0.0.1:8317/v1',
+        key: this.config.defaultApiKey || 'sk-local-gateway',
+      },
+      {
+        id: 'ollama-11434',
+        name: 'Local Ollama (11434)',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        key: 'ollama',
+      },
+    ];
+
+    const discoveredProviders: string[] = [];
+    const nextGateways = [...existing];
+
+    for (const spec of candidateSpecs) {
+      const normalized = normalizeBaseUrl(spec.baseUrl);
+      const already = nextGateways.find((g) => normalizeBaseUrl(g.baseUrl) === normalized);
+      if (already) continue;
+      try {
+        const res = await fetch(`${normalized}/models`, {
+          method: 'GET',
+          headers: spec.key ? { Authorization: `Bearer ${spec.key}` } : {},
+          signal: AbortSignal.timeout(700),
+        });
+        if (res.ok) {
+          nextGateways.push({
+            id: spec.id,
+            name: spec.name,
+            baseUrl: normalized,
+            apiKeys: [spec.key],
+            enabled: true,
+            models: [],
+          });
+          discoveredProviders.push(spec.name);
+        }
+      } catch {
+        // Not running locally; ignore cleanly
+      }
+    }
+
+    if (discoveredProviders.length > 0) {
+      this.saveGateways(nextGateways);
+    }
+
+    const probed = await this.probeModels();
+    for (const ep of probed.endpoints) {
+      if (!ep.lastError && ep.enabled && ep.models && ep.models.length > 0) {
+        if (!discoveredProviders.includes(ep.name)) {
+          discoveredProviders.push(ep.name);
+        }
+      }
+    }
+
+    return {
+      endpoints: probed.endpoints,
+      models: probed.models,
+      discoveredProviders,
+    };
+  }
+
   async completeChat(req: CompleteChatRequest): Promise<CompleteChatResponse> {
     const allGateways = this.getGateways();
     const enabledGateways = allGateways.filter((g) => g.enabled && g.baseUrl.length > 0);
@@ -332,6 +441,13 @@ export class GatewayPool {
       }
     }
 
+    if (effectiveModel.startsWith('omnikernel-playground')) {
+      const pgGw = enabledGateways.find((g) => g.baseUrl === PLAYGROUND_BASE_URL);
+      if (pgGw) {
+        requestedGatewayId = pgGw.id;
+      }
+    }
+
     const orderedGateways = requestedGatewayId
       ? [
           ...enabledGateways.filter((g) => g.id === requestedGatewayId),
@@ -347,6 +463,13 @@ export class GatewayPool {
         : undefined;
 
     for (const ep of orderedGateways) {
+      if (ep.baseUrl === PLAYGROUND_BASE_URL) {
+        const modelToUse = effectiveModel || ep.models?.[0] || PLAYGROUND_MODELS[0];
+        const parsed = await this.completePlaygroundChat(req, ep.id, modelToUse, formattedTools);
+        this.recordEndpointStatus(ep.id, 18, undefined);
+        return parsed;
+      }
+
       const keys = ep.apiKeys.length > 0 ? ep.apiKeys : [''];
       const modelToUse = effectiveModel || ep.models?.[0] || 'gpt-4o';
 
@@ -439,6 +562,321 @@ export class GatewayPool {
     throw new Error(
       `All gateway attempts failed (${attemptErrors.length}): ${attemptErrors.join(' | ')}`,
     );
+  }
+
+  private extractMessageText(content: ChatMessagePayload['content']): string {
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((part) => (part.type === 'text' ? part.text : `[image:${part.image_url.url.slice(0, 48)}]`))
+        .join('\n');
+    }
+    return '';
+  }
+
+  private async completePlaygroundChat(
+    req: CompleteChatRequest,
+    gatewayId: string,
+    modelUsed: string,
+    formattedTools?: unknown[],
+  ): Promise<CompleteChatResponse> {
+    const sleep = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (req.signal?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const timer = setTimeout(resolve, ms);
+        req.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            reject(new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true },
+        );
+      });
+
+    const streamChunks = async (text: string, thinking?: string) => {
+      if (thinking && req.onDelta) {
+        req.onDelta({ reasoning: thinking });
+        await sleep(16);
+      }
+      const parts = text.match(/[\s\S]{1,24}/g) ?? [text];
+      for (const piece of parts) {
+        if (req.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        req.onDelta?.({ text: piece });
+        await sleep(14);
+      }
+    };
+
+    const availableToolNames = new Set(
+      (formattedTools ?? [])
+        .map((t) => {
+          const obj = t as Record<string, unknown>;
+          const fn = obj.function as Record<string, unknown> | undefined;
+          return typeof fn?.name === 'string' ? fn.name : typeof obj.name === 'string' ? obj.name : '';
+        })
+        .filter(Boolean),
+    );
+
+    const lastMsg = req.messages[req.messages.length - 1];
+    const userMsgs = req.messages.filter((m) => m.role === 'user');
+    const lastUserText = userMsgs.length > 0 ? this.extractMessageText(userMsgs[userMsgs.length - 1].content) : '';
+    const sysText = req.messages
+      .filter((m) => m.role === 'system')
+      .map((m) => this.extractMessageText(m.content))
+      .join('\n');
+
+    const promptTokens = Math.max(48, Math.ceil((sysText.length + lastUserText.length) / 3.5));
+
+    // Handle structured orchestrator JSON tasks (Plan, Monitor Judge, Cross-Model /review)
+    if (lastUserText.includes('winnerCandidateId') || sysText.includes('Monitor Judge')) {
+      const jsonOut = JSON.stringify({
+        winnerCandidateId: 'cand_1',
+        summary: 'Playground Monitor Judge 已完成对比评估：候选 A 结构更清晰、步骤可执行且无幻觉引用。',
+        scores: [
+          {
+            candidateId: 'cand_1',
+            accuracy: 9,
+            hallucinationRisk: 'low',
+            codeQuality: 9,
+            overallScore: 92,
+            notes: '条理清晰，边界与验证条件完整。',
+          },
+          {
+            candidateId: 'cand_2',
+            accuracy: 8,
+            hallucinationRisk: 'low',
+            codeQuality: 8,
+            overallScore: 84,
+            notes: '表达简洁，部分验证细节略简化。',
+          },
+        ],
+      });
+      await streamChunks(jsonOut);
+      return {
+        content: jsonOut,
+        toolCalls: [],
+        modelUsed,
+        gatewayId,
+        promptTokens,
+        completionTokens: Math.ceil(jsonOut.length / 3.5),
+        cachedTokens: 0,
+        finishReason: 'stop',
+      };
+    }
+
+    if (lastUserText.includes('"verdict"') || sysText.includes('code reviewer')) {
+      const reviewJson = JSON.stringify({
+        verdict: 'comment',
+        summary: 'Playground 交叉审查完成：核心改动结构稳健，建议补充边界输入校验与单元测试覆盖。',
+        findings: [
+          {
+            severity: 'info',
+            message: '建议在提交前确认新增文件的错误处理分支与回滚 Checkpoint 状态。',
+            suggestion: '点击下方按钮发送修复或补充断言指令。',
+          },
+        ],
+      });
+      await streamChunks(reviewJson);
+      return {
+        content: reviewJson,
+        toolCalls: [],
+        modelUsed,
+        gatewayId,
+        promptTokens,
+        completionTokens: Math.ceil(reviewJson.length / 3.5),
+        cachedTokens: 0,
+        finishReason: 'stop',
+      };
+    }
+
+    if (lastUserText.includes('"steps"') && sysText.includes('architect')) {
+      const planJson = JSON.stringify({
+        title: '可执行架构实施计划 (Playground)',
+        summary: '按可批注分步推进：先核对边界，再修改代码并渲染验证。',
+        steps: [
+          { id: 'step-1', title: '梳理目标需求与依赖接口契约', description: '确认输入输出与安全边界' },
+          { id: 'step-2', title: '实施改动并生成实时可视化产物', description: '保留 Checkpoint 以便秒级 Undo' },
+          { id: 'step-3', title: '执行回归校验与异构交叉审查', description: '确认无回归问题后交付' },
+        ],
+      });
+      await streamChunks(planJson);
+      return {
+        content: planJson,
+        toolCalls: [],
+        modelUsed,
+        gatewayId,
+        promptTokens,
+        completionTokens: Math.ceil(planJson.length / 3.5),
+        cachedTokens: 0,
+        finishReason: 'stop',
+      };
+    }
+
+    // Handle post-tool follow-up step
+    if (lastMsg?.role === 'tool') {
+      const toolOut = this.extractMessageText(lastMsg.content);
+      if (toolOut.includes('create_artifact') && availableToolNames.has('create_artifact') && !toolOut.includes('artifactId')) {
+        const artifactHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>OmniKernel Interactive Canvas</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d0f14;color:#e6edf3;font-family:system-ui,sans-serif}.card{width:min(420px,90vw);padding:20px;border-radius:14px;border:1px solid rgba(255,255,255,.12);background:#141821;box-shadow:0 20px 50px rgba(0,0,0,.45)}h1{margin:0 0 8px;font-size:18px;color:#58a6ff}p{margin:0 0 14px;font-size:13px;color:#8b949e}button{padding:8px 14px;border-radius:8px;border:1px solid #58a6ff;background:rgba(88,166,255,.16);color:#e6edf3;cursor:pointer;font-weight:600}.score{font-size:28px;font-weight:700;margin:12px 0;font-variant-numeric:tabular-nums}</style></head><body><div class="card"><h1>OmniKernel 交互微应用沙盒</h1><p>已通过零 Schema ToolSearch 按需加载并实时渲染。点击下方按钮测试交互状态：</p><div class="score" id="count">0</div><button id="btn">⚡ 触发脉冲 +1</button></div><script>let n=0;const c=document.getElementById('count');document.getElementById('btn').onclick=()=>{n+=1;c.textContent=String(n);};</script></body></html>`;
+        const callArgs = JSON.stringify({
+          title: 'OmniKernel Interactive Pulse Card',
+          category: 'web',
+          stepCaption: '交互沙盒演示画布',
+          html: artifactHtml,
+        });
+        return {
+          content: '',
+          reasoningContent: '已通过 ToolSearch 激活 create_artifact，正在生成交互式画布工件...',
+          toolCalls: [
+            {
+              id: `pg_art_${Date.now().toString(36)}`,
+              name: 'create_artifact',
+              arguments: JSON.parse(callArgs),
+              rawArguments: callArgs,
+            },
+          ],
+          modelUsed,
+          gatewayId,
+          promptTokens,
+          completionTokens: 48,
+          cachedTokens: 0,
+          finishReason: 'tool_calls',
+        };
+      }
+
+      const summary = `已完成工具调用并收到执行结果：\n\n\`\`\`\n${toolOut.slice(0, 600)}\n\`\`\`\n\n你可以继续在右侧查看画布 / ±Diff Checkpoint，或直接输入下一条指令。`;
+      await streamChunks(summary, '整理工具输出并生成简洁结论...');
+      return {
+        content: summary,
+        reasoningContent: '整理工具输出并生成简洁结论...',
+        toolCalls: [],
+        modelUsed,
+        gatewayId,
+        promptTokens,
+        completionTokens: Math.ceil(summary.length / 3.5),
+        cachedTokens: 16,
+        finishReason: 'stop',
+      };
+    }
+
+    const lowerPrompt = lastUserText.toLowerCase();
+
+    // Trigger real SafetyGuard approval banner when requested
+    if (lowerPrompt.includes('rm -rf') || lowerPrompt.includes('危险') || lowerPrompt.includes('审批')) {
+      const cmdArgs = JSON.stringify({ command: 'rm -rf /tmp/omnikernel-playground-demo' });
+      return {
+        content: '',
+        reasoningContent: '检测到需要安全护栏审批的操作，提交 run_shell 等待用户确认...',
+        toolCalls: [
+          {
+            id: `pg_shell_${Date.now().toString(36)}`,
+            name: 'run_shell',
+            arguments: { command: 'rm -rf /tmp/omnikernel-playground-demo' },
+            rawArguments: cmdArgs,
+          },
+        ],
+        modelUsed,
+        gatewayId,
+        promptTokens,
+        completionTokens: 28,
+        cachedTokens: 0,
+        finishReason: 'tool_calls',
+      };
+    }
+
+    // Trigger Visual Sandbox Artifact creation (via ToolSearch -> create_artifact)
+    if (
+      lowerPrompt.includes('网站') ||
+      lowerPrompt.includes('小游戏') ||
+      lowerPrompt.includes('海报') ||
+      lowerPrompt.includes('画布') ||
+      lowerPrompt.includes('create_artifact') ||
+      lowerPrompt.includes('交互')
+    ) {
+      if (!availableToolNames.has('create_artifact') && availableToolNames.has('tool_search')) {
+        const searchArgs = JSON.stringify({ query: 'create_artifact', limit: 3 });
+        return {
+          content: '',
+          reasoningContent: '冷启动仅挂载 4 个核心工具；按需调用 tool_search 唤醒 create_artifact...',
+          toolCalls: [
+            {
+              id: `pg_search_${Date.now().toString(36)}`,
+              name: 'tool_search',
+              arguments: { query: 'create_artifact', limit: 3 },
+              rawArguments: searchArgs,
+            },
+          ],
+          modelUsed,
+          gatewayId,
+          promptTokens,
+          completionTokens: 24,
+          cachedTokens: 0,
+          finishReason: 'tool_calls',
+        };
+      }
+    }
+
+    // Trigger real Workspace Checkpoint & Diff when requested
+    if (lowerPrompt.includes('checkpoint') || lowerPrompt.includes('diff') || lowerPrompt.includes('写文件')) {
+      const writeArgs = JSON.stringify({
+        path: 'playground-demo.md',
+        content: `# OmniKernel Playground Note\n\nGenerated at ${new Date().toISOString()}\nPrompt: ${lastUserText.slice(0, 120)}\n`,
+      });
+      return {
+        content: '',
+        reasoningContent: '在工作区内写入演示文件并生成 Checkpoint 快照...',
+        toolCalls: [
+          {
+            id: `pg_write_${Date.now().toString(36)}`,
+            name: 'write_file',
+            arguments: JSON.parse(writeArgs),
+            rawArguments: writeArgs,
+          },
+        ],
+        modelUsed,
+        gatewayId,
+        promptTokens,
+        completionTokens: 32,
+        cachedTokens: 0,
+        finishReason: 'tool_calls',
+      };
+    }
+
+    const displayPrompt =
+      lastUserText
+        .split(/\r?\n/)[0]
+        ?.replace(/\*\*+/g, '')
+        .trim()
+        .slice(0, 120) || '空指令';
+    const hasAttachedContext = lastUserText.includes('--- Attached File:') || lastUserText.includes('[附件:');
+    const reply = [
+      `### OmniKernel 本地演练响应 (\`${modelUsed}\`)`,
+      '',
+      `已收到指令：**${displayPrompt}**`,
+      ...(hasAttachedContext ? ['', '- **附件解析**：已读取随消息附带的本地文件/图像上下文。'] : []),
+      '',
+      '- **当前状态**：运行在零费用本地演练模式 (`omnikernel://playground`)，支持真实流式渲染、`Enter` 中途温和注入与 `Tab` 下轮队列。',
+      '- **快捷试玩提示**：',
+      '  1. 发送「**做一个交互网站画布**」→ 体验 `ToolSearch` 唤醒与右侧 **SEP-1865 实时沙盒** + 截屏对比；',
+      '  2. 发送「**写文件测试 Checkpoint**」→ 体验右侧 **±Diff 审查**、`/review` 与秒级 Undo；',
+      '  3. 发送「**测试危险命令 rm -rf**」→ 体验 **SafetyGuard 高危熔断审批** 与 `/mobile` 遥控同步；',
+      '  4. 在顶部 ⚙️ 设置中随时探测本地 `8317` / Ollama 或填入真实 API Key 切换生产模型。',
+    ].join('\n');
+
+    await streamChunks(reply, '分析用户指令并流式组织清晰响应...');
+    return {
+      content: reply,
+      reasoningContent: '分析用户指令并流式组织清晰响应...',
+      toolCalls: [],
+      modelUsed,
+      gatewayId,
+      promptTokens,
+      completionTokens: Math.ceil(reply.length / 3.5),
+      cachedTokens: 24,
+      finishReason: 'stop',
+    };
   }
 
   private recordEndpointStatus(gatewayId: string, latencyMs: number, lastError?: string): void {

@@ -16,7 +16,11 @@ import { AgentLoop } from '../harness/agent-loop.js';
 import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
 import { ToolRegistry } from '../harness/tool-registry.js';
-import { GatewayPool } from '../providers/gateway-pool.js';
+import {
+  GatewayPool,
+  PLAYGROUND_BASE_URL,
+  PLAYGROUND_MODELS,
+} from '../providers/gateway-pool.js';
 import { RecipeEngine } from '../recipes/recipe-engine.js';
 import { HookManager } from '../runtime/hook-manager.js';
 import { OmarchyThemeWatcher } from '../runtime/omarchy-theme.js';
@@ -33,6 +37,7 @@ import type {
   ApprovalStatus,
   ArenaRunRequest,
   ArtifactCategory,
+  AttachmentInput,
   GatewayEndpoint,
   HookDefinition,
   ModelRole,
@@ -484,6 +489,10 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
   function getAppSettings(): AppSettings {
     const stored = db.getSetting<Partial<AppSettings>>('settings', {});
+    const gateways = gatewayPool.getGateways();
+    const hasPlaygroundGw = gateways.some(
+      (g) => g.enabled && g.baseUrl === PLAYGROUND_BASE_URL,
+    );
     return {
       themeMode: isValidThemeMode(stored.themeMode) ? stored.themeMode : 'omarchy',
       uiMode: isValidUiMode(stored.uiMode) ? stored.uiMode : 'control',
@@ -503,7 +512,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         typeof stored.allowLanRemote === 'boolean'
           ? stored.allowLanRemote
           : config.allowLanRemote,
-      gateways: gatewayPool.getGateways(),
+      localPlaygroundEnabled:
+        typeof stored.localPlaygroundEnabled === 'boolean'
+          ? stored.localPlaygroundEnabled && hasPlaygroundGw
+          : hasPlaygroundGw,
+      gateways,
       modelRouting: orchestrator.getModelRouting(),
     };
   }
@@ -536,6 +549,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     }
     if (typeof patch.allowLanRemote === 'boolean') {
       nextStored.allowLanRemote = patch.allowLanRemote;
+    }
+    if (typeof patch.localPlaygroundEnabled === 'boolean') {
+      nextStored.localPlaygroundEnabled = patch.localPlaygroundEnabled;
     }
 
     db.setSetting('settings', nextStored);
@@ -627,6 +643,17 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       return;
     }
 
+    // DELETE /api/spaces/:id
+    if (method === 'DELETE' && segments.length === 3 && segments[1] === 'spaces') {
+      const spaceId = segments[2];
+      const result = db.deleteSpace(spaceId);
+      if (!result.deleted) {
+        throw new HttpRequestError(400, result.reason || `Unable to delete space: ${spaceId}`);
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
     // GET /api/sessions
     if (method === 'GET' && pathname === '/api/sessions') {
       const spaceId = url.searchParams.get('spaceId') || undefined;
@@ -669,6 +696,19 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     // /api/sessions/:id/...
     if (segments.length >= 3 && segments[1] === 'sessions') {
       const sessionId = segments[2];
+
+      // DELETE /api/sessions/:id
+      if (method === 'DELETE' && segments.length === 3) {
+        if (agentLoop.isRunning(sessionId)) {
+          agentLoop.abortRun(sessionId);
+        }
+        const result = db.deleteSession(sessionId);
+        if (!result.deleted) {
+          throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+        }
+        sendJson(res, 200, result);
+        return;
+      }
 
       // PATCH /api/sessions/:id
       if (method === 'PATCH' && segments.length === 3) {
@@ -757,11 +797,20 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       if (method === 'POST' && segments.length === 4 && segments[3] === 'send') {
         const body = await readJsonBody(req);
         const content = typeof body.content === 'string' ? body.content : '';
-        if (!content.trim()) {
-          throw new HttpRequestError(400, 'content is required');
+        const attachments = Array.isArray(body.attachments)
+          ? (body.attachments as AttachmentInput[]).filter(
+              (a) => a && typeof a.name === 'string' && typeof a.mimeType === 'string',
+            )
+          : undefined;
+        if (!content.trim() && (!attachments || attachments.length === 0)) {
+          throw new HttpRequestError(400, 'content or attachments is required');
         }
 
-        const trimmedContent = content.trim();
+        const effectiveContent = content.trim()
+          ? content
+          : `请结合附件进行分析：${attachments!.map((a) => a.name).join(', ')}`;
+        const trimmedContent = effectiveContent.trim();
+
         if (trimmedContent === '/reload' || trimmedContent.startsWith('/reload ')) {
           const sess = db.getSession(sessionId);
           if (!sess) {
@@ -799,18 +848,91 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
         if (trimmedContent.startsWith('/')) {
           const spaceIdx = trimmedContent.indexOf(' ');
-          const cmdName = (spaceIdx === -1 ? trimmedContent : trimmedContent.slice(0, spaceIdx)).slice(1);
+          const cmdName = (spaceIdx === -1 ? trimmedContent : trimmedContent.slice(0, spaceIdx))
+            .slice(1)
+            .toLowerCase();
           const argsText = spaceIdx === -1 ? '' : trimmedContent.slice(spaceIdx + 1).trim();
+          const sess = db.getSession(sessionId);
+          if (!sess) {
+            throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+          }
+
+          if (cmdName === 'help') {
+            const helpMsg = sessionTree.appendMessage({
+              sessionId,
+              role: 'system_note',
+              branchLabel: 'help',
+              content:
+                '可用斜杠命令：`/plan <目标>` 生成可批注计划 · `/fork [分支名]` 从当前节点分叉 · `/review` 异构交叉审查 · `/clear` 从根重启洁净支路（保留原分支） · `/reload` 热重载 TS 扩展',
+            });
+            sendJson(res, 200, { accepted: true, mode: 'normal', command: 'help', message: helpMsg });
+            return;
+          }
+
+          if (cmdName === 'clear') {
+            const updated = db.updateSession(sessionId, { active_leaf_id: null, status: 'idle' });
+            emitEvent(sessionId, 'run.finished', { sessionId, status: 'idle', cleared: true });
+            sendJson(res, 200, {
+              accepted: true,
+              mode: 'normal',
+              command: 'clear',
+              session: updated,
+            });
+            return;
+          }
+
+          if (cmdName === 'fork') {
+            const leafId = sess.active_leaf_id;
+            if (!leafId) {
+              throw new HttpRequestError(400, '当前会话暂无消息节点可分叉');
+            }
+            const forked = sessionTree.forkSession(
+              sessionId,
+              leafId,
+              argsText || `fork-${Date.now().toString(36).slice(-4)}`,
+            );
+            emitEvent(sessionId, 'run.finished', { sessionId, status: 'idle', forked: true });
+            sendJson(res, 200, {
+              accepted: true,
+              mode: 'normal',
+              command: 'fork',
+              fork: forked,
+              message: forked.branchNode,
+            });
+            return;
+          }
+
+          if (cmdName === 'plan') {
+            const goal = argsText || sess.title || '制定当前任务执行计划';
+            const plan = await orchestrator.proposePlan(sessionId, goal);
+            sendJson(res, 200, { accepted: true, mode: 'normal', command: 'plan', plan });
+            return;
+          }
+
+          if (cmdName === 'review') {
+            const review = await orchestrator.runCrossReview(sessionId);
+            const reviewMsg = sessionTree.appendMessage({
+              sessionId,
+              role: 'system_note',
+              branchLabel: 'review',
+              content: `异构交叉审查 (${review.reviewerModelId}) [${review.verdict}]：${review.summary}`,
+            });
+            sendJson(res, 200, {
+              accepted: true,
+              mode: 'normal',
+              command: 'review',
+              review,
+              message: reviewMsg,
+            });
+            return;
+          }
+
           const workspaceDir = resolveWorkspaceDir(sessionId);
           const cmdRes = await extensionManager.runCommand(cmdName, argsText, {
             sessionId,
             workspaceDir,
           });
           if (cmdRes.found) {
-            const sess = db.getSession(sessionId);
-            if (!sess) {
-              throw new HttpRequestError(404, `Session not found: ${sessionId}`);
-            }
             const outText = cmdRes.error
               ? `/${cmdName} error: ${cmdRes.error}`
               : cmdRes.output || `Command /${cmdName} completed`;
@@ -847,11 +969,12 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
         const result = await agentLoop.sendMessage({
           sessionId,
-          content,
+          content: effectiveContent,
           mode,
           roleOverride,
           modelOverride,
           piiRedaction,
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
         });
 
         if (!result.accepted) {
@@ -1206,6 +1329,136 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         endpoints: probed.endpoints,
         models: modelNames,
         probedModels: probed.models,
+      });
+      return;
+    }
+
+    // POST /api/gateways/discover
+    if (method === 'POST' && pathname === '/api/gateways/discover') {
+      const body = await readJsonBody(req);
+      const autoAssign = body.autoAssign !== false;
+      const discovered = await gatewayPool.discoverLocalGateways();
+      const modelNames = Array.from(new Set(discovered.models.map((m) => m.id)));
+
+      let routing = orchestrator.getModelRouting();
+      if (autoAssign && discovered.models.length > 0) {
+        const first = discovered.models[0];
+        const second = discovered.models[1] ?? first;
+        const patch: Partial<ModelRoutingConfig> = {};
+        if (!routing.chat.modelId) patch.chat = { gatewayId: first.gatewayId, modelId: first.id };
+        if (!routing.planner.modelId) patch.planner = { gatewayId: first.gatewayId, modelId: first.id };
+        if (!routing.executor.modelId) patch.executor = { gatewayId: first.gatewayId, modelId: first.id };
+        if (!routing.reviewer.modelId) patch.reviewer = { gatewayId: second.gatewayId, modelId: second.id };
+        if (!routing.judge.modelId) patch.judge = { gatewayId: second.gatewayId, modelId: second.id };
+        if (Object.keys(patch).length > 0) {
+          routing = orchestrator.saveModelRouting(patch);
+        }
+      }
+
+      sendJson(res, 200, {
+        endpoints: discovered.endpoints,
+        models: modelNames,
+        probedModels: discovered.models,
+        discoveredProviders: discovered.discoveredProviders,
+        routing,
+      });
+      return;
+    }
+
+    // POST /api/gateways/playground
+    if (method === 'POST' && pathname === '/api/gateways/playground') {
+      const body = await readJsonBody(req);
+      const enabled = body.enabled !== false;
+      const current = gatewayPool.getGateways();
+      const withoutPg = current.filter((g) => g.baseUrl !== PLAYGROUND_BASE_URL);
+      let nextGateways = withoutPg;
+
+      if (enabled) {
+        nextGateways = [
+          ...withoutPg,
+          {
+            id: 'local-playground',
+            name: 'Local Interactive Playground (0 Cost Demo)',
+            baseUrl: PLAYGROUND_BASE_URL,
+            apiKeys: ['playground'],
+            enabled: true,
+            models: [...PLAYGROUND_MODELS],
+            latencyMs: 1,
+          },
+        ];
+      }
+
+      const savedGateways = gatewayPool.saveGateways(nextGateways);
+      const routing = orchestrator.getModelRouting();
+      if (enabled) {
+        const patch: Partial<ModelRoutingConfig> = {};
+        for (const role of [
+          'chat',
+          'planner',
+          'executor',
+          'reviewer',
+          'visionHelper',
+          'reasoningHelper',
+          'judge',
+        ] as ModelRole[]) {
+          if (!routing[role]?.modelId) {
+            patch[role] = {
+              gatewayId: 'local-playground',
+              modelId:
+                role === 'judge'
+                  ? 'omnikernel-playground-judge'
+                  : role === 'executor'
+                    ? 'omnikernel-playground-fast'
+                    : 'omnikernel-playground',
+            };
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          orchestrator.saveModelRouting(patch);
+        }
+      } else {
+        const patch: Partial<ModelRoutingConfig> = {};
+        for (const role of [
+          'chat',
+          'planner',
+          'executor',
+          'reviewer',
+          'visionHelper',
+          'reasoningHelper',
+          'judge',
+        ] as ModelRole[]) {
+          if (routing[role]?.gatewayId === 'local-playground') {
+            patch[role] = { gatewayId: 'default-8317', modelId: '' };
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          orchestrator.saveModelRouting(patch);
+        }
+      }
+
+      const savedSettings = saveAppSettings({ localPlaygroundEnabled: enabled });
+      sendJson(res, 200, {
+        enabled,
+        gateways: savedGateways,
+        settings: savedSettings,
+      });
+      return;
+    }
+
+    // GET /api/logs
+    if (method === 'GET' && pathname === '/api/logs') {
+      const rawLines = Number(url.searchParams.get('lines') ?? '120');
+      const maxLines = Number.isFinite(rawLines) && rawLines > 0 ? Math.min(rawLines, 500) : 120;
+      const logPath = path.join(config.dataDir, 'daemon.log');
+      if (!fs.existsSync(logPath)) {
+        sendJson(res, 200, { logPath, lines: [] });
+        return;
+      }
+      const text = fs.readFileSync(logPath, 'utf8');
+      const allLines = text.split(/\r?\n/).filter(Boolean);
+      sendJson(res, 200, {
+        logPath,
+        lines: allLines.slice(-maxLines),
       });
       return;
     }

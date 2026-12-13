@@ -1,5 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Save, Server, Settings, ShieldCheck, Trash2, X, Zap } from 'lucide-react';
+import {
+  FlaskConical,
+  Plus,
+  Radar,
+  RefreshCw,
+  Save,
+  ScrollText,
+  Server,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
 import type {
   AppSettings,
   GatewayEndpoint,
@@ -8,12 +21,20 @@ import type {
   PermissionMode,
   ThemeMode,
 } from '../../../src/types';
+import { api } from '../lib/api';
 
 export interface GatewaySettingsProps {
   open: boolean;
   settings: AppSettings;
   probedModels: string[];
   onProbeModels: () => Promise<{ endpoints: GatewayEndpoint[]; models: string[] }>;
+  onDiscoverGateways?: () => Promise<{
+    endpoints: GatewayEndpoint[];
+    models: string[];
+    discoveredProviders: string[];
+    routing: ModelRoutingConfig;
+  }>;
+  onTogglePlayground?: (enabled: boolean) => Promise<void>;
   onSaveAll: (payload: {
     gateways: GatewayEndpoint[];
     routing: ModelRoutingConfig;
@@ -37,6 +58,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   settings,
   probedModels,
   onProbeModels,
+  onDiscoverGateways,
+  onTogglePlayground,
   onSaveAll,
   onClose,
 }) => {
@@ -52,7 +75,12 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
+  const [probeNotice, setProbeNotice] = useState<string | null>(null);
   const [discoveredModels, setDiscoveredModels] = useState<string[]>(probedModels);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [daemonLogPath, setDaemonLogPath] = useState('');
+  const [daemonLogs, setDaemonLogs] = useState<string[]>([]);
 
   useEffect(() => {
     if (open) {
@@ -65,6 +93,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       setAllowLanRemote(settings.allowLanRemote);
       setDiscoveredModels(probedModels);
       setProbeError(null);
+      setProbeNotice(null);
     }
   }, [open, settings, probedModels]);
 
@@ -103,14 +132,67 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const handleProbe = async () => {
     setProbing(true);
     setProbeError(null);
+    setProbeNotice(null);
     try {
       const res = await onProbeModels();
       if (res.endpoints?.length) setGateways(res.endpoints);
       if (res.models?.length) setDiscoveredModels(res.models);
+      setProbeNotice(`探测完成：发现 ${res.models?.length ?? 0} 个可用模型。`);
     } catch (err) {
       setProbeError(err instanceof Error ? err.message : String(err));
     } finally {
       setProbing(false);
+    }
+  };
+
+  const handleDiscover = async () => {
+    if (!onDiscoverGateways) return;
+    setProbing(true);
+    setProbeError(null);
+    setProbeNotice(null);
+    try {
+      const res = await onDiscoverGateways();
+      if (res.endpoints?.length) setGateways(res.endpoints);
+      if (res.models?.length) setDiscoveredModels(res.models);
+      if (res.routing) setRouting(res.routing);
+      setProbeNotice(
+        res.discoveredProviders.length > 0
+          ? `已发现本地服务：${res.discoveredProviders.join('、')}（共 ${res.models.length} 个模型）`
+          : '未探测到在线的本地 8317 或 Ollama (11434) 服务，可填入 BYOK Key 或开启本地演练模式。',
+      );
+    } catch (err) {
+      setProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleTogglePlaygroundClick = async () => {
+    if (!onTogglePlayground) return;
+    setProbing(true);
+    setProbeError(null);
+    setProbeNotice(null);
+    try {
+      const next = !settings.localPlaygroundEnabled;
+      await onTogglePlayground(next);
+      setProbeNotice(next ? '已开启本地零成本交互演练模式 (Playground)。' : '已关闭本地演练模式。');
+    } catch (err) {
+      setProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const loadLogs = async () => {
+    setLogsLoading(true);
+    try {
+      const res = await api.getDaemonLogs(120);
+      setDaemonLogPath(res.logPath);
+      setDaemonLogs(res.lines);
+    } catch (err) {
+      setProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLogsLoading(false);
     }
   };
 
@@ -173,7 +255,35 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                 <Server className="w-3.5 h-3.5 text-[var(--accent)]" />
                 OpenAI 兼容网关池 (429 / 5xx 自动故障转移)
               </h3>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onDiscoverGateways && (
+                  <button
+                    type="button"
+                    disabled={probing}
+                    onClick={handleDiscover}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border border-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)] cursor-pointer"
+                  >
+                    <Radar className="w-3.5 h-3.5" />
+                    <span>自动发现 8317/Ollama</span>
+                  </button>
+                )}
+                {onTogglePlayground && (
+                  <button
+                    type="button"
+                    disabled={probing}
+                    onClick={handleTogglePlaygroundClick}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border cursor-pointer ${
+                      settings.localPlaygroundEnabled
+                        ? 'border-[var(--status-info)] bg-[color-mix(in_srgb,var(--status-info)_16%,transparent)] text-[var(--status-info)] font-medium'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <FlaskConical className="w-3.5 h-3.5" />
+                    <span>
+                      {settings.localPlaygroundEnabled ? '🧪 演练模式：开启' : '🧪 本地演练模式'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={probing}
@@ -193,6 +303,12 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                 </button>
               </div>
             </div>
+
+            {probeNotice && (
+              <div className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-xs text-[var(--status-ok)]">
+                {probeNotice}
+              </div>
+            )}
 
             {probeError && (
               <div className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-danger)] text-xs text-[var(--status-danger)]">
@@ -219,7 +335,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                         value={gw.name}
                         onChange={(e) => handleUpdateEndpoint(idx, { name: e.target.value })}
                         placeholder="端点名称"
-                        className="w-40 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium"
+                        className="w-64 max-w-full px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium"
                       />
                       <input
                         type="text"
@@ -351,7 +467,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   onChange={(e) => setThemeMode(e.target.value as ThemeMode)}
                   className="w-full px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                 >
-                  <option value="omarchy">Omarchy Auto-Sync (实时跟随 colors.toml)</option>
+                  <option value="omarchy">Omarchy Sync (colors.toml 联动)</option>
                   <option value="dark">Obsidian Dark (默认暗色)</option>
                   <option value="light">Paper Light (纸感亮色)</option>
                 </select>
@@ -379,6 +495,52 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                 <span>显式允许局域网手机扫码遥控 (仍强制 Token 鉴权)</span>
               </label>
             </div>
+          </section>
+
+          {/* 4. Daemon Logs Diagnostics */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !logsOpen;
+                  setLogsOpen(next);
+                  if (next && daemonLogs.length === 0) void loadLogs();
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+              >
+                <ScrollText className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span>Daemon 运行日志 (daemon.log)</span>
+              </button>
+              {logsOpen && (
+                <button
+                  type="button"
+                  disabled={logsLoading}
+                  onClick={() => void loadLogs()}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${logsLoading ? 'animate-spin' : ''}`} />
+                  <span>刷新日志</span>
+                </button>
+              )}
+            </div>
+
+            {logsOpen && (
+              <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-[11px] omni-mono space-y-1">
+                {daemonLogPath && (
+                  <div className="text-[10px] text-[var(--fg-muted)] truncate">{daemonLogPath}</div>
+                )}
+                {daemonLogs.length === 0 ? (
+                  <div className="text-[var(--fg-muted)] py-2">
+                    暂无后台日志（通过 `npm start` 或 Tauri 桌面端启动 Daemon 后自动落盘）。
+                  </div>
+                ) : (
+                  <pre className="max-h-44 overflow-auto whitespace-pre-wrap text-[11px] text-[var(--fg-primary)] m-0">
+                    {daemonLogs.join('\n')}
+                  </pre>
+                )}
+              </div>
+            )}
           </section>
 
           <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2">

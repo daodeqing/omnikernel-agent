@@ -6,6 +6,7 @@ import type {
   ArenaRunResult,
   ArtifactCategory,
   ArtifactRecord,
+  AttachmentInput,
   BootstrapPayload,
   CheckpointRecord,
   ColdStartBreakdown,
@@ -284,6 +285,12 @@ export const api = {
     return unwrapField<SpaceRecord>(res, 'space');
   },
 
+  deleteSpace(id: string): Promise<{ deleted: boolean; reason?: string }> {
+    return requestJson(`/api/spaces/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
   async listSessions(spaceId?: string): Promise<SessionInboxItem[]> {
     const query = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : '';
     const res = await requestJson<SessionInboxItem[] | { sessions: SessionInboxItem[] }>(
@@ -323,6 +330,12 @@ export const api = {
       },
     );
     return unwrapField<SessionRecord>(res, 'session');
+  },
+
+  deleteSession(id: string): Promise<{ deleted: boolean; replacementSession?: SessionRecord }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
   },
 
   getSessionTree(sessionId: string): Promise<{
@@ -376,6 +389,7 @@ export const api = {
       roleOverride?: ModelRole;
       modelOverride?: string;
       piiRedaction?: boolean;
+      attachments?: AttachmentInput[];
     },
   ): Promise<{
     accepted: boolean;
@@ -383,6 +397,9 @@ export const api = {
     runId?: string;
     message?: MessageRecord;
     queued?: QueuedMessage;
+    command?: string;
+    plan?: PlanProposal;
+    review?: CrossReviewResult;
     error?: string;
   }> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/send`, {
@@ -593,6 +610,33 @@ export const api = {
 
   probeGatewayModels(): Promise<{ endpoints: GatewayEndpoint[]; models: string[] }> {
     return requestJson('/api/gateways/models');
+  },
+
+  discoverGateways(autoAssign = true): Promise<{
+    endpoints: GatewayEndpoint[];
+    models: string[];
+    discoveredProviders: string[];
+    routing: ModelRoutingConfig;
+  }> {
+    return requestJson('/api/gateways/discover', {
+      method: 'POST',
+      body: JSON.stringify({ autoAssign }),
+    });
+  },
+
+  togglePlayground(enabled: boolean): Promise<{
+    enabled: boolean;
+    gateways: GatewayEndpoint[];
+    settings: AppSettings;
+  }> {
+    return requestJson('/api/gateways/playground', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  getDaemonLogs(lines = 120): Promise<{ logPath: string; lines: string[] }> {
+    return requestJson(`/api/logs?lines=${lines}`);
   },
 
   async getRouting(): Promise<ModelRoutingConfig> {

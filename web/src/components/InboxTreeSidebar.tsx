@@ -1,14 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Command,
   FileText,
   GitBranch,
+  Pencil,
   Plus,
   Save,
+  Search,
   Star,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { MessageRecord, SessionInboxItem, SpaceRecord } from '../../../src/types';
 
@@ -20,6 +24,8 @@ export interface InboxTreeSidebarProps {
   activeLeafId: string | null;
   onSelectSession: (sessionId: string) => void;
   onCreateSession: () => void;
+  onRenameSession?: (sessionId: string, title: string) => Promise<void>;
+  onDeleteSession?: (sessionId: string) => Promise<void>;
   onOpenCommandPalette: () => void;
   onSelectLeaf: (leafId: string) => void;
   onForkFromNode: (nodeId: string) => void;
@@ -114,6 +120,8 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   activeLeafId,
   onSelectSession,
   onCreateSession,
+  onRenameSession,
+  onDeleteSession,
   onOpenCommandPalette,
   onSelectLeaf,
   onForkFromNode,
@@ -127,9 +135,34 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
   const [savingMemory, setSavingMemory] = useState(false);
+  const [sessionFilter, setSessionFilter] = useState('');
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
 
   const treeItems = useMemo(() => buildFlattenedTree(nodes), [nodes]);
   const memoryText = memoryDraft ?? activeSpace?.memory_bank_md ?? '';
+
+  const filteredSessions = useMemo(() => {
+    const q = sessionFilter.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        (s.last_message_preview && s.last_message_preview.toLowerCase().includes(q)),
+    );
+  }, [sessions, sessionFilter]);
+
+  const commitRename = async () => {
+    if (!editingSessionId || !onRenameSession) {
+      setEditingSessionId(null);
+      return;
+    }
+    const clean = editingTitle.trim();
+    if (clean) {
+      await onRenameSession(editingSessionId, clean);
+    }
+    setEditingSessionId(null);
+  };
 
   const handleSaveMemory = async () => {
     if (!activeSpace) return;
@@ -236,49 +269,158 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           </button>
           {inboxOpen && (
             <div className="mt-1 space-y-1">
-              {sessions.map((s) => {
-                const active = s.id === activeSessionId;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => onSelectSession(s.id)}
-                    className={`w-full text-left px-2 py-1.5 rounded-[var(--radius-sm)] border transition-colors cursor-pointer ${
-                      active
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                        : 'border-transparent hover:bg-[var(--bg-elevated)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass(s.status)}`} />
-                        <span
-                          className={`text-xs font-medium truncate ${
-                            active ? 'text-[var(--accent)]' : 'text-[var(--fg-primary)]'
-                          }`}
+              {sessions.length > 1 && (
+                <div className="relative mb-1.5">
+                  <Search className="w-3 h-3 text-[var(--fg-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={sessionFilter}
+                    onChange={(e) => setSessionFilter(e.target.value)}
+                    placeholder="过滤会话..."
+                    aria-label="过滤会话列表"
+                    className="w-full pl-6 pr-6 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                  {sessionFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setSessionFilter('')}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {filteredSessions.length === 0 ? (
+                <div className="px-2 py-2 text-[11px] text-[var(--fg-muted)] text-center">
+                  无匹配会话
+                </div>
+              ) : (
+                filteredSessions.map((s) => {
+                  const active = s.id === activeSessionId;
+                  const isEditing = editingSessionId === s.id;
+                  return (
+                    <div
+                      key={s.id}
+                      className={`group rounded-[var(--radius-sm)] border transition-colors ${
+                        active
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                          : 'border-transparent hover:bg-[var(--bg-elevated)]'
+                      }`}
+                    >
+                      {isEditing ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void commitRename();
+                          }}
+                          className="flex items-center gap-1 px-1.5 py-1"
                         >
-                          {s.title}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {(s.pending_approvals ?? 0) > 0 && (
-                          <span className="px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-[var(--status-warn)] text-[var(--bg-canvas)] tabular-nums">
-                            {s.pending_approvals}
-                          </span>
-                        )}
-                        <span className="text-[10px] text-[var(--fg-muted)]">
-                          {statusLabel(s.status)}
-                        </span>
-                      </div>
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingTitle}
+                            onChange={(e) => setEditingTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') setEditingSessionId(null);
+                            }}
+                            aria-label="重命名会话标题"
+                            className="flex-1 min-w-0 px-1.5 py-0.5 text-xs rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            title="保存标题"
+                            className="p-1 text-[var(--status-ok)] cursor-pointer"
+                          >
+                            <Check className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSessionId(null)}
+                            title="取消"
+                            className="p-1 text-[var(--fg-muted)] cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="flex items-start gap-1 px-2 py-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onSelectSession(s.id)}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass(s.status)}`}
+                                />
+                                <span
+                                  className={`text-xs font-medium truncate ${
+                                    active ? 'text-[var(--accent)]' : 'text-[var(--fg-primary)]'
+                                  }`}
+                                >
+                                  {s.title}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {(s.pending_approvals ?? 0) > 0 && (
+                                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-[var(--status-warn)] text-[var(--bg-canvas)] tabular-nums">
+                                    {s.pending_approvals}
+                                  </span>
+                                )}
+                                <span className="text-[10px] text-[var(--fg-muted)]">
+                                  {statusLabel(s.status)}
+                                </span>
+                              </div>
+                            </div>
+                            {s.last_message_preview && (
+                              <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] truncate pl-3.5">
+                                {s.last_message_preview}
+                              </div>
+                            )}
+                          </button>
+
+                          {(onRenameSession || onDeleteSession) && (
+                            <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                              {onRenameSession && (
+                                <button
+                                  type="button"
+                                  title="重命名会话"
+                                  aria-label={`重命名会话 ${s.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingSessionId(s.id);
+                                    setEditingTitle(s.title);
+                                  }}
+                                  className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--accent)] cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              )}
+                              {onDeleteSession && (
+                                <button
+                                  type="button"
+                                  title="删除会话"
+                                  aria-label={`删除会话 ${s.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void onDeleteSession(s.id);
+                                  }}
+                                  className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    {s.last_message_preview && (
-                      <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] truncate pl-3.5">
-                        {s.last_message_preview}
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           )}
         </section>

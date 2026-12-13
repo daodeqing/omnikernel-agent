@@ -48,8 +48,45 @@ function isCliEntrypoint(): boolean {
   }
 }
 
+function attachDaemonLogFile(dataDir: string): void {
+  if (process.env.OMNIKERNEL_DAEMON_LOG_MANAGED === '1') {
+    return;
+  }
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    const logPath = path.join(dataDir, 'daemon.log');
+    if (fs.existsSync(logPath) && fs.statSync(logPath).size > 2 * 1024 * 1024) {
+      const content = fs.readFileSync(logPath, 'utf8');
+      fs.writeFileSync(logPath, content.slice(-512 * 1024), 'utf8');
+    }
+    const writeLine = (level: string, args: unknown[]) => {
+      try {
+        const line = `[${new Date().toISOString()}] [${level}] ${args
+          .map((a) => (typeof a === 'string' ? a : JSON.stringify(a)))
+          .join(' ')}\n`;
+        fs.appendFileSync(logPath, line, 'utf8');
+      } catch {
+        // Ignore non-fatal log write failure
+      }
+    };
+    const origLog = console.log.bind(console);
+    const origErr = console.error.bind(console);
+    console.log = (...args: unknown[]) => {
+      origLog(...args);
+      writeLine('INFO', args);
+    };
+    console.error = (...args: unknown[]) => {
+      origErr(...args);
+      writeLine('ERROR', args);
+    };
+  } catch {
+    // Ignore non-fatal logger setup error
+  }
+}
+
 async function runCli(): Promise<void> {
   const config = loadConfig();
+  attachDaemonLogFile(config.dataDir);
   const daemon = createDaemonServer(config);
   const started = await daemon.start();
   const secretPath = path.join(config.dataDir, 'daemon-token.secret');

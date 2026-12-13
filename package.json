@@ -17,6 +17,7 @@
     "start": "node dist/daemon.mjs",
     "launch": "node scripts/launcher.mjs",
     "verify": "node scripts/verify-phase1.mjs",
+    "verify:ui": "node scripts/verify-ui-e2e.mjs",
     "verify:all": "node scripts/verify-phase1.mjs && node scripts/verify-phase2.mjs && node scripts/verify-phase3.mjs"
   },
   "dependencies": {
@@ -29,6 +30,7 @@
     "@types/node": "^24.0.0",
     "@types/ws": "^8.5.14",
     "esbuild": "^0.25.0",
+    "playwright-core": "^1.66.0",
     "tsx": "^4.19.0",
     "typescript": "^5.8.0"
   }

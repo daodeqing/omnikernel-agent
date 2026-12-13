@@ -191,7 +191,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_12%,transparent)] text-[var(--status-warn)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>🔄 按批注修订计划</span>
+            <span>按批注修订计划</span>
           </button>
           <button
             type="button"
@@ -200,7 +200,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--status-ok)] text-[var(--bg-canvas)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            <span>▶ 带着批注放行执行</span>
+            <span>带着批注放行执行</span>
           </button>
         </div>
       )}

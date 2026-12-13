@@ -1,8 +1,11 @@
-import React, { useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ClipboardList,
+  FileCode2,
   GitFork,
   Handshake,
+  Image as ImageIcon,
+  Paperclip,
   Send,
   Shield,
   ShieldAlert,
@@ -10,11 +13,13 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { PermissionMode, QueuedMessage, SendMode } from '../../../src/types';
+import type { AttachmentInput, PermissionMode, QueuedMessage, SendMode } from '../../../src/types';
 
 export interface DualComposerProps {
   value: string;
   onChange: (val: string) => void;
+  attachments: AttachmentInput[];
+  onChangeAttachments: (next: AttachmentInput[]) => void;
   isRunning: boolean;
   permissionMode: PermissionMode;
   onChangePermissionMode: (mode: PermissionMode) => void;
@@ -39,9 +44,57 @@ const PERMISSION_LABELS: Record<PermissionMode, string> = {
   auto: '自动 auto',
 };
 
+interface SlashCommandItem {
+  command: string;
+  desc: string;
+  fillText?: string;
+}
+
+const SLASH_COMMANDS: SlashCommandItem[] = [
+  { command: '/plan', desc: '先生成可逐行批注的执行计划 (Plan-before-edit)', fillText: '/plan ' },
+  { command: '/fork', desc: '从当前叶节点开辟平行分叉 (/fork)', fillText: '/fork ' },
+  { command: '/review', desc: '召唤异构模型交叉审查当前 Diff', fillText: '/review' },
+  { command: '/handoff', desc: '打开 Amp 可编辑结构化交接弹窗', fillText: '/handoff' },
+  { command: '/arena', desc: '打开 2-4 模型同屏盲测竞技场', fillText: '/arena' },
+  { command: '/reload', desc: '热重载进程内 TS 扩展（免重启）', fillText: '/reload' },
+  { command: '/clear', desc: '从根重启一条洁净对话支路（保留历史分支）', fillText: '/clear' },
+  { command: '/help', desc: '在会话中展示斜杠命令帮助', fillText: '/help' },
+];
+
+async function readFilesToAttachments(files: FileList | File[]): Promise<AttachmentInput[]> {
+  const list = Array.from(files).slice(0, 6);
+  const results: AttachmentInput[] = [];
+  for (const file of list) {
+    if (file.size > 4 * 1024 * 1024) continue;
+    const mimeType = file.type || 'text/plain';
+    if (mimeType.startsWith('image/')) {
+      const dataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+      });
+      if (dataUrl) {
+        results.push({ name: file.name, mimeType, size: file.size, dataUrl });
+      }
+    } else {
+      const textContent = await file.text().catch(() => '');
+      results.push({
+        name: file.name,
+        mimeType,
+        size: file.size,
+        textContent: textContent.slice(0, 24000),
+      });
+    }
+  }
+  return results;
+}
+
 export const DualComposer: React.FC<DualComposerProps> = ({
   value,
   onChange,
+  attachments,
+  onChangeAttachments,
   isRunning,
   permissionMode,
   onChangePermissionMode,
@@ -60,6 +113,20 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   disabled = false,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashIdx, setSlashIdx] = useState(0);
+  const [dragging, setDragging] = useState(false);
+
+  const slashSuggestions = useMemo(() => {
+    if (slashDismissed) return [];
+    const trimmed = value.trimStart();
+    if (!trimmed.startsWith('/') || trimmed.includes('\n') || trimmed.includes(' ')) {
+      return [];
+    }
+    const q = trimmed.toLowerCase();
+    return SLASH_COMMANDS.filter((item) => item.command.startsWith(q));
+  }, [value, slashDismissed]);
 
   const cyclePermission = () => {
     const order: PermissionMode[] = ['readonly', 'workspace', 'auto'];
@@ -67,27 +134,153 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     onChangePermissionMode(order[(idx + 1) % order.length]);
   };
 
+  const applySlashCommand = (item: SlashCommandItem) => {
+    const next = item.fillText ?? item.command;
+    onChange(next);
+    setSlashDismissed(true);
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  };
+
+  const canSend = (value.trim().length > 0 || attachments.length > 0) && !disabled;
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
 
+    if (slashSuggestions.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashIdx((i) => (i + 1) % slashSuggestions.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashIdx((i) => (i - 1 + slashSuggestions.length) % slashSuggestions.length);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashDismissed(true);
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const picked = slashSuggestions[slashIdx % slashSuggestions.length];
+        if (picked) applySlashCommand(picked);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        const picked = slashSuggestions[slashIdx % slashSuggestions.length];
+        if (picked && picked.command !== value.trim()) {
+          e.preventDefault();
+          applySlashCommand(picked);
+          return;
+        }
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!value.trim() || disabled) return;
+      if (!canSend) return;
       onSend(isRunning ? 'inject' : 'normal');
       return;
     }
 
     if (e.key === 'Tab' && !e.shiftKey && isRunning) {
       e.preventDefault();
-      if (!value.trim() || disabled) return;
+      if (!canSend) return;
       onSend('queue');
+    }
+  };
+
+  const handleAttachFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const loaded = await readFilesToAttachments(files);
+    if (loaded.length > 0) {
+      onChangeAttachments([...attachments, ...loaded].slice(0, 6));
     }
   };
 
   const modelList = Array.from(new Set([modelId, ...availableModels].filter(Boolean)));
 
   return (
-    <div className="p-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
+    <div
+      className="relative p-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={async (e) => {
+        e.preventDefault();
+        setDragging(false);
+        await handleAttachFiles(e.dataTransfer.files);
+      }}
+    >
+      {/* Slash Command Autocomplete Popup */}
+      {slashSuggestions.length > 0 && (
+        <div
+          role="listbox"
+          aria-label="斜杠命令补全"
+          className="absolute left-2.5 right-2.5 bottom-full mb-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-1 z-30 max-h-56 overflow-y-auto"
+        >
+          {slashSuggestions.map((item, idx) => {
+            const active = idx === slashIdx % slashSuggestions.length;
+            return (
+              <button
+                key={item.command}
+                type="button"
+                onMouseEnter={() => setSlashIdx(idx)}
+                onClick={() => applySlashCommand(item)}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs text-left cursor-pointer ${
+                  active
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'text-[var(--fg-primary)] hover:bg-[var(--bg-elevated)]'
+                }`}
+              >
+                <span className="omni-mono font-semibold shrink-0">{item.command}</span>
+                <span className="text-[11px] text-[var(--fg-muted)] truncate">{item.desc}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Attachments preview chips */}
+      {attachments.length > 0 && (
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {attachments.map((att, idx) => (
+            <span
+              key={`${att.name}-${idx}`}
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[var(--radius-sm)] text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] max-w-full"
+            >
+              {att.dataUrl ? (
+                <img
+                  src={att.dataUrl}
+                  alt={att.name}
+                  className="w-4 h-4 rounded-[2px] object-cover shrink-0"
+                />
+              ) : att.mimeType.startsWith('image/') ? (
+                <ImageIcon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+              ) : (
+                <FileCode2 className="w-3.5 h-3.5 text-[var(--status-info)] shrink-0" />
+              )}
+              <span className="truncate max-w-[160px] omni-mono">{att.name}</span>
+              <span className="text-[10px] text-[var(--fg-muted)] tabular-nums">
+                {Math.max(1, Math.round(att.size / 1024))}KB
+              </span>
+              <button
+                type="button"
+                aria-label={`移除附件 ${att.name}`}
+                onClick={() => onChangeAttachments(attachments.filter((_, i) => i !== idx))}
+                className="text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       {/* Queued / Steering pills */}
       {queuedItems.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
@@ -137,9 +330,20 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         </div>
       )}
 
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          void handleAttachFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
       <div
         className={`rounded-[var(--radius-md)] border bg-[var(--bg-canvas)] transition-colors ${
-          isRunning
+          dragging || isRunning
             ? 'border-[var(--accent)]'
             : 'border-[var(--border-subtle)] focus-within:border-[var(--accent)]'
         }`}
@@ -147,14 +351,18 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         <textarea
           ref={textareaRef}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            setSlashDismissed(false);
+            setSlashIdx(0);
+            onChange(e.target.value);
+          }}
           onKeyDown={handleKeyDown}
           rows={3}
           disabled={disabled}
           placeholder={
             isRunning
               ? '运行中随时补充指令：Enter 立即注入本轮 / Tab 排入下轮队列...'
-              : '输入指令或问题（Enter 发送 · Shift+Enter 换行 · 支持代码与架构任务）...'
+              : '输入指令、问题或 / 唤起快捷命令（Enter 发送 · Shift+Enter 换行 · 支持拖拽附件）...'
           }
           className="w-full px-3 py-2 text-sm bg-transparent text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none resize-none"
         />
@@ -213,6 +421,17 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="添加代码文件或图片附件 (支持 Vision Helper 前置识图)"
+              aria-label="添加附件"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] text-[var(--fg-primary)] cursor-pointer"
+            >
+              <Paperclip className="w-3 h-3 text-[var(--fg-muted)]" />
+              <span className="hidden min-[820px]:inline">附件</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onForkLatest}
               title="从当前叶节点分叉 (Ctrl+Shift+F)"
               className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] text-[var(--fg-primary)] cursor-pointer"
@@ -244,7 +463,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
             {isRunning && (
               <button
                 type="button"
-                disabled={!value.trim() || disabled}
+                disabled={!canSend}
                 onClick={() => onSend('queue')}
                 title="Tab 排入下轮队列"
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--status-warn)] text-[var(--status-warn)] disabled:opacity-40 cursor-pointer"
@@ -255,7 +474,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
             <button
               type="button"
-              disabled={!value.trim() || disabled}
+              disabled={!canSend}
               onClick={() => onSend(isRunning ? 'inject' : 'normal')}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 hover:opacity-90 cursor-pointer"
             >
