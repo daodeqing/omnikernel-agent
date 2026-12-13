@@ -1,0 +1,616 @@
+// Shared domain contracts across Storage, Runtime, Harness, Providers, Genes, Daemon, and Web UI
+
+export type UiMode = 'control' | 'visual';
+
+export type PermissionMode = 'readonly' | 'workspace' | 'auto';
+
+export type SessionStatus =
+  | 'idle'
+  | 'running'
+  | 'awaiting_approval'
+  | 'completed'
+  | 'error';
+
+export type MessageRole =
+  | 'user'
+  | 'assistant'
+  | 'tool'
+  | 'system_note'
+  | 'plan';
+
+export type ModelRole =
+  | 'chat'
+  | 'planner'
+  | 'executor'
+  | 'reviewer'
+  | 'visionHelper'
+  | 'reasoningHelper'
+  | 'judge';
+
+export type ThemeMode = 'omarchy' | 'dark' | 'light';
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export type ArtifactCategory =
+  | 'web'
+  | 'game'
+  | 'poster'
+  | 'motion'
+  | 'blueprint';
+
+export type SendMode = 'normal' | 'inject' | 'queue';
+
+export type UsageRoleTag = ModelRole | 'arena';
+
+// --- SQLite Entities (docs/ARCHITECTURE_SPECS.md §2) ---
+
+export interface SpaceRecord {
+  id: string;
+  name: string;
+  workspace_path: string;
+  memory_bank_md: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SessionRecord {
+  id: string;
+  space_id: string;
+  title: string;
+  status: SessionStatus;
+  active_leaf_id: string | null;
+  ui_mode: UiMode;
+  permission_mode: PermissionMode;
+  model_id: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SessionInboxItem extends SessionRecord {
+  pending_approvals?: number;
+  message_count?: number;
+  last_message_preview?: string;
+}
+
+export interface MessageRecord {
+  id: string;
+  session_id: string;
+  parent_id: string | null;
+  branch_label: string | null;
+  role: MessageRole;
+  content: string;
+  tool_calls_json: string | null;
+  tool_call_id: string | null;
+  model_used: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cached_tokens: number;
+  created_at: number;
+}
+
+export interface CheckpointRecord {
+  id: string;
+  session_id: string;
+  message_id: string | null;
+  file_path: string;
+  /** 0 = new file created, 1 = existed before edit/write */
+  existed_before: number;
+  previous_content: string | null;
+  new_content: string | null;
+  created_at: number;
+}
+
+export interface ApprovalRecord {
+  id: string;
+  session_id: string;
+  tool_name: string;
+  args_json: string;
+  risk_reason: string;
+  status: ApprovalStatus;
+  decision_note: string | null;
+  created_at: number;
+  resolved_at: number | null;
+}
+
+export interface ArtifactRecord {
+  id: string;
+  session_id: string;
+  title: string;
+  category: ArtifactCategory;
+  entry_file: string;
+  step_index: number;
+  step_caption: string | null;
+  snapshot_path: string | null;
+  created_at: number;
+}
+
+export interface UsageLedgerRecord {
+  id: number;
+  session_id: string | null;
+  provider_id: string;
+  model_id: string;
+  role_tag: UsageRoleTag | (string & {});
+  prompt_tokens: number;
+  completion_tokens: number;
+  cached_tokens: number;
+  estimated_usd: number;
+  created_at: number;
+}
+
+export interface KvSettingRecord {
+  key: string;
+  value_json: string;
+  updated_at: number;
+}
+
+// --- WebSocket Resumable Stream Protocol (docs/ARCHITECTURE_SPECS.md §3.3) ---
+
+export type StreamEventType =
+  | 'run.started'
+  | 'text.delta'
+  | 'thinking.delta'
+  | 'tool.started'
+  | 'tool.output'
+  | 'tool.finished'
+  | 'approval.requested'
+  | 'approval.resolved'
+  | 'plan.proposed'
+  | 'artifact.updated'
+  | 'metrics.tokens'
+  | 'queue.updated'
+  | 'theme.omarchy_updated'
+  | 'run.finished'
+  | 'run.error'
+  | 'extension.reloaded'
+  | 'hook.blocked'
+  | 'worktree.updated';
+
+export interface StreamEvent {
+  seq: number;
+  sessionId: string;
+  timestamp: number;
+  type: StreamEventType;
+  payload: Record<string, unknown>;
+}
+
+// --- Omarchy Theme Sync ---
+
+export interface OmarchyPalette {
+  source: 'omarchy' | 'fallback' | 'builtin' | (string & {});
+  themeName: string;
+  tokens: Record<string, string>;
+  rawColors: Record<string, string>;
+  updatedAt: number;
+}
+
+// --- Gateways & Explicit Multi-Model Routing ---
+
+export interface GatewayEndpoint {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKeys: string[];
+  enabled: boolean;
+  models?: string[];
+  latencyMs?: number;
+  lastError?: string;
+}
+
+export interface ModelRouteTarget {
+  gatewayId?: string;
+  modelId: string;
+}
+
+export type ModelRoutingConfig = Record<ModelRole, ModelRouteTarget>;
+
+// --- Genes, Planning, Arena, Handoff, Review ---
+
+export interface GeneDefinition {
+  id: string;
+  name: string;
+  description: string;
+  sourceClient: string;
+  category: 'kernel' | 'workflow' | 'routing' | 'safety' | 'visual' | 'ecosystem' | (string & {});
+  enabled: boolean;
+  lazy: boolean;
+  tokenCost: number;
+  tools?: string[];
+  phase?: 1 | 2 | 3;
+  config?: Record<string, unknown>;
+}
+
+export interface PlanStep {
+  id: string;
+  index: number;
+  title: string;
+  description?: string;
+  targetFiles?: string[];
+  annotation?: string;
+  status?: 'pending' | 'approved' | 'revised' | 'completed' | 'skipped';
+}
+
+export interface PlanProposal {
+  id: string;
+  sessionId: string;
+  title: string;
+  summary?: string;
+  steps: PlanStep[];
+  status: 'draft' | 'awaiting_approval' | 'approved' | 'rejected' | 'revised';
+  plannerModelId?: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface ArenaRunRequest {
+  prompt: string;
+  modelIds: string[];
+  blind: boolean;
+  judgeModelId?: string;
+  sessionId?: string;
+  systemPrompt?: string;
+}
+
+export interface ArenaCandidateResult {
+  candidateId: string;
+  label: string;
+  modelId: string;
+  gatewayId?: string;
+  content: string;
+  reasoningContent?: string;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens?: number;
+  latencyMs: number;
+  estimatedUsd?: number;
+  error?: string;
+}
+
+export interface ArenaJudgeScore {
+  candidateId: string;
+  modelId: string;
+  accuracy: number;
+  hallucinationRisk: 'low' | 'medium' | 'high' | (string & {});
+  codeQuality: number;
+  overallScore: number;
+  notes: string;
+}
+
+export interface ArenaJudgeReport {
+  judgeModelId: string;
+  winnerCandidateId: string;
+  summary: string;
+  scores: ArenaJudgeScore[];
+  createdAt: number;
+}
+
+export interface ArenaRunResult {
+  runId: string;
+  prompt: string;
+  blind: boolean;
+  candidates: ArenaCandidateResult[];
+  judgeReport?: ArenaJudgeReport;
+  createdAt: number;
+}
+
+export interface HandoffDraft {
+  sourceSessionId: string;
+  sourceLeafId?: string | null;
+  sourceModelId?: string | null;
+  suggestedTargetModelId?: string;
+  goal: string;
+  completedChanges: string[];
+  keyFiles: string[];
+  nextSteps: string[];
+  constraints?: string[];
+  markdown: string;
+  estimatedTokens: number;
+  createdAt: number;
+}
+
+export interface CrossReviewFinding {
+  severity: 'critical' | 'warning' | 'info';
+  filePath?: string;
+  line?: number;
+  message: string;
+  suggestion?: string;
+}
+
+export interface CrossReviewResult {
+  sessionId: string;
+  reviewerModelId: string;
+  targetModelId?: string | null;
+  verdict: 'approve' | 'request_changes' | 'comment';
+  summary: string;
+  findings: CrossReviewFinding[];
+  reviewedFiles: string[];
+  diffSummary?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  createdAt: number;
+}
+
+// --- Microkernel Tools & Cold-Start Budget ---
+
+export interface ToolParameterProperty {
+  type: string;
+  description?: string;
+  enum?: string[];
+  items?: Record<string, unknown>;
+}
+
+export interface ToolJsonSchema {
+  type: 'object';
+  properties: Record<string, ToolParameterProperty | Record<string, unknown>>;
+  required?: string[];
+  additionalProperties?: boolean;
+}
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  parameters: ToolJsonSchema;
+  core?: boolean;
+  geneId?: string;
+  category?: string;
+  keywords?: string[];
+  schemaTokens?: number;
+  requiresApproval?: boolean;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  rawArguments?: string;
+}
+
+export interface ToolResult {
+  toolCallId: string;
+  name: string;
+  ok: boolean;
+  output: string;
+  error?: string;
+  exitCode?: number;
+  durationMs?: number;
+  checkpointId?: string;
+  approvalId?: string;
+  blocked?: boolean;
+  artifactId?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ColdStartBreakdown {
+  systemPromptTokens: number;
+  coreToolsTokens: number;
+  totalTokens: number;
+  lazyToolsTokens: number;
+  /** Hard microkernel cold-start ceiling (1400 tokens) */
+  budgetLimit: number;
+  withinBudget: boolean;
+}
+
+export interface QueuedMessage {
+  id: string;
+  sessionId: string;
+  content: string;
+  mode: 'inject' | 'queue';
+  roleOverride?: ModelRole;
+  modelOverride?: string;
+  createdAt: number;
+  status?: 'queued' | 'injected' | 'dispatched' | 'cancelled';
+}
+
+export interface BudgetStatus {
+  dailyBudgetUsd: number;
+  todaySpendUsd: number;
+  remainingUsd: number;
+  exceeded: boolean;
+  todayPromptTokens: number;
+  todayCompletionTokens: number;
+  todayCachedTokens: number;
+  cacheHitRate: number;
+}
+
+export interface AppSettings {
+  themeMode: ThemeMode;
+  uiMode: UiMode;
+  defaultPermissionMode: PermissionMode;
+  dailyBudgetUsd: number;
+  piiRedaction: boolean;
+  telemetry: false;
+  allowLanRemote: boolean;
+  gateways: GatewayEndpoint[];
+  modelRouting: ModelRoutingConfig;
+}
+
+export interface BootstrapPayload {
+  spaces: SpaceRecord[];
+  sessions: SessionInboxItem[];
+  genes: GeneDefinition[];
+  settings: AppSettings;
+  omarchyPalette: OmarchyPalette;
+  budget: BudgetStatus;
+  coldStart: ColdStartBreakdown;
+  approvals: ApprovalRecord[];
+}
+
+// --- Phase 2: Hooks, Worktrees, In-Process Extensions, Recipes, Script Mode ---
+
+export type HookLayer = 'PreToolUse' | 'PostToolUse' | 'TurnEnd';
+
+export interface HookDefinition {
+  id: string;
+  name: string;
+  layer: HookLayer;
+  matcher?: string;
+  type: 'shell' | 'http' | 'builtin' | 'script';
+  target: string;
+  enabled: boolean;
+  timeoutMs?: number;
+  failOpen?: boolean;
+}
+
+export interface HookContext {
+  layer: HookLayer;
+  sessionId: string;
+  spaceId?: string;
+  workspaceDir: string;
+  toolName?: string;
+  toolArgs?: Record<string, unknown>;
+  toolResult?: ToolResult;
+  turnOutput?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface HookDecision {
+  allow: boolean;
+  reason?: string;
+  modifiedArgs?: Record<string, unknown>;
+  injectedNote?: string;
+  hookId?: string;
+}
+
+export interface WorktreeInfo {
+  id: string;
+  sessionId: string;
+  branchName: string;
+  worktreePath: string;
+  baseBranch: string;
+  linkedNodeModules: boolean;
+  linkType?: 'symlink' | 'junction' | 'none';
+  diskUsageBytes?: number;
+  createdAt: number;
+  lastAccessedAt: number;
+  status: 'active' | 'idle' | 'pruned';
+}
+
+export interface ExtensionSummary {
+  id: string;
+  name: string;
+  filePath: string;
+  version?: string;
+  description?: string;
+  enabled: boolean;
+  loadedAt: number;
+  toolsRegistered: string[];
+  hooksRegistered: string[];
+  error?: string;
+}
+
+export interface RecipeStep {
+  id: string;
+  title: string;
+  prompt?: string;
+  shell?: string;
+  modelRole?: ModelRole;
+  parallel?: boolean;
+  dependsOn?: string[];
+}
+
+export interface RecipeSummary {
+  id: string;
+  name: string;
+  description?: string;
+  filePath: string;
+  version?: string;
+  parameters?: Record<
+    string,
+    { description?: string; default?: string; required?: boolean }
+  >;
+  steps: RecipeStep[];
+}
+
+export interface RecipeStepResult {
+  stepId: string;
+  ok: boolean;
+  output: string;
+  durationMs: number;
+  error?: string;
+}
+
+export interface RecipeRunResult {
+  recipeId: string;
+  runId: string;
+  ok: boolean;
+  steps: RecipeStepResult[];
+  startedAt: number;
+  finishedAt: number;
+}
+
+export interface ScriptRunResult {
+  ok: boolean;
+  result: unknown;
+  logs: string[];
+  toolCallsCount: number;
+  durationMs: number;
+  error?: string;
+}
+
+// --- Phase 3: ACP External Workers, On-Demand LSP, Transparent Local RAG ---
+
+export interface AcpWorkerInfo {
+  id: string;
+  name: string;
+  provider: 'claude-code' | 'codex' | 'opencode' | 'custom' | (string & {});
+  command: string;
+  args?: string[];
+  available: boolean;
+  version?: string;
+  status: 'idle' | 'running' | 'unavailable' | 'error';
+  activeSessionId?: string;
+  lastCheckedAt?: number;
+}
+
+export interface LspDiagnostic {
+  filePath: string;
+  line: number;
+  column: number;
+  endLine?: number;
+  endColumn?: number;
+  severity: 'error' | 'warning' | 'info' | 'hint';
+  message: string;
+  source?: string;
+  code?: string | number;
+}
+
+export interface LspStatus {
+  active: boolean;
+  state: 'sleeping' | 'starting' | 'ready' | 'error';
+  servers: Array<{
+    language: string;
+    command: string;
+    pid?: number;
+    memoryMb?: number;
+    lastUsedAt: number;
+    idleSleepMs: number;
+  }>;
+  totalMemoryMb: number;
+}
+
+export interface RagChunk {
+  id: string;
+  documentPath: string;
+  documentTitle?: string;
+  chunkIndex: number;
+  content: string;
+  score: number;
+  rerankScore?: number;
+  startOffset?: number;
+  endOffset?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface RagQueryResult {
+  query: string;
+  chunks: RagChunk[];
+  totalChunksSearched: number;
+  latencyMs: number;
+}
+
+export interface RagStatus {
+  state: 'dormant' | 'indexing' | 'ready' | 'error';
+  documentsCount: number;
+  chunksCount: number;
+  memoryMb: number;
+  lastIndexedAt?: number;
+}

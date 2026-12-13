@@ -1,0 +1,381 @@
+import React, { useEffect, useState } from 'react';
+import { Check, Eye, EyeOff, Play, Scale, Swords, X } from 'lucide-react';
+import type { ArenaCandidateResult, ArenaRunResult } from '../../../src/types';
+import { MemoMarkdown } from './MemoMarkdown';
+
+export interface SplitArenaViewProps {
+  availableModels: string[];
+  defaultJudgeModelId: string;
+  sessionId: string;
+  onRunArena: (req: {
+    prompt: string;
+    modelIds: string[];
+    blind: boolean;
+    judgeModelId?: string;
+    sessionId?: string;
+  }) => Promise<ArenaRunResult>;
+  onAdoptCandidate: (candidate: ArenaCandidateResult, prompt: string) => Promise<void>;
+  onClose: () => void;
+}
+
+export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
+  availableModels,
+  defaultJudgeModelId,
+  sessionId,
+  onRunArena,
+  onAdoptCandidate,
+  onClose,
+}) => {
+  const seedModels = availableModels.length >= 2
+    ? availableModels.slice(0, 2)
+    : ['gpt-4o-mini', 'claude-3.5-sonnet'];
+
+  const [prompt, setPrompt] = useState('');
+  const [selectedModels, setSelectedModels] = useState<string[]>(seedModels);
+  const [customModel, setCustomModel] = useState('');
+  const [blind, setBlind] = useState(true);
+  const [revealed, setRevealed] = useState(false);
+  const [judgeModelId, setJudgeModelId] = useState(defaultJudgeModelId);
+  const [useJudge, setUseJudge] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [judging, setJudging] = useState(false);
+  const [result, setResult] = useState<ArenaRunResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (defaultJudgeModelId && !judgeModelId) {
+      setJudgeModelId(defaultJudgeModelId);
+    }
+  }, [defaultJudgeModelId, judgeModelId]);
+
+  const allPool = Array.from(new Set([...availableModels, ...selectedModels].filter(Boolean)));
+
+  const toggleModel = (modelId: string) => {
+    setSelectedModels((prev) => {
+      if (prev.includes(modelId)) {
+        return prev.length > 2 ? prev.filter((m) => m !== modelId) : prev;
+      }
+      if (prev.length >= 4) {
+        return [...prev.slice(1), modelId];
+      }
+      return [...prev, modelId];
+    });
+  };
+
+  const addCustomModel = () => {
+    const clean = customModel.trim();
+    if (!clean) return;
+    if (!selectedModels.includes(clean)) {
+      setSelectedModels((prev) => (prev.length >= 4 ? [...prev.slice(1), clean] : [...prev, clean]));
+    }
+    setCustomModel('');
+  };
+
+  const executeArena = async (withJudge: boolean) => {
+    const cleanPrompt = prompt.trim() || result?.prompt || '';
+    if (!cleanPrompt || selectedModels.length < 2) return;
+    if (withJudge) {
+      setJudging(true);
+    } else {
+      setRunning(true);
+      setRevealed(false);
+    }
+    setError(null);
+    try {
+      const res = await onRunArena({
+        prompt: cleanPrompt,
+        modelIds: selectedModels.slice(0, 4),
+        blind,
+        judgeModelId: withJudge ? judgeModelId || defaultJudgeModelId : undefined,
+        sessionId,
+      });
+      setResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunning(false);
+      setJudging(false);
+    }
+  };
+
+  const handleAdopt = async (candidate: ArenaCandidateResult) => {
+    setRevealed(true);
+    await onAdoptCandidate(candidate, result?.prompt || prompt);
+  };
+
+  return (
+    <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--fg-primary)]">
+      {/* Arena Header & Controls */}
+      <div className="p-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-2.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Swords className="w-4 h-4 text-[var(--accent)]" />
+            <h2 className="text-sm font-semibold">Msty 多模型同屏盲测竞技场 (2–4 模型)</h2>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setBlind((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border cursor-pointer ${
+                blind
+                  ? 'border-[var(--status-info)] bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[var(--status-info)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
+              }`}
+            >
+              {blind && !revealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              <span>{blind ? '🙈 盲测隐藏模型名' : '显式展示模型名'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+              title="返回主对话流"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Model Selector Chips */}
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-[var(--fg-muted)]">参赛模型 ({selectedModels.length}/4):</span>
+          {allPool.map((m) => {
+            const active = selectedModels.includes(m);
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => toggleModel(m)}
+                className={`px-2 py-0.5 rounded-full omni-mono text-[11px] border cursor-pointer ${
+                  active
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
+                }`}
+              >
+                {m}
+              </button>
+            );
+          })}
+          <div className="inline-flex items-center gap-1">
+            <input
+              type="text"
+              value={customModel}
+              onChange={(e) => setCustomModel(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  addCustomModel();
+                }
+              }}
+              placeholder="+ 自定义模型ID"
+              className="w-32 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono focus:outline-none focus:border-[var(--accent)]"
+            />
+          </div>
+        </div>
+
+        {/* Prompt Input */}
+        <div className="flex flex-col min-[760px]:flex-row gap-2">
+          <textarea
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            rows={2}
+            placeholder="输入同一条 Prompt，并发让多个异构模型同屏盲测对比..."
+            className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs focus:outline-none focus:border-[var(--accent)] resize-none"
+          />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <label className="inline-flex items-center gap-1 text-xs text-[var(--fg-muted)] px-2 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useJudge}
+                onChange={(e) => setUseJudge(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>附带裁判</span>
+            </label>
+            <button
+              type="button"
+              disabled={running || judging || !prompt.trim() || selectedModels.length < 2}
+              onClick={() => executeArena(useJudge)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--bg-canvas)] disabled:opacity-40 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>{running ? '并发生成中...' : '开始盲测'}</span>
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-xs text-[var(--status-danger)]">
+            {error}
+          </div>
+        )}
+      </div>
+
+      {/* Arena Results Columns + Monitor Judge */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {!result ? (
+          <div className="h-full flex flex-col items-center justify-center text-center text-xs text-[var(--fg-muted)] py-12">
+            <Swords className="w-8 h-8 mb-2 text-[var(--accent)] opacity-70" />
+            <p>勾选 2–4 个模型并发比拼，支持盲测投票揭晓与旁听裁判打分。</p>
+          </div>
+        ) : (
+          <>
+            <div
+              className={`grid gap-3 ${
+                result.candidates.length <= 2
+                  ? 'grid-cols-1 min-[760px]:grid-cols-2'
+                  : result.candidates.length === 3
+                    ? 'grid-cols-1 min-[960px]:grid-cols-3'
+                    : 'grid-cols-1 min-[760px]:grid-cols-2 min-[1280px]:grid-cols-4'
+              }`}
+            >
+              {result.candidates.map((cand) => {
+                const showIdentity = !result.blind || revealed;
+                const isWinner = result.judgeReport?.winnerCandidateId === cand.candidateId;
+                return (
+                  <div
+                    key={cand.candidateId}
+                    className={`rounded-[var(--radius-md)] border flex flex-col overflow-hidden bg-[var(--bg-surface)] ${
+                      isWinner ? 'border-[var(--status-ok)]' : 'border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <span className="font-semibold text-[var(--fg-primary)]">
+                          {showIdentity ? cand.modelId : cand.label}
+                        </span>
+                        {showIdentity && cand.label !== cand.modelId && (
+                          <span className="ml-1.5 text-[11px] text-[var(--fg-muted)]">
+                            ({cand.label})
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
+                        {cand.latencyMs}ms
+                      </span>
+                    </div>
+
+                    <div className="p-3 flex-1 overflow-y-auto max-h-[380px]">
+                      {cand.error ? (
+                        <div className="text-xs text-[var(--status-danger)]">{cand.error}</div>
+                      ) : (
+                        <MemoMarkdown content={cand.content} />
+                      )}
+                    </div>
+
+                    <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                      <span className="text-[var(--fg-muted)]">
+                        {cand.promptTokens + cand.completionTokens} tok
+                        {cand.estimatedUsd !== undefined ? ` · $${cand.estimatedUsd.toFixed(4)}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={Boolean(cand.error)}
+                        onClick={() => handleAdopt(cand)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--status-ok)_15%,transparent)] text-[var(--status-ok)] border border-[var(--status-ok)] hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>✅ 采纳并继续主会话</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Monitor Judge Action + Report */}
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <Scale className="w-4 h-4 text-[var(--status-info)]" />
+                  <span className="font-semibold">旁听裁判模型点评 (Monitor Judge)</span>
+                  <input
+                    type="text"
+                    value={judgeModelId}
+                    onChange={(e) => setJudgeModelId(e.target.value)}
+                    placeholder="裁判模型ID"
+                    className="w-40 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  {result.blind && !revealed && (
+                    <button
+                      type="button"
+                      onClick={() => setRevealed(true)}
+                      className="px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] cursor-pointer"
+                    >
+                      揭晓模型真身
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={judging}
+                    onClick={() => executeArena(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[color-mix(in_srgb,var(--status-info)_15%,transparent)] text-[var(--status-info)] border border-[var(--status-info)] cursor-pointer"
+                  >
+                    <Scale className="w-3.5 h-3.5" />
+                    <span>{judging ? '裁判评判中...' : '⚖️ 召唤旁听裁判模型点评'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {result.judgeReport && (
+                <div className="space-y-2 text-xs">
+                  <p className="text-[var(--fg-primary)]">
+                    <strong className="text-[var(--status-info)]">
+                      [{result.judgeReport.judgeModelId}]
+                    </strong>{' '}
+                    {result.judgeReport.summary}
+                  </p>
+                  <div className="overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--border-subtle)]">
+                    <table className="w-full text-xs border-collapse tabular-nums">
+                      <thead>
+                        <tr className="bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-left">
+                          <th className="px-2.5 py-1.5">候选</th>
+                          <th className="px-2.5 py-1.5">准确性</th>
+                          <th className="px-2.5 py-1.5">幻觉风险</th>
+                          <th className="px-2.5 py-1.5">代码质量</th>
+                          <th className="px-2.5 py-1.5">综合评分</th>
+                          <th className="px-2.5 py-1.5">裁判点评</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {result.judgeReport.scores.map((sc) => {
+                          const cand = result.candidates.find((c) => c.candidateId === sc.candidateId);
+                          const displayName =
+                            !result.blind || revealed ? sc.modelId : cand?.label || sc.candidateId;
+                          const isWinner = sc.candidateId === result.judgeReport?.winnerCandidateId;
+                          return (
+                            <tr
+                              key={sc.candidateId}
+                              className={`border-b border-[var(--border-subtle)] last:border-b-0 ${
+                                isWinner ? 'bg-[color-mix(in_srgb,var(--status-ok)_8%,transparent)]' : ''
+                              }`}
+                            >
+                              <td className="px-2.5 py-1.5 font-medium omni-mono">
+                                {displayName} {isWinner ? '🏆' : ''}
+                              </td>
+                              <td className="px-2.5 py-1.5">{sc.accuracy}/10</td>
+                              <td className="px-2.5 py-1.5">{sc.hallucinationRisk}</td>
+                              <td className="px-2.5 py-1.5">{sc.codeQuality}/10</td>
+                              <td className="px-2.5 py-1.5 font-semibold text-[var(--accent)]">
+                                {sc.overallScore}
+                              </td>
+                              <td className="px-2.5 py-1.5 text-[var(--fg-muted)]">{sc.notes}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

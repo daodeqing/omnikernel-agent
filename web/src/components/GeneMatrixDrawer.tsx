@@ -1,0 +1,161 @@
+import React, { useState } from 'react';
+import { Dna, X } from 'lucide-react';
+import type { GeneDefinition } from '../../../src/types';
+
+export interface GeneMatrixDrawerProps {
+  open: boolean;
+  genes: GeneDefinition[];
+  onToggleGene: (id: string, enabled: boolean) => Promise<void>;
+  onClose: () => void;
+}
+
+export const GeneMatrixDrawer: React.FC<GeneMatrixDrawerProps> = ({
+  open,
+  genes,
+  onToggleGene,
+  onClose,
+}) => {
+  const [filterCat, setFilterCat] = useState<string>('all');
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  if (!open) return null;
+
+  const categories = ['all', ...Array.from(new Set(genes.map((g) => g.category)))];
+  const visible =
+    filterCat === 'all' ? genes : genes.filter((g) => g.category === filterCat);
+
+  const handleToggle = async (gene: GeneDefinition) => {
+    setBusyId(gene.id);
+    try {
+      await onToggleGene(gene.id, !gene.enabled);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg-canvas)_68%,transparent)] backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="百家基因插件仓"
+    >
+      <div className="w-full max-w-2xl h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] text-[var(--fg-primary)] shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Dna className="w-4 h-4 text-[var(--status-info)] shrink-0" />
+            <div>
+              <h2 className="text-sm font-semibold">🧬 百家基因插件仓 (Gene Matrix)</h2>
+              <p className="text-[11px] text-[var(--fg-muted)]">
+                遵循 ToolSearch 零膨胀协议：未唤醒基因初始占 0 Schema Tokens
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Category Filter */}
+        <div className="px-4 py-2 border-b border-[var(--border-subtle)] flex flex-wrap gap-1.5 bg-[var(--bg-canvas)]">
+          {categories.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setFilterCat(cat)}
+              className={`px-2.5 py-1 rounded-full text-xs capitalize border cursor-pointer ${
+                filterCat === cat
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)]'
+              }`}
+            >
+              {cat === 'all' ? `全部 (${genes.length})` : cat}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 min-[600px]:grid-cols-2 gap-3 content-start">
+          {visible.map((gene) => (
+            <div
+              key={gene.id}
+              className={`p-3 rounded-[var(--radius-md)] border flex flex-col justify-between gap-2.5 transition-colors ${
+                gene.enabled
+                  ? 'border-[var(--accent)] bg-[var(--bg-canvas)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] opacity-80'
+              }`}
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--fg-primary)] truncate">
+                      {gene.name}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1 mt-1">
+                      <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium bg-[var(--accent-soft)] text-[var(--accent)]">
+                        {gene.sourceClient}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium tabular-nums ${
+                          gene.lazy || gene.tokenCost === 0
+                            ? 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
+                            : 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
+                        }`}
+                      >
+                        {gene.lazy || gene.tokenCost === 0
+                          ? '0 tokens (惰性)'
+                          : `${gene.tokenCost} tok`}
+                      </span>
+                      {gene.phase && (
+                        <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] border border-[var(--border-subtle)] text-[var(--fg-muted)]">
+                          Phase {gene.phase}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={gene.enabled}
+                    disabled={busyId === gene.id}
+                    onClick={() => handleToggle(gene)}
+                    className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer ${
+                      gene.enabled ? 'bg-[var(--accent)]' : 'bg-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <span
+                      className={`block w-4 h-4 rounded-full bg-[var(--bg-canvas)] transition-transform ${
+                        gene.enabled ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                  {gene.description}
+                </p>
+              </div>
+
+              {gene.tools && gene.tools.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-1.5 border-t border-[var(--border-subtle)]">
+                  {gene.tools.map((t) => (
+                    <span
+                      key={t}
+                      className="px-1.5 py-0.5 rounded-[4px] text-[10px] omni-mono bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--fg-muted)]"
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

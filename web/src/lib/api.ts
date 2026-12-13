@@ -1,0 +1,608 @@
+import type {
+  AppSettings,
+  ApprovalRecord,
+  ArenaRunRequest,
+  ArenaRunResult,
+  ArtifactCategory,
+  ArtifactRecord,
+  BootstrapPayload,
+  CheckpointRecord,
+  ColdStartBreakdown,
+  CrossReviewResult,
+  GatewayEndpoint,
+  GeneDefinition,
+  HandoffDraft,
+  MessageRecord,
+  ModelRole,
+  ModelRoutingConfig,
+  PermissionMode,
+  PlanProposal,
+  QueuedMessage,
+  SendMode,
+  SessionInboxItem,
+  SessionRecord,
+  SpaceRecord,
+  UiMode,
+} from '../../../src/types';
+
+export interface TauriDaemonBridge {
+  token?: string;
+  baseUrl?: string;
+  isTauri?: boolean;
+  openStandalone?: (url: string, title?: string) => Promise<void>;
+}
+
+declare global {
+  interface Window {
+    __OMNIKERNEL_DAEMON__?: TauriDaemonBridge;
+  }
+}
+
+export interface MobilePairingInfo {
+  url: string;
+  lanHost: string;
+  port: number;
+  pairingToken: string;
+  allowedLan: boolean;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export class ApiAuthError extends ApiError {
+  constructor(status: number, message = 'Unauthorized') {
+    super(status, message, 'UNAUTHORIZED');
+    this.name = 'ApiAuthError';
+  }
+}
+
+const TOKEN_STORAGE_KEY = 'omnikernel_daemon_token';
+let inMemoryToken: string | null = null;
+const unauthorizedListeners = new Set<() => void>();
+
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => unauthorizedListeners.delete(listener);
+}
+
+export function getApiBaseUrl(): string {
+  if (typeof window !== 'undefined' && window.__OMNIKERNEL_DAEMON__?.baseUrl) {
+    return window.__OMNIKERNEL_DAEMON__.baseUrl.replace(/\/+$/, '');
+  }
+  return '';
+}
+
+export function getAuthToken(): string {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const urlToken = params.get('token');
+    if (urlToken && urlToken.trim().length > 0) {
+      inMemoryToken = urlToken.trim();
+      try {
+        sessionStorage.setItem(TOKEN_STORAGE_KEY, inMemoryToken);
+      } catch {
+        // Ignore storage restrictions
+      }
+      params.delete('token');
+      const remaining = params.toString();
+      const nextUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+      return inMemoryToken;
+    }
+
+    const tauriToken = window.__OMNIKERNEL_DAEMON__?.token;
+    if (tauriToken && tauriToken.trim().length > 0) {
+      inMemoryToken = tauriToken.trim();
+      return inMemoryToken;
+    }
+
+    if (inMemoryToken) {
+      return inMemoryToken;
+    }
+
+    try {
+      const stored = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+      if (stored && stored.trim().length > 0) {
+        inMemoryToken = stored.trim();
+        return inMemoryToken;
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+  return inMemoryToken ?? '';
+}
+
+export function setAuthToken(token: string): void {
+  const clean = token.trim();
+  inMemoryToken = clean;
+  if (typeof window !== 'undefined') {
+    try {
+      if (clean) {
+        sessionStorage.setItem(TOKEN_STORAGE_KEY, clean);
+      } else {
+        sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+}
+
+export function clearAuthToken(): void {
+  setAuthToken('');
+}
+
+export function buildAuthorizedUrl(path: string): string {
+  const base = getApiBaseUrl();
+  const token = getAuthToken();
+  const sep = path.includes('?') ? '&' : '?';
+  const tokenParam = token ? `${sep}token=${encodeURIComponent(token)}` : '';
+  return `${base}${path}${tokenParam}`;
+}
+
+async function requestJson<T>(
+  path: string,
+  options: RequestInit = {},
+  requireAuth = true,
+): Promise<T> {
+  const token = getAuthToken();
+  const headers = new Headers(options.headers);
+  if (options.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (requireAuth && token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const res = await fetch(`${getApiBaseUrl()}${path}`, {
+    ...options,
+    headers,
+  });
+
+  if (res.status === 401) {
+    for (const listener of unauthorizedListeners) {
+      listener();
+    }
+    throw new ApiAuthError(res.status, 'Daemon authentication required (401)');
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json')
+    ? await res.json().catch(() => ({}))
+    : await res.text().catch(() => '');
+
+  if (!res.ok) {
+    const errObj = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
+    const msg =
+      (typeof errObj.error === 'string' && errObj.error) ||
+      (typeof errObj.message === 'string' && errObj.message) ||
+      (typeof data === 'string' && data) ||
+      `HTTP ${res.status}`;
+    const code = typeof errObj.code === 'string' ? errObj.code : undefined;
+    throw new ApiError(res.status, msg, code);
+  }
+
+  return data as T;
+}
+
+function unwrapField<T>(val: unknown, key: string): T {
+  if (val && typeof val === 'object' && !Array.isArray(val) && key in val) {
+    return (val as Record<string, unknown>)[key] as T;
+  }
+  return val as T;
+}
+
+export const api = {
+  getHealth(): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>('/healthz', {}, false);
+  },
+
+  getBootstrap(): Promise<BootstrapPayload> {
+    return requestJson<BootstrapPayload>('/api/bootstrap');
+  },
+
+  async createSpace(input: {
+    name: string;
+    workspacePath: string;
+    memoryBankMd?: string;
+  }): Promise<SpaceRecord> {
+    const res = await requestJson<SpaceRecord | { space: SpaceRecord }>('/api/spaces', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return unwrapField<SpaceRecord>(res, 'space');
+  },
+
+  async updateSpace(
+    id: string,
+    patch: { name?: string; workspacePath?: string; memoryBankMd?: string },
+  ): Promise<SpaceRecord> {
+    const res = await requestJson<SpaceRecord | { space: SpaceRecord }>(
+      `/api/spaces/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+    return unwrapField<SpaceRecord>(res, 'space');
+  },
+
+  async listSessions(spaceId?: string): Promise<SessionInboxItem[]> {
+    const query = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : '';
+    const res = await requestJson<SessionInboxItem[] | { sessions: SessionInboxItem[] }>(
+      `/api/sessions${query}`,
+    );
+    return unwrapField<SessionInboxItem[]>(res, 'sessions');
+  },
+
+  async createSession(input: {
+    spaceId?: string;
+    title: string;
+    uiMode?: UiMode;
+    permissionMode?: PermissionMode;
+    modelId?: string | null;
+  }): Promise<SessionRecord> {
+    const res = await requestJson<SessionRecord | { session: SessionRecord }>('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return unwrapField<SessionRecord>(res, 'session');
+  },
+
+  async updateSession(
+    id: string,
+    patch: Partial<
+      Pick<
+        SessionRecord,
+        'title' | 'status' | 'active_leaf_id' | 'ui_mode' | 'permission_mode' | 'model_id'
+      >
+    >,
+  ): Promise<SessionRecord> {
+    const res = await requestJson<SessionRecord | { session: SessionRecord }>(
+      `/api/sessions/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+    return unwrapField<SessionRecord>(res, 'session');
+  },
+
+  getSessionTree(sessionId: string): Promise<{
+    sessionId: string;
+    activeLeafId: string | null;
+    nodes: MessageRecord[];
+    checkpoints: CheckpointRecord[];
+  }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/tree`);
+  },
+
+  forkSession(
+    sessionId: string,
+    fromMessageId: string,
+    branchLabel?: string,
+  ): Promise<{ branchNode: MessageRecord; activeLeafId: string; parentId: string }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify({ fromMessageId, branchLabel }),
+    });
+  },
+
+  async selectLeaf(sessionId: string, leafId: string): Promise<SessionRecord> {
+    const res = await requestJson<SessionRecord | { session: SessionRecord }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/select-leaf`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ leafId }),
+      },
+    );
+    return unwrapField<SessionRecord>(res, 'session');
+  },
+
+  deleteNode(
+    sessionId: string,
+    nodeId: string,
+  ): Promise<{ deletedIds: string[]; newActiveLeafId: string | null }> {
+    return requestJson(
+      `/api/sessions/${encodeURIComponent(sessionId)}/nodes/${encodeURIComponent(nodeId)}`,
+      {
+        method: 'DELETE',
+      },
+    );
+  },
+
+  sendMessage(
+    sessionId: string,
+    input: {
+      content: string;
+      mode?: SendMode;
+      roleOverride?: ModelRole;
+      modelOverride?: string;
+      piiRedaction?: boolean;
+    },
+  ): Promise<{
+    accepted: boolean;
+    mode: SendMode;
+    runId?: string;
+    message?: MessageRecord;
+    queued?: QueuedMessage;
+    error?: string;
+  }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/send`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getQueue(sessionId: string): Promise<{ steeringCount: number; queued: QueuedMessage[] }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/queue`);
+  },
+
+  cancelQueued(sessionId: string, itemId: string): Promise<{ ok: boolean }> {
+    return requestJson(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  abortRun(sessionId: string): Promise<{ aborted: boolean }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/abort`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async listPlans(sessionId: string): Promise<PlanProposal[]> {
+    const res = await requestJson<PlanProposal[] | { plans: PlanProposal[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/plans`,
+    );
+    return unwrapField<PlanProposal[]>(res, 'plans');
+  },
+
+  async proposePlan(
+    sessionId: string,
+    input: { goal: string; modelOverride?: string },
+  ): Promise<PlanProposal> {
+    const res = await requestJson<PlanProposal | { plan: PlanProposal }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/plan`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return unwrapField<PlanProposal>(res, 'plan');
+  },
+
+  async annotatePlanStep(
+    sessionId: string,
+    input: { planId: string; stepId: string; note: string },
+  ): Promise<PlanProposal> {
+    const res = await requestJson<PlanProposal | { plan: PlanProposal }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/plan/annotate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return unwrapField<PlanProposal>(res, 'plan');
+  },
+
+  async approvePlan(
+    sessionId: string,
+    input: { planId: string; mode: 'execute' | 'revise' },
+  ): Promise<PlanProposal> {
+    const res = await requestJson<PlanProposal | { plan: PlanProposal }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/plan/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return unwrapField<PlanProposal>(res, 'plan');
+  },
+
+  async draftHandoff(sessionId: string, suggestedTargetModelId?: string): Promise<HandoffDraft> {
+    const res = await requestJson<HandoffDraft | { draft: HandoffDraft }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/handoff/draft`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ suggestedTargetModelId }),
+      },
+    );
+    return unwrapField<HandoffDraft>(res, 'draft');
+  },
+
+  commitHandoff(
+    sessionId: string,
+    input: {
+      markdown: string;
+      targetModelId?: string;
+      targetSpaceId?: string;
+      title?: string;
+    },
+  ): Promise<{ session: SessionRecord; initialMessage: MessageRecord }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/handoff/commit`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async runCrossReview(sessionId: string, reviewerModelId?: string): Promise<CrossReviewResult> {
+    const res = await requestJson<CrossReviewResult | { review: CrossReviewResult }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reviewerModelId }),
+      },
+    );
+    return unwrapField<CrossReviewResult>(res, 'review');
+  },
+
+  async runArena(req: ArenaRunRequest): Promise<ArenaRunResult> {
+    const res = await requestJson<ArenaRunResult | { result: ArenaRunResult }>('/api/arena/run', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+    return unwrapField<ArenaRunResult>(res, 'result');
+  },
+
+  async listApprovals(sessionId?: string): Promise<ApprovalRecord[]> {
+    const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    const res = await requestJson<ApprovalRecord[] | { approvals: ApprovalRecord[] }>(
+      `/api/approvals${q}`,
+    );
+    return unwrapField<ApprovalRecord[]>(res, 'approvals');
+  },
+
+  async decideApproval(
+    approvalId: string,
+    decision: 'approved' | 'rejected',
+    note?: string,
+  ): Promise<ApprovalRecord> {
+    const res = await requestJson<ApprovalRecord | { approval: ApprovalRecord }>(
+      `/api/approvals/${encodeURIComponent(approvalId)}/decide`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision, note }),
+      },
+    );
+    return unwrapField<ApprovalRecord>(res, 'approval');
+  },
+
+  async listCheckpoints(sessionId: string): Promise<CheckpointRecord[]> {
+    const res = await requestJson<CheckpointRecord[] | { checkpoints: CheckpointRecord[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/checkpoints`,
+    );
+    return unwrapField<CheckpointRecord[]>(res, 'checkpoints');
+  },
+
+  undoCheckpoint(
+    checkpointId: string,
+  ): Promise<{ checkpoint: CheckpointRecord; restoredPath: string; action: 'restored' | 'deleted' }> {
+    return requestJson(`/api/checkpoints/${encodeURIComponent(checkpointId)}/undo`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async listArtifacts(sessionId: string): Promise<ArtifactRecord[]> {
+    const res = await requestJson<ArtifactRecord[] | { artifacts: ArtifactRecord[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/artifacts`,
+    );
+    return unwrapField<ArtifactRecord[]>(res, 'artifacts');
+  },
+
+  async createArtifact(
+    sessionId: string,
+    input: { title: string; category: ArtifactCategory; html: string; stepCaption?: string },
+  ): Promise<ArtifactRecord> {
+    const res = await requestJson<ArtifactRecord | { artifact: ArtifactRecord }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/artifacts`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return unwrapField<ArtifactRecord>(res, 'artifact');
+  },
+
+  captureArtifactSnapshot(artifactId: string): Promise<{
+    artifact: ArtifactRecord;
+    snapshot?: { filename: string; filePath: string; mimeType: string; fallback: boolean };
+  }> {
+    return requestJson(`/api/artifacts/${encodeURIComponent(artifactId)}/snapshot`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async getGateways(): Promise<GatewayEndpoint[]> {
+    const res = await requestJson<GatewayEndpoint[] | { gateways: GatewayEndpoint[] }>(
+      '/api/gateways',
+    );
+    return unwrapField<GatewayEndpoint[]>(res, 'gateways');
+  },
+
+  async saveGateways(gateways: GatewayEndpoint[]): Promise<GatewayEndpoint[]> {
+    const res = await requestJson<GatewayEndpoint[] | { gateways: GatewayEndpoint[] }>(
+      '/api/gateways',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ gateways }),
+      },
+    );
+    return unwrapField<GatewayEndpoint[]>(res, 'gateways');
+  },
+
+  probeGatewayModels(): Promise<{ endpoints: GatewayEndpoint[]; models: string[] }> {
+    return requestJson('/api/gateways/models');
+  },
+
+  async getRouting(): Promise<ModelRoutingConfig> {
+    const res = await requestJson<ModelRoutingConfig | { routing: ModelRoutingConfig }>(
+      '/api/routing',
+    );
+    return unwrapField<ModelRoutingConfig>(res, 'routing');
+  },
+
+  async saveRouting(routing: ModelRoutingConfig): Promise<ModelRoutingConfig> {
+    const res = await requestJson<ModelRoutingConfig | { routing: ModelRoutingConfig }>(
+      '/api/routing',
+      {
+        method: 'PUT',
+        body: JSON.stringify(routing),
+      },
+    );
+    return unwrapField<ModelRoutingConfig>(res, 'routing');
+  },
+
+  async getSettings(): Promise<AppSettings> {
+    const res = await requestJson<AppSettings | { settings: AppSettings }>('/api/settings');
+    return unwrapField<AppSettings>(res, 'settings');
+  },
+
+  async saveSettings(settings: Partial<AppSettings>): Promise<AppSettings> {
+    const res = await requestJson<AppSettings | { settings: AppSettings }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    });
+    return unwrapField<AppSettings>(res, 'settings');
+  },
+
+  async listGenes(): Promise<GeneDefinition[]> {
+    const res = await requestJson<GeneDefinition[] | { genes: GeneDefinition[] }>('/api/genes');
+    return unwrapField<GeneDefinition[]>(res, 'genes');
+  },
+
+  async patchGene(
+    id: string,
+    patch: { enabled?: boolean; config?: Record<string, unknown> },
+  ): Promise<GeneDefinition> {
+    const res = await requestJson<GeneDefinition | { gene: GeneDefinition }>(
+      `/api/genes/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+    return unwrapField<GeneDefinition>(res, 'gene');
+  },
+
+  getColdStartMetrics(): Promise<ColdStartBreakdown> {
+    return requestJson('/api/metrics/cold-start');
+  },
+
+  getMobilePairing(): Promise<MobilePairingInfo> {
+    return requestJson('/api/mobile/pairing');
+  },
+};

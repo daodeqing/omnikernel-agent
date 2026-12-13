@@ -1,0 +1,35 @@
+{
+  "name": "omnikernel-agent",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev:daemon": "tsx watch src/daemon/index.ts",
+    "dev:web": "npm --prefix web run dev",
+    "dev": "node scripts/launcher.mjs --dev",
+    "typecheck": "tsc --noEmit && npm --prefix web run typecheck",
+    "build:daemon": "esbuild src/daemon/index.ts --bundle --platform=node --format=esm --target=node24 --external:node:sqlite --external:bufferutil --external:utf-8-validate --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/daemon.mjs",
+    "build:web": "npm --prefix web run build",
+    "build": "npm run build:daemon && npm run build:web",
+    "start": "node dist/daemon.mjs",
+    "launch": "node scripts/launcher.mjs",
+    "verify": "node scripts/verify-phase1.mjs",
+    "verify:all": "node scripts/verify-phase1.mjs && node scripts/verify-phase2.mjs && node scripts/verify-phase3.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0",
+    "yaml": "^2.7.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.5.14",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  }
+}

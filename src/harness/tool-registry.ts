@@ -1,0 +1,712 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { GeneCatalog } from '../genes/gene-catalog.js';
+import type { Orchestrator } from '../genes/orchestrator.js';
+import { captureScreenshot } from '../runtime/screenshot.js';
+import type { OmniDatabase } from '../storage/database.js';
+import type { SessionTree } from '../storage/session-tree.js';
+import type {
+  ArtifactCategory,
+  ArtifactRecord,
+  ColdStartBreakdown,
+  ToolCall,
+  ToolDefinition,
+  ToolResult,
+} from '../types.js';
+import {
+  CORE_TOOL_DEFINITIONS,
+  type CoreExecutionContext,
+  type CoreToolExecutor,
+} from './core-tools.js';
+import type { HandoffManager } from './handoff.js';
+
+export const BASE_SYSTEM_PROMPT =
+  'You are OmniKernel Agent, a concise, surgical engineering and visual creation assistant.\n' +
+  'Read files before editing, keep changes minimal and verified, and explain decisions clearly.\n' +
+  'Use tool_search to load extra tools when needed.';
+
+export const TOOL_SEARCH_DEFINITION: ToolDefinition = {
+  name: 'tool_search',
+  description: 'Load lazy tool schemas by keyword.',
+  core: true,
+  category: 'kernel',
+  parameters: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'Search keywords' },
+      limit: { type: 'number', description: 'Max results (1-5)' },
+    },
+    required: ['query'],
+  },
+};
+
+export type LazyToolHandler = (
+  args: Record<string, unknown>,
+  ctx: CoreExecutionContext,
+) => Promise<ToolResult>;
+
+interface RegisteredLazyTool {
+  def: ToolDefinition;
+  handler: LazyToolHandler;
+}
+
+const VALID_ARTIFACT_CATEGORIES = new Set<ArtifactCategory>([
+  'web',
+  'game',
+  'poster',
+  'motion',
+  'blueprint',
+]);
+
+export class ToolRegistry {
+  private readonly coreExecutor: CoreToolExecutor;
+  private readonly geneCatalog: GeneCatalog;
+  private readonly db: OmniDatabase;
+  private readonly sessionTree: SessionTree;
+  private readonly dataDir: string;
+  private readonly emitArtifact?: (sessionId: string, artifact: ArtifactRecord) => void;
+  private handoffManager?: HandoffManager;
+  private orchestrator?: Orchestrator;
+
+  private readonly lazyTools = new Map<string, RegisteredLazyTool>();
+  private readonly sessionActivatedTools = new Map<string, Set<string>>();
+
+  constructor(deps: {
+    coreExecutor: CoreToolExecutor;
+    geneCatalog: GeneCatalog;
+    db: OmniDatabase;
+    sessionTree: SessionTree;
+    dataDir: string;
+    emitArtifact?: (sessionId: string, artifact: ArtifactRecord) => void;
+    handoffManager?: HandoffManager;
+    orchestrator?: Orchestrator;
+  }) {
+    this.coreExecutor = deps.coreExecutor;
+    this.geneCatalog = deps.geneCatalog;
+    this.db = deps.db;
+    this.sessionTree = deps.sessionTree;
+    this.dataDir = path.resolve(deps.dataDir);
+    this.emitArtifact = deps.emitArtifact;
+    this.handoffManager = deps.handoffManager;
+    this.orchestrator = deps.orchestrator;
+
+    this.registerBuiltinLazyTools();
+  }
+
+  setHandoffManager(manager: HandoffManager): void {
+    this.handoffManager = manager;
+  }
+
+  setOrchestrator(orchestrator: Orchestrator): void {
+    this.orchestrator = orchestrator;
+  }
+
+  private registerBuiltinLazyTools(): void {
+    this.registerLazyTool(
+      {
+        name: 'capture_screenshot',
+        description:
+          'Capture a zero-token headless browser screenshot (with deterministic SVG fallback) of a URL or visual artifact.',
+        geneId: 'visual_sandbox',
+        category: 'visual',
+        keywords: ['screenshot', 'visual', 'preview', 'browser', 'capture', 'snapshot', 'image'],
+        parameters: {
+          type: 'object',
+          properties: {
+            url: { type: 'string', description: 'URL to capture (http:// or file://)' },
+            artifactId: { type: 'string', description: 'Optional artifact ID to snapshot' },
+            title: { type: 'string', description: 'Snapshot title' },
+            width: { type: 'number', description: 'Viewport width (default 1280)' },
+            height: { type: 'number', description: 'Viewport height (default 800)' },
+            filename: { type: 'string', description: 'Optional output base filename' },
+          },
+        },
+      },
+      async (args, ctx) => {
+        const artifactId =
+          typeof args.artifactId === 'string' && args.artifactId.trim()
+            ? args.artifactId.trim()
+            : undefined;
+        const artifact = artifactId ? this.db.getArtifact(artifactId) : undefined;
+        if (artifactId && !artifact) {
+          return {
+            toolCallId: '',
+            name: 'capture_screenshot',
+            ok: false,
+            output: '',
+            error: `Artifact not found: ${artifactId}`,
+          };
+        }
+
+        const rawUrl =
+          typeof args.url === 'string' && args.url.trim()
+            ? args.url.trim()
+            : artifact?.entry_file
+              ? pathToFileURL(path.resolve(artifact.entry_file)).href
+              : '';
+
+        if (!rawUrl) {
+          return {
+            toolCallId: '',
+            name: 'capture_screenshot',
+            ok: false,
+            output: '',
+            error: 'Provide either url or artifactId',
+          };
+        }
+
+        const snapshotsDir = path.join(this.dataDir, 'snapshots');
+        const shot = await captureScreenshot({
+          url: rawUrl,
+          outputDir: snapshotsDir,
+          filename: typeof args.filename === 'string' ? args.filename : undefined,
+          title:
+            typeof args.title === 'string' && args.title.trim()
+              ? args.title.trim()
+              : artifact?.title || 'Visual Snapshot',
+          width: typeof args.width === 'number' ? args.width : undefined,
+          height: typeof args.height === 'number' ? args.height : undefined,
+        });
+
+        if (artifact) {
+          const updated = this.db.updateArtifactSnapshot(artifact.id, shot.filePath);
+          if (updated) {
+            this.emitArtifact?.(ctx.sessionId, updated);
+          }
+        }
+
+        return {
+          toolCallId: '',
+          name: 'capture_screenshot',
+          ok: true,
+          output: JSON.stringify(shot),
+          ...(artifact ? { artifactId: artifact.id } : {}),
+          metadata: { ...shot },
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'create_artifact',
+        description:
+          'Create an interactive HTML/SVG/web visual sandbox artifact and register a step snapshot.',
+        geneId: 'visual_sandbox',
+        category: 'visual',
+        keywords: [
+          'artifact',
+          'sandbox',
+          'html',
+          'web',
+          'game',
+          'poster',
+          'motion',
+          'blueprint',
+          'ui',
+          'preview',
+        ],
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'Artifact display title' },
+            category: {
+              type: 'string',
+              enum: ['web', 'game', 'poster', 'motion', 'blueprint'],
+              description: 'Artifact category',
+            },
+            html: { type: 'string', description: 'Standalone HTML document source' },
+            stepCaption: { type: 'string', description: 'Step caption for filmstrip' },
+            filename: { type: 'string', description: 'Optional HTML filename' },
+          },
+          required: ['title', 'html'],
+        },
+      },
+      async (args, ctx) => {
+        const title = typeof args.title === 'string' ? args.title.trim() : '';
+        const html = typeof args.html === 'string' ? args.html : '';
+        if (!title || !html) {
+          return {
+            toolCallId: '',
+            name: 'create_artifact',
+            ok: false,
+            output: '',
+            error: 'Missing required arguments: title and html',
+          };
+        }
+
+        const rawCategory = typeof args.category === 'string' ? args.category.trim() : 'web';
+        const category: ArtifactCategory = VALID_ARTIFACT_CATEGORIES.has(
+          rawCategory as ArtifactCategory,
+        )
+          ? (rawCategory as ArtifactCategory)
+          : 'web';
+
+        const existing = this.db.listArtifacts(ctx.sessionId);
+        const stepIndex = existing.length + 1;
+
+        const artifactsDir = path.join(this.dataDir, 'artifacts', ctx.sessionId);
+        await fs.promises.mkdir(artifactsDir, { recursive: true });
+        const rawFilename =
+          typeof args.filename === 'string' && args.filename.trim()
+            ? path.basename(args.filename.trim()).replace(/[^A-Za-z0-9._-]/g, '_')
+            : `artifact-step-${stepIndex}.html`;
+        const finalFilename = rawFilename.endsWith('.html') ? rawFilename : `${rawFilename}.html`;
+        const entryFile = path.join(artifactsDir, finalFilename);
+        await fs.promises.writeFile(entryFile, html, 'utf8');
+
+        let snapshotPath: string | null = null;
+        try {
+          const shot = await captureScreenshot({
+            url: pathToFileURL(entryFile).href,
+            outputDir: path.join(this.dataDir, 'snapshots'),
+            title,
+            timeoutMs: 6000,
+          });
+          snapshotPath = shot.filePath;
+        } catch {
+          snapshotPath = null;
+        }
+
+        const artifact = this.db.createArtifact({
+          session_id: ctx.sessionId,
+          title,
+          category,
+          entry_file: entryFile,
+          step_index: stepIndex,
+          step_caption:
+            typeof args.stepCaption === 'string' && args.stepCaption.trim()
+              ? args.stepCaption.trim()
+              : `Step ${stepIndex}: ${title}`,
+          snapshot_path: snapshotPath,
+        });
+
+        this.emitArtifact?.(ctx.sessionId, artifact);
+
+        return {
+          toolCallId: '',
+          name: 'create_artifact',
+          ok: true,
+          artifactId: artifact.id,
+          output: JSON.stringify({
+            artifactId: artifact.id,
+            title: artifact.title,
+            category: artifact.category,
+            stepIndex: artifact.step_index,
+            entryFile: artifact.entry_file,
+            snapshotPath: artifact.snapshot_path,
+          }),
+          metadata: { artifact },
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'fork_session',
+        description: 'Fork the session tree from a specific message ID into a clean branch.',
+        geneId: 'session_fork',
+        category: 'kernel',
+        keywords: ['fork', 'branch', 'tree', 'session', 'split'],
+        parameters: {
+          type: 'object',
+          properties: {
+            fromMessageId: { type: 'string', description: 'Message ID to fork from' },
+            branchLabel: { type: 'string', description: 'Human-readable branch label' },
+          },
+        },
+      },
+      async (args, ctx) => {
+        const session = this.db.getSession(ctx.sessionId);
+        const fromMessageId =
+          typeof args.fromMessageId === 'string' && args.fromMessageId.trim()
+            ? args.fromMessageId.trim()
+            : session?.active_leaf_id || '';
+        if (!fromMessageId) {
+          return {
+            toolCallId: '',
+            name: 'fork_session',
+            ok: false,
+            output: '',
+            error: 'No message ID available to fork from',
+          };
+        }
+        const branchLabel =
+          typeof args.branchLabel === 'string' ? args.branchLabel.trim() : undefined;
+        const result = this.sessionTree.forkSession(ctx.sessionId, fromMessageId, branchLabel);
+        return {
+          toolCallId: '',
+          name: 'fork_session',
+          ok: true,
+          output: JSON.stringify(result),
+          metadata: { ...result },
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'draft_handoff',
+        description:
+          'Generate an editable structured Markdown handoff brief summarizing goals, changes, files, and next steps.',
+        geneId: 'editable_handoff',
+        category: 'workflow',
+        keywords: ['handoff', 'transfer', 'compact', 'context', 'thread', 'summary'],
+        parameters: {
+          type: 'object',
+          properties: {
+            suggestedTargetModelId: {
+              type: 'string',
+              description: 'Optional target model ID for the next clean session',
+            },
+          },
+        },
+      },
+      async (args, ctx) => {
+        const target =
+          typeof args.suggestedTargetModelId === 'string'
+            ? args.suggestedTargetModelId.trim()
+            : undefined;
+        if (!this.handoffManager) {
+          const chain = this.sessionTree.getAncestryChain(ctx.sessionId);
+          return {
+            toolCallId: '',
+            name: 'draft_handoff',
+            ok: true,
+            output: `Session has ${chain.length} message(s) in active branch.`,
+          };
+        }
+        const draft = await this.handoffManager.draftHandoff(ctx.sessionId, target);
+        return {
+          toolCallId: '',
+          name: 'draft_handoff',
+          ok: true,
+          output: draft.markdown,
+          metadata: { draft },
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'run_split_arena',
+        description:
+          'Run 2-4 models concurrently on the same prompt with optional blind labels and Monitor Judge scoring.',
+        geneId: 'split_arena',
+        category: 'routing',
+        keywords: ['arena', 'compare', 'blind', 'models', 'judge', 'split', 'best'],
+        parameters: {
+          type: 'object',
+          properties: {
+            prompt: { type: 'string', description: 'Prompt to compare across models' },
+            modelIds: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-4 model IDs',
+            },
+            blind: { type: 'boolean', description: 'Hide real model names as Candidate A/B/C/D' },
+            judgeModelId: { type: 'string', description: 'Optional Monitor Judge model ID' },
+          },
+          required: ['prompt', 'modelIds'],
+        },
+      },
+      async (args, ctx) => {
+        if (!this.orchestrator) {
+          return {
+            toolCallId: '',
+            name: 'run_split_arena',
+            ok: false,
+            output: '',
+            error: 'Orchestrator not attached',
+          };
+        }
+        const prompt = typeof args.prompt === 'string' ? args.prompt : '';
+        const modelIds = Array.isArray(args.modelIds)
+          ? args.modelIds.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+          : [];
+        if (!prompt || modelIds.length === 0) {
+          return {
+            toolCallId: '',
+            name: 'run_split_arena',
+            ok: false,
+            output: '',
+            error: 'Provide prompt and modelIds',
+          };
+        }
+        const result = await this.orchestrator.runArena({
+          prompt,
+          modelIds,
+          blind: Boolean(args.blind),
+          judgeModelId:
+            typeof args.judgeModelId === 'string' ? args.judgeModelId.trim() : undefined,
+          sessionId: ctx.sessionId,
+        });
+        return {
+          toolCallId: '',
+          name: 'run_split_arena',
+          ok: true,
+          output: JSON.stringify(result),
+          metadata: { result },
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'cross_model_review',
+        description:
+          'Invoke a heterogeneous reviewer model (/review) over recent session file checkpoints and diffs.',
+        geneId: 'cross_review',
+        category: 'routing',
+        keywords: ['review', 'diff', 'oracle', 'audit', 'critique', 'bug'],
+        parameters: {
+          type: 'object',
+          properties: {
+            reviewerModelId: {
+              type: 'string',
+              description: 'Optional override for heterogeneous reviewer model ID',
+            },
+          },
+        },
+      },
+      async (args, ctx) => {
+        if (!this.orchestrator) {
+          return {
+            toolCallId: '',
+            name: 'cross_model_review',
+            ok: false,
+            output: '',
+            error: 'Orchestrator not attached',
+          };
+        }
+        const reviewerModelId =
+          typeof args.reviewerModelId === 'string' ? args.reviewerModelId.trim() : undefined;
+        const review = await this.orchestrator.runCrossReview(ctx.sessionId, reviewerModelId);
+        return {
+          toolCallId: '',
+          name: 'cross_model_review',
+          ok: true,
+          output: JSON.stringify(review),
+          metadata: { review },
+        };
+      },
+    );
+  }
+
+  registerLazyTool(def: ToolDefinition, handler: LazyToolHandler): void {
+    const normalized: ToolDefinition = {
+      ...def,
+      core: false,
+      schemaTokens: 0,
+    };
+    this.lazyTools.set(normalized.name, { def: normalized, handler });
+  }
+
+  unregisterToolsByPredicate(pred: (def: ToolDefinition) => boolean): void {
+    const removedNames: string[] = [];
+    for (const [name, entry] of this.lazyTools.entries()) {
+      if (pred(entry.def)) {
+        this.lazyTools.delete(name);
+        removedNames.push(name);
+      }
+    }
+    if (removedNames.length > 0) {
+      for (const activeSet of this.sessionActivatedTools.values()) {
+        for (const name of removedNames) {
+          activeSet.delete(name);
+        }
+      }
+    }
+  }
+
+  listLazyTools(): ToolDefinition[] {
+    return [...this.lazyTools.values()].map((entry) => ({
+      ...entry.def,
+      schemaTokens: 0,
+    }));
+  }
+
+  getColdStartBreakdown(): ColdStartBreakdown {
+    const systemPromptTokens = Math.ceil(BASE_SYSTEM_PROMPT.length / 3.5);
+    const coldTools = [...CORE_TOOL_DEFINITIONS, TOOL_SEARCH_DEFINITION];
+    const coreToolsTokens = Math.ceil(JSON.stringify(coldTools).length / 3.5);
+    const totalTokens = systemPromptTokens + coreToolsTokens;
+    const budgetLimit = 1400;
+    return {
+      systemPromptTokens,
+      coreToolsTokens,
+      totalTokens,
+      lazyToolsTokens: 0,
+      budgetLimit,
+      withinBudget: totalTokens < budgetLimit,
+    };
+  }
+
+  private isToolGeneEnabled(def: ToolDefinition): boolean {
+    if (!def.geneId) return true;
+    return this.geneCatalog.isEnabled(def.geneId);
+  }
+
+  buildSystemPrompt(sessionId: string, spaceMemoryMd?: string): string {
+    void sessionId;
+    const enabledLazyNames = [...this.lazyTools.values()]
+      .filter((entry) => this.isToolGeneEnabled(entry.def))
+      .map((entry) => entry.def.name);
+
+    const parts: string[] = [BASE_SYSTEM_PROMPT];
+    if (enabledLazyNames.length > 0) {
+      parts.push(`Lazy tools (names only, load via tool_search): ${enabledLazyNames.join(', ')}`);
+    }
+    if (spaceMemoryMd && spaceMemoryMd.trim()) {
+      parts.push(`Space Memory:\n${spaceMemoryMd.trim().slice(0, 1200)}`);
+    }
+    return parts.join('\n\n');
+  }
+
+  getActiveToolSchemas(sessionId: string): ToolDefinition[] {
+    const activatedNames = this.sessionActivatedTools.get(sessionId);
+    const activeLazy: ToolDefinition[] = [];
+
+    if (activatedNames && activatedNames.size > 0) {
+      for (const name of activatedNames) {
+        const entry = this.lazyTools.get(name);
+        if (entry && this.isToolGeneEnabled(entry.def)) {
+          activeLazy.push({
+            ...entry.def,
+            schemaTokens: Math.ceil(JSON.stringify(entry.def).length / 3.5),
+          });
+        }
+      }
+    }
+
+    return [...CORE_TOOL_DEFINITIONS, TOOL_SEARCH_DEFINITION, ...activeLazy];
+  }
+
+  searchAndActivate(sessionId: string, query: string, limit = 5): ToolDefinition[] {
+    const clampedLimit = Math.min(Math.max(Math.floor(limit || 5), 1), 5);
+    const trimmedQuery = query.trim().toLowerCase();
+    const tokens = trimmedQuery.split(/[^a-z0-9_]+/).filter(Boolean);
+
+    const scored: Array<{ def: ToolDefinition; score: number }> = [];
+
+    for (const entry of this.lazyTools.values()) {
+      if (!this.isToolGeneEnabled(entry.def)) {
+        continue;
+      }
+
+      const def = entry.def;
+      const nameLower = def.name.toLowerCase();
+      const descLower = def.description.toLowerCase();
+      const catLower = (def.category ?? '').toLowerCase();
+      const keywords = (def.keywords ?? []).map((k) => k.toLowerCase());
+
+      let score = 0;
+      if (!trimmedQuery || trimmedQuery === '*') {
+        score = 1;
+      } else {
+        if (nameLower === trimmedQuery) score += 100;
+        else if (nameLower.includes(trimmedQuery)) score += 50;
+
+        for (const token of tokens) {
+          if (nameLower.includes(token)) score += 30;
+          if (keywords.some((k) => k === token)) score += 30;
+          else if (keywords.some((k) => k.includes(token))) score += 20;
+          if (catLower.includes(token)) score += 15;
+          if (descLower.includes(token)) score += 10;
+        }
+      }
+
+      if (score > 0) {
+        scored.push({ def, score });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score || a.def.name.localeCompare(b.def.name));
+    const selected = scored.slice(0, clampedLimit);
+
+    let activeSet = this.sessionActivatedTools.get(sessionId);
+    if (!activeSet) {
+      activeSet = new Set<string>();
+      this.sessionActivatedTools.set(sessionId, activeSet);
+    }
+
+    const activatedDefs: ToolDefinition[] = [];
+    for (const item of selected) {
+      activeSet.add(item.def.name);
+      activatedDefs.push({
+        ...item.def,
+        schemaTokens: Math.ceil(JSON.stringify(item.def).length / 3.5),
+      });
+    }
+
+    return activatedDefs;
+  }
+
+  async executeTool(
+    sessionId: string,
+    call: ToolCall,
+    ctx: CoreExecutionContext,
+  ): Promise<ToolResult> {
+    if (call.name === 'tool_search') {
+      const query = typeof call.arguments?.query === 'string' ? call.arguments.query : '';
+      const limit = typeof call.arguments?.limit === 'number' ? call.arguments.limit : 5;
+      const activated = this.searchAndActivate(sessionId, query, limit);
+      return {
+        toolCallId: call.id,
+        name: 'tool_search',
+        ok: true,
+        output: JSON.stringify({
+          activated: activated.map((d) => ({
+            name: d.name,
+            description: d.description,
+            parameters: d.parameters,
+          })),
+        }),
+        metadata: { count: activated.length, names: activated.map((d) => d.name) },
+      };
+    }
+
+    if (CORE_TOOL_DEFINITIONS.some((t) => t.name === call.name)) {
+      return this.coreExecutor.execute(call, ctx);
+    }
+
+    const lazy = this.lazyTools.get(call.name);
+    if (!lazy) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: false,
+        output: '',
+        error: `Unknown tool: ${call.name}`,
+      };
+    }
+
+    if (!this.isToolGeneEnabled(lazy.def)) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: false,
+        blocked: true,
+        output: '',
+        error: `Tool '${call.name}' is disabled because gene '${lazy.def.geneId}' is turned off.`,
+      };
+    }
+
+    try {
+      const res = await lazy.handler(call.arguments ?? {}, ctx);
+      return {
+        ...res,
+        toolCallId: call.id,
+        name: call.name,
+      };
+    } catch (error) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: false,
+        output: '',
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+}
