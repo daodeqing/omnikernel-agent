@@ -757,7 +757,37 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const handleSend = useCallback(
     async (mode: SendMode, explicitText?: string) => {
       const rawContent = (explicitText ?? composerText).trim();
-      const outgoingAttachments = !explicitText && mode === 'normal' ? composerAttachments : [];
+      let outgoingAttachments = !explicitText && mode === 'normal' ? [...composerAttachments] : [];
+      if (rawContent && activeSessionId) {
+        const mentionMatches = Array.from(rawContent.matchAll(/(?:^|\s)@([a-zA-Z0-9_./-]{2,})/g))
+          .map((m) => m[1])
+          .filter((p) => p.includes('/') || /\.[a-zA-Z0-9]{1,10}$/.test(p));
+        const uniqueMentions = Array.from(new Set(mentionMatches)).slice(0, 4);
+        const alreadyAttached = new Set(outgoingAttachments.map((a) => a.name));
+        const resolvedAtts = await Promise.all(
+          uniqueMentions
+            .filter((relPath) => !alreadyAttached.has(relPath))
+            .map(async (relPath) => {
+              try {
+                const fc = await api.readWorkspaceFileContent(activeSessionId, relPath);
+                if (!fc.binary && fc.content) {
+                  return {
+                    name: fc.path,
+                    mimeType: 'text/plain',
+                    size: fc.size,
+                    textContent: fc.content.slice(0, 24_000),
+                  };
+                }
+              } catch {
+                // ignore missing or unresolvable @token
+              }
+              return null;
+            }),
+        );
+        for (const att of resolvedAtts) {
+          if (att) outgoingAttachments.push(att);
+        }
+      }
       const fallbackAttachPrompt =
         localeRef.current === 'en'
           ? 'Please analyze the attached file(s).'

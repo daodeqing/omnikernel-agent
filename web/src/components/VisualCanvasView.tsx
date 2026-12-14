@@ -18,6 +18,7 @@ import { MemoMarkdown } from './MemoMarkdown';
 import { VisualSandboxPane } from './VisualSandboxPane';
 
 export interface VisualCanvasViewProps {
+  sessionId?: string;
   visualRailOpen: boolean;
   onCloseRail: () => void;
   sessionApprovals: ApprovalRecord[];
@@ -75,6 +76,7 @@ function isReadableCanvasMessage(msg: MessageRecord): boolean {
 }
 
 export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
+  sessionId,
   visualRailOpen,
   onCloseRail,
   sessionApprovals,
@@ -176,6 +178,8 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
 
           <div className="border-t border-[var(--border-subtle)]">
             <DualComposer
+              sessionId={sessionId}
+              compact
               value={composerText}
               onChange={onComposerChange}
               attachments={composerAttachments}

@@ -13,6 +13,7 @@ const DEFAULT_IDLE_SLEEP_MS = 180_000; // 3 minutes
 const CHILD_LSP_WORKER_SOURCE = `
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const searchBases = process.argv.slice(1).filter(Boolean);
@@ -69,105 +70,367 @@ function findTsConfig(filePath, workspaceDir) {
   return null;
 }
 
+function findCargoRoot(filePath, workspaceDir) {
+  let dir = path.dirname(filePath);
+  const stopDir = workspaceDir ? path.resolve(workspaceDir) : path.parse(dir).root;
+  while (dir) {
+    const candidate = path.join(dir, 'Cargo.toml');
+    if (fs.existsSync(candidate)) {
+      return dir;
+    }
+    if (dir === stopDir || dir === path.dirname(dir)) {
+      break;
+    }
+    dir = path.dirname(dir);
+  }
+  return null;
+}
+
+function computeLineColFromOffset(text, offset) {
+  const safeOffset = Math.max(0, Math.min(text.length, offset));
+  let line = 1;
+  let col = 1;
+  for (let i = 0; i < safeOffset; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      line += 1;
+      col = 1;
+    } else {
+      col += 1;
+    }
+  }
+  return { line, column: col };
+}
+
+function diagnoseJsonFile(resolvedFile) {
+  const raw = fs.readFileSync(resolvedFile, 'utf8');
+  try {
+    JSON.parse(raw);
+    return [];
+  } catch (err) {
+    const message = err && err.message ? err.message : String(err);
+    let line = 1;
+    let column = 1;
+    const lcMatch = /line\\s+(\\d+)\\s+column\\s+(\\d+)/i.exec(message);
+    if (lcMatch) {
+      line = Math.max(1, Number(lcMatch[1]));
+      column = Math.max(1, Number(lcMatch[2]));
+    } else {
+      const posMatch = /position\\s+(\\d+)/i.exec(message);
+      if (posMatch) {
+        const pos = computeLineColFromOffset(raw, Number(posMatch[1]));
+        line = pos.line;
+        column = pos.column;
+      } else if (tsMod && typeof tsMod.parseJsonText === 'function') {
+        const jsonSf = tsMod.parseJsonText(resolvedFile, raw);
+        const firstDiag = Array.isArray(jsonSf.parseDiagnostics) ? jsonSf.parseDiagnostics[0] : null;
+        if (firstDiag && typeof firstDiag.start === 'number' && typeof tsMod.getLineAndCharacterOfPosition === 'function') {
+          const lc = tsMod.getLineAndCharacterOfPosition(jsonSf, firstDiag.start);
+          line = lc.line + 1;
+          column = lc.character + 1;
+        }
+      }
+      if (line === 1 && column === 1) {
+        // Fallback for Node 22/24 V8 snippet errors like: Unexpected token '}', ...": [1, 2,\\n}\\n" is not valid JSON
+        const snippetMatch = /"([^"\\n]{3,60}|[\\s\\S]{4,60})"\\s+is not valid JSON/i.exec(message);
+        if (snippetMatch && snippetMatch[1]) {
+          const frag = snippetMatch[1];
+          const idx = raw.indexOf(frag);
+          if (idx >= 0) {
+            const pos = computeLineColFromOffset(raw, idx + frag.length);
+            line = pos.line;
+            column = pos.column;
+          }
+        }
+        if (line === 1 && column === 1) {
+          const trailingComma = /,(\\s*[\\]}])/.exec(raw);
+          if (trailingComma && trailingComma.index >= 0) {
+            const pos = computeLineColFromOffset(raw, trailingComma.index);
+            line = pos.line;
+            column = pos.column;
+          }
+        }
+      }
+    }
+    return [{
+      filePath: resolvedFile,
+      line,
+      column,
+      severity: 'error',
+      message,
+      source: 'json',
+      code: 'JSON_PARSE',
+    }];
+  }
+}
+
+function diagnosePythonFile(resolvedFile) {
+  try {
+    execFileSync('python3', ['-m', 'py_compile', resolvedFile], {
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: 6000,
+    });
+    return [];
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return [];
+    }
+    const stderr = (err && err.stderr ? String(err.stderr) : '') || (err && err.message ? String(err.message) : '');
+    const lineMatch = /line\\s+(\\d+)/i.exec(stderr);
+    const line = lineMatch ? Math.max(1, Number(lineMatch[1])) : 1;
+    const lines = stderr.split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);
+    const msg = lines[lines.length - 1] || stderr || 'Python syntax error';
+    return [{
+      filePath: resolvedFile,
+      line,
+      column: 1,
+      severity: 'error',
+      message: msg,
+      source: 'python',
+      code: 'PY_SYNTAX',
+    }];
+  }
+}
+
+function diagnoseGoFile(resolvedFile) {
+  try {
+    execFileSync('go', ['vet', resolvedFile], {
+      cwd: path.dirname(resolvedFile),
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: 8000,
+    });
+    return [];
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return [];
+    }
+    const stderr = err && err.stderr ? String(err.stderr) : '';
+    const base = path.basename(resolvedFile);
+    const diagnostics = [];
+    for (const rawLine of stderr.split(/\\r?\\n/)) {
+      const match = /^([^:\\n]+):(\\d+):(?:(\\d+):)?\\s*(.+)$/.exec(rawLine.trim());
+      if (match && (match[1].endsWith(base) || path.resolve(path.dirname(resolvedFile), match[1]) === resolvedFile)) {
+        diagnostics.push({
+          filePath: resolvedFile,
+          line: Math.max(1, Number(match[2])),
+          column: match[3] ? Math.max(1, Number(match[3])) : 1,
+          severity: 'error',
+          message: match[4],
+          source: 'go',
+          code: 'GO_VET',
+        });
+      }
+    }
+    return diagnostics;
+  }
+}
+
+function diagnoseRustFile(resolvedFile, workspaceDir) {
+  const cargoRoot = findCargoRoot(resolvedFile, workspaceDir);
+  if (!cargoRoot) return [];
+  try {
+    execFileSync('cargo', ['check', '--message-format=json', '--quiet'], {
+      cwd: cargoRoot,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: 15000,
+    });
+    return [];
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return [];
+    }
+    const out = ((err && err.stdout ? String(err.stdout) : '') + '\\n' + (err && err.stderr ? String(err.stderr) : ''));
+    const diagnostics = [];
+    for (const line of out.split(/\\r?\\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) continue;
+      try {
+        const msgObj = JSON.parse(trimmed);
+        if (msgObj.reason !== 'compiler-message' || !msgObj.message) continue;
+        const spans = Array.isArray(msgObj.message.spans) ? msgObj.message.spans : [];
+        const primary = spans.find((s) => s.is_primary) || spans[0];
+        if (!primary || !primary.file_name) continue;
+        const absSpanFile = path.resolve(cargoRoot, primary.file_name);
+        if (absSpanFile !== resolvedFile) continue;
+        diagnostics.push({
+          filePath: resolvedFile,
+          line: Math.max(1, Number(primary.line_start || 1)),
+          column: Math.max(1, Number(primary.column_start || 1)),
+          severity: msgObj.message.level === 'warning' ? 'warning' : 'error',
+          message: String(msgObj.message.message || 'Rust compiler diagnostic'),
+          source: 'rust',
+          code: msgObj.message.code && msgObj.message.code.code ? String(msgObj.message.code.code) : 'RUSTC',
+        });
+      } catch {
+        // ignore non-json line
+      }
+    }
+    return diagnostics;
+  }
+}
+
+const langServices = new Map();
+
+function getOrCreateTsService(tsconfigPath, workspaceDir, targetFile) {
+  const serviceKey = tsconfigPath || (workspaceDir ? path.resolve(workspaceDir) : path.dirname(targetFile));
+  const baseDir = tsconfigPath ? path.dirname(tsconfigPath) : (workspaceDir ? path.resolve(workspaceDir) : path.dirname(targetFile));
+
+  let state = langServices.get(serviceKey);
+  if (!state) {
+    let compilerOptions = {
+      target: tsMod.ScriptTarget.ES2022,
+      module: tsMod.ModuleKind.NodeNext,
+      moduleResolution: tsMod.ModuleResolutionKind.NodeNext,
+      strict: true,
+      allowJs: true,
+      checkJs: false,
+      noEmit: true,
+      skipLibCheck: true,
+      esModuleInterop: true,
+    };
+    let rootFileList = [];
+    if (tsconfigPath) {
+      try {
+        const cfgFile = tsMod.readConfigFile(tsconfigPath, tsMod.sys.readFile);
+        if (cfgFile && !cfgFile.error && cfgFile.config) {
+          const parsed = tsMod.parseJsonConfigFileContent(cfgFile.config, tsMod.sys, baseDir);
+          if (parsed && parsed.options) {
+            compilerOptions = { ...parsed.options, noEmit: true, skipLibCheck: true };
+          }
+          if (parsed && Array.isArray(parsed.fileNames)) {
+            rootFileList = parsed.fileNames.map((f) => path.resolve(f));
+          }
+        }
+      } catch {
+        // Use fallback compilerOptions
+      }
+    }
+
+    const rootFiles = new Set(rootFileList);
+    rootFiles.add(targetFile);
+    const fileCache = new Map();
+
+    const syncFileEntry = (absPath, forceContentCheck) => {
+      const existing = fileCache.get(absPath);
+      if (!fs.existsSync(absPath)) {
+        if (existing) fileCache.delete(absPath);
+        return null;
+      }
+      try {
+        const stat = fs.statSync(absPath);
+        if (!forceContentCheck && existing && existing.mtimeMs === stat.mtimeMs && existing.size === stat.size) {
+          return existing;
+        }
+        const text = fs.readFileSync(absPath, 'utf8');
+        if (existing && existing.text === text) {
+          existing.mtimeMs = stat.mtimeMs;
+          existing.size = stat.size;
+          return existing;
+        }
+        const nextVersion = existing ? existing.version + 1 : 1;
+        const entry = { version: nextVersion, text, mtimeMs: stat.mtimeMs, size: stat.size };
+        fileCache.set(absPath, entry);
+        return entry;
+      } catch {
+        return existing || null;
+      }
+    };
+
+    const lsHost = {
+      getScriptFileNames: () => Array.from(state.rootFiles),
+      getScriptVersion: (fileName) => {
+        const norm = path.resolve(fileName);
+        if (norm.includes(path.sep + 'typescript' + path.sep + 'lib' + path.sep)) return 'lib-1';
+        const entry = fileCache.get(norm) || syncFileEntry(norm, false);
+        return entry ? String(entry.version) : '0';
+      },
+      getScriptSnapshot: (fileName) => {
+        const norm = path.resolve(fileName);
+        if (norm.includes(path.sep + 'typescript' + path.sep + 'lib' + path.sep)) {
+          const libText = tsMod.sys.readFile(norm);
+          return libText !== undefined ? tsMod.ScriptSnapshot.fromString(libText) : undefined;
+        }
+        const entry = fileCache.get(norm) || syncFileEntry(norm, false);
+        if (entry) {
+          return tsMod.ScriptSnapshot.fromString(entry.text);
+        }
+        const diskText = tsMod.sys.readFile(norm);
+        return diskText !== undefined ? tsMod.ScriptSnapshot.fromString(diskText) : undefined;
+      },
+      getCurrentDirectory: () => baseDir,
+      getCompilationSettings: () => compilerOptions,
+      getDefaultLibFileName: (options) => tsMod.getDefaultLibFilePath(options),
+      fileExists: tsMod.sys.fileExists,
+      readFile: tsMod.sys.readFile,
+      readDirectory: tsMod.sys.readDirectory,
+      directoryExists: tsMod.sys.directoryExists,
+      getDirectories: tsMod.sys.getDirectories,
+    };
+
+    state = {
+      service: null,
+      rootFiles,
+      fileCache,
+      syncFileEntry,
+    };
+    state.service = tsMod.createLanguageService(lsHost, tsMod.createDocumentRegistry());
+    langServices.set(serviceKey, state);
+  }
+
+  state.rootFiles.add(targetFile);
+  for (const rf of state.rootFiles) {
+    state.syncFileEntry(rf, rf === targetFile);
+  }
+  return state;
+}
+
 function diagnoseFile(filePath, workspaceDir) {
   const resolvedFile = path.resolve(filePath);
   if (!fs.existsSync(resolvedFile)) {
     throw new Error('File not found: ' + resolvedFile);
   }
 
-  if (resolvedFile.toLowerCase().endsWith('.json')) {
-    const raw = fs.readFileSync(resolvedFile, 'utf8');
-    try {
-      JSON.parse(raw);
-      return [];
-    } catch (err) {
-      return [{
-        filePath: resolvedFile,
-        line: 1,
-        column: 1,
-        severity: 'error',
-        message: err && err.message ? err.message : String(err),
-        source: 'json',
-        code: 'JSON_PARSE',
-      }];
-    }
+  const ext = path.extname(resolvedFile).toLowerCase();
+  if (ext === '.json') {
+    return diagnoseJsonFile(resolvedFile);
+  }
+  if (ext === '.py') {
+    return diagnosePythonFile(resolvedFile);
+  }
+  if (ext === '.go') {
+    return diagnoseGoFile(resolvedFile);
+  }
+  if (ext === '.rs') {
+    return diagnoseRustFile(resolvedFile, workspaceDir);
+  }
+
+  const tsExts = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
+  if (!tsExts.has(ext)) {
+    return [];
   }
 
   if (!tsMod) {
     throw new Error('TypeScript compiler package not found in workspace or runtime node_modules');
   }
 
-  let compilerOptions = {
-    target: tsMod.ScriptTarget.ES2022,
-    module: tsMod.ModuleKind.NodeNext,
-    moduleResolution: tsMod.ModuleResolutionKind.NodeNext,
-    strict: true,
-    allowJs: true,
-    checkJs: false,
-    noEmit: true,
-    skipLibCheck: true,
-    esModuleInterop: true,
-  };
-
   const tsconfigPath = findTsConfig(resolvedFile, workspaceDir);
-  if (tsconfigPath) {
-    try {
-      const cfgFile = tsMod.readConfigFile(tsconfigPath, tsMod.sys.readFile);
-      if (cfgFile && !cfgFile.error && cfgFile.config) {
-        const parsed = tsMod.parseJsonConfigFileContent(
-          cfgFile.config,
-          tsMod.sys,
-          path.dirname(tsconfigPath),
-        );
-        if (parsed && parsed.options) {
-          compilerOptions = {
-            ...parsed.options,
-            noEmit: true,
-            skipLibCheck: true,
-          };
-        }
-      }
-    } catch {
-      // Use fallback compilerOptions
-    }
-  }
-
-  const baseHost = tsMod.createCompilerHost(compilerOptions, true);
-  if (!globalThis.__omniTsLibCache) {
-    globalThis.__omniTsLibCache = new Map();
-  }
-  const libCache = globalThis.__omniTsLibCache;
-  const origGetSourceFile = baseHost.getSourceFile.bind(baseHost);
-  baseHost.getSourceFile = (fileName, languageVersion, onError, shouldCreateNew) => {
-    const norm = path.resolve(fileName);
-    if (norm.includes(path.sep + 'typescript' + path.sep + 'lib' + path.sep) && norm.endsWith('.d.ts')) {
-      const cacheKey = languageVersion + ':' + norm;
-      const cached = libCache.get(cacheKey);
-      if (cached) return cached;
-      const loaded = origGetSourceFile(fileName, languageVersion, onError, shouldCreateNew);
-      if (loaded) libCache.set(cacheKey, loaded);
-      return loaded;
-    }
-    return origGetSourceFile(fileName, languageVersion, onError, shouldCreateNew);
-  };
-
-  const program = tsMod.createProgram([resolvedFile], compilerOptions, baseHost);
-  const sourceFile = program.getSourceFile(resolvedFile);
-  if (!sourceFile) {
-    return [];
-  }
-
+  const state = getOrCreateTsService(tsconfigPath, workspaceDir, resolvedFile);
   const allDiags = [
-    ...program.getSyntacticDiagnostics(sourceFile),
-    ...program.getSemanticDiagnostics(sourceFile),
+    ...state.service.getSyntacticDiagnostics(resolvedFile),
+    ...state.service.getSemanticDiagnostics(resolvedFile),
   ];
+  const program = state.service.getProgram();
+  const sourceFile = program ? program.getSourceFile(resolvedFile) : null;
 
   return allDiags.map((d) => {
-    const start = typeof d.start === 'number'
-      ? sourceFile.getLineAndCharacterOfPosition(d.start)
+    const diagFile = d.file || sourceFile;
+    const start = diagFile && typeof d.start === 'number'
+      ? diagFile.getLineAndCharacterOfPosition(d.start)
       : { line: 0, character: 0 };
-    const end = typeof d.start === 'number' && typeof d.length === 'number'
-      ? sourceFile.getLineAndCharacterOfPosition(d.start + d.length)
+    const end = diagFile && typeof d.start === 'number' && typeof d.length === 'number'
+      ? diagFile.getLineAndCharacterOfPosition(d.start + d.length)
       : start;
     return {
       filePath: resolvedFile,
@@ -576,7 +839,12 @@ export class LspManager {
     }
     return diagnostics
       .map((d) => {
-        const codePart = d.code !== undefined ? ` (TS${d.code})` : '';
+        const codePart =
+          d.code !== undefined
+            ? d.source === 'typescript'
+              ? ` (TS${d.code})`
+              : ` (${d.code})`
+            : '';
         return `[${d.severity.toUpperCase()}] ${d.filePath}:${d.line}:${d.column}${codePart}: ${d.message}`;
       })
       .join('\n');

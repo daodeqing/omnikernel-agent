@@ -62,6 +62,7 @@ export interface InspectorPaneProps {
   onApprovePlan: (planId: string, mode: 'execute' | 'revise') => Promise<void>;
   onUnbindWorktree: () => Promise<void>;
   filesRefreshSignal?: number;
+  onCiteFile?: (filePath: string) => void;
 }
 
 export const InspectorPane: React.FC<InspectorPaneProps> = ({
@@ -96,6 +97,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onApprovePlan,
   onUnbindWorktree,
   filesRefreshSignal = 0,
+  onCiteFile,
 }) => {
   const { locale, t } = useI18n();
   const [newPlanGoal, setNewPlanGoal] = useState('');
@@ -192,6 +194,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             boundWorktreeId={activeSession?.worktree_id}
             boundWorktreePath={activeSession?.worktree_path}
             refreshSignal={filesRefreshSignal}
+            onCiteFile={onCiteFile}
           />
         )}
 
@@ -249,7 +252,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
               <button
                 type="submit"
                 disabled={!newPlanGoal.trim() || planningBusy}
-                className="px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] text-xs font-medium disabled:opacity-40 cursor-pointer shrink-0"
+                className="px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 cursor-pointer shrink-0"
               >
                 {planningBusy ? t.inspector.generatingPlan : t.inspector.generatePlan}
               </button>

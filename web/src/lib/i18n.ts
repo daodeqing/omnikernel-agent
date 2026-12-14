@@ -297,6 +297,7 @@ export interface TranslationDictionary {
     slashReviewDesc: string;
     slashHandoffDesc: string;
     slashArenaDesc: string;
+    slashCompactDesc: string;
     slashReloadDesc: string;
     slashClearDesc: string;
     slashHelpDesc: string;
@@ -326,6 +327,8 @@ export interface TranslationDictionary {
     planGoalPromptDefault: string;
     attachDefaultPrompt: string;
     requestErrorTitle: string;
+    planSyncedBanner: string;
+    planJumpBtn: string;
     toolActionRead: string;
     toolActionWrite: string;
     toolActionEdit: string;
@@ -358,6 +361,14 @@ export interface TranslationDictionary {
     selectPrompt: string;
     linesLabel: string;
     refreshFiles: string;
+    searchPlaceholder: string;
+    wrapToggle: string;
+    copyBtn: string;
+    copiedBtn: string;
+    citeBtn: string;
+    editBtn: string;
+    saveFileBtn: string;
+    savedBadge: string;
   };
   sandbox: {
     liveBadge: string;
@@ -377,6 +388,9 @@ export interface TranslationDictionary {
     runtimeErrorPrefix: string;
     fixWithAi: string;
     dismissError: string;
+    consoleToggle: string;
+    consoleEmpty: string;
+    clearConsole: string;
   };
   diff: {
     noChangesTitle: string;
@@ -396,10 +410,15 @@ export interface TranslationDictionary {
     addedLabel: string;
     deletedLabel: string;
     modifiedLabel: string;
+    severityCritical: string;
+    severityWarning: string;
+    severityInfo: string;
   };
   planCard: {
     draft: string;
     awaitingApproval: string;
+    inProgress: string;
+    completed: string;
     revised: string;
     approved: string;
     rejected: string;
@@ -467,6 +486,10 @@ export interface TranslationDictionary {
     logsRefresh: string;
     logsEmpty: string;
     logsLoading: string;
+    logsFilterAll: string;
+    logsSearchPlaceholder: string;
+    logsCopyBtn: string;
+    logsCopiedBtn: string;
     saveAndApply: string;
     saving: string;
   };
@@ -481,6 +504,9 @@ export interface TranslationDictionary {
     catVisual: string;
     catEcosystem: string;
     noToolsBadge: string;
+    coreGuardBadge: string;
+    runtimeBadge: string;
+    lazyToolBadge: string;
   };
   automation: {
     title: string;
@@ -522,12 +548,25 @@ export interface TranslationDictionary {
     mcpCommandPlaceholder: string;
     mcpArgsPlaceholder: string;
     mcpUrlPlaceholder: string;
+    mcpEnvLabel: string;
+    mcpEnvPlaceholder: string;
+    mcpHeadersLabel: string;
+    mcpHeadersPlaceholder: string;
+    mcpImportBtn: string;
+    mcpImportPlaceholder: string;
+    mcpImportApply: string;
+    mcpTemplatesLabel: string;
+    mcpInspectSchema: string;
     mcpAddConnectBtn: string;
     mcpConnectBtn: string;
     mcpDisconnectBtn: string;
     mcpRemoveBtn: string;
     mcpZeroTokenBadge: string;
     mcpEmpty: string;
+    protocolCliBadge: string;
+    protocolAcpBadge: string;
+    ragModeBm25: string;
+    ragModeHybrid: string;
     detectClisBtn: string;
     sendCliPromptBtn: string;
     cliPromptPlaceholder: string;
@@ -736,6 +775,7 @@ const ZH_DICT: TranslationDictionary = {
     slashReviewDesc: '用独立审查模型检查当前代码变更',
     slashHandoffDesc: '将上下文浓缩为可编辑的交接文档并新开会话',
     slashArenaDesc: '开启 2-4 模型同屏盲测对比',
+    slashCompactDesc: '浓缩早先对话并折叠冗长工具输出，节省上下文长度',
     slashReloadDesc: '重新加载工作区本地扩展脚本',
     slashClearDesc: '从起点开始新分支（保留历史分支）',
     slashHelpDesc: '查看全部可用快捷命令说明',
@@ -757,7 +797,7 @@ const ZH_DICT: TranslationDictionary = {
     fillApiKeyBtn: '填写 API Key',
     offlineDemoLink: '离线模拟体验',
     readyTitle: '已就绪，输入目标开始工作',
-    readySubtitle: '支持按 / 唤起快捷命令、粘贴或拖入截图，或按 Ctrl+K 打开全局面板。',
+    readySubtitle: '支持按 / 唤起快捷命令、@ 引用工作区文件、粘贴截图，或按 Ctrl+K 打开命令面板。',
     offlineDemoBanner: '当前正使用离线模拟回复（仅作界面体验）',
     exitDemoLink: '切换为真实模型',
     canvasModeEmpty: '在右侧生成预览作品后，可在此继续微调交互细节或配色布局。',
@@ -765,6 +805,8 @@ const ZH_DICT: TranslationDictionary = {
     planGoalPromptDefault: '制定当前任务的分步方案',
     attachDefaultPrompt: '请分析并处理随附的文件与图片内容。',
     requestErrorTitle: '执行遇到问题',
+    planSyncedBanner: '实施方案已在右侧「方案」面板同步打开，可直接勾选步骤或批注。',
+    planJumpBtn: '聚焦方案',
     toolActionRead: '读取文件',
     toolActionWrite: '写入文件',
     toolActionEdit: '修改文件',
@@ -778,7 +820,7 @@ const ZH_DICT: TranslationDictionary = {
   inspector: {
     tabFiles: '文件',
     tabCanvas: '画布',
-    tabDiff: '变更 Diff',
+    tabDiff: '变更',
     tabPlan: '方案',
     closeInspector: '关闭检视面板',
     resizeHandle: '拖拽调整右侧面板宽度',
@@ -794,9 +836,17 @@ const ZH_DICT: TranslationDictionary = {
     emptyDir: '该目录为空',
     binaryNotice: '二进制文件不支持直接预览文本内容。',
     truncatedNotice: '文件较大，仅展示前 256 KB 内容。',
-    selectPrompt: '从左侧目录点击任意源码文件即可查看内容。',
+    selectPrompt: '从左侧目录树点击任意源码文件即可高亮查看、引用或编辑保存。',
     linesLabel: '行',
     refreshFiles: '刷新目录',
+    searchPlaceholder: '快速筛选工作区文件...',
+    wrapToggle: '自动换行',
+    copyBtn: '复制',
+    copiedBtn: '已复制',
+    citeBtn: '@引用',
+    editBtn: '编辑',
+    saveFileBtn: '保存',
+    savedBadge: '已保存',
   },
   sandbox: {
     liveBadge: '实时沙盒',
@@ -816,11 +866,14 @@ const ZH_DICT: TranslationDictionary = {
     runtimeErrorPrefix: '画布运行报错：',
     fixWithAi: '交给 AI 自动修复',
     dismissError: '忽略提示',
+    consoleToggle: '控制台',
+    consoleEmpty: '暂无控制台日志或运行时报错。',
+    clearConsole: '清空',
   },
   diff: {
     noChangesTitle: '工作区暂无代码变更',
     noChangesDesc: '修改工作区文件或执行代码任务后，变更差异与撤回点会出现在这里。',
-    gitChangesTitle: 'Git 变更文件',
+    gitChangesTitle: '工作区变更文件',
     cleanRepo: '工作区干净，暂无未提交改动',
     checkpointsTitle: '修改前快照（一键撤销）',
     runReviewBtn: '发起代码审查',
@@ -835,10 +888,15 @@ const ZH_DICT: TranslationDictionary = {
     addedLabel: '新增',
     deletedLabel: '删除',
     modifiedLabel: '修改',
+    severityCritical: '严重',
+    severityWarning: '警告',
+    severityInfo: '提示',
   },
   planCard: {
     draft: '草稿',
     awaitingApproval: '待确认',
+    inProgress: '执行中',
+    completed: '已完成',
     revised: '已修订',
     approved: '已批准',
     rejected: '已驳回',
@@ -906,6 +964,10 @@ const ZH_DICT: TranslationDictionary = {
     logsRefresh: '刷新日志',
     logsEmpty: '当前暂无后台日志记录。',
     logsLoading: '正在读取日志...',
+    logsFilterAll: '全部级别',
+    logsSearchPlaceholder: '搜索日志关键词...',
+    logsCopyBtn: '复制日志',
+    logsCopiedBtn: '已复制',
     saveAndApply: '保存设置',
     saving: '保存中...',
   },
@@ -920,6 +982,9 @@ const ZH_DICT: TranslationDictionary = {
     catVisual: '视觉',
     catEcosystem: '外部生态',
     noToolsBadge: '内置开关',
+    coreGuardBadge: '核心护栏 · 常驻启用',
+    runtimeBadge: '内置特性',
+    lazyToolBadge: '按需工具 · 0 冷启动',
   },
   automation: {
     title: '自动化工具',
@@ -959,14 +1024,27 @@ const ZH_DICT: TranslationDictionary = {
     mcpTransportStdio: '本地命令 (Stdio)',
     mcpTransportHttp: '流式 HTTP',
     mcpCommandPlaceholder: '启动命令（如 npx）',
-    mcpArgsPlaceholder: '参数（空格分隔，如 -y @modelcontextprotocol/server-memory）',
+    mcpArgsPlaceholder: '参数（如 -y @mcp/server-fs .）',
     mcpUrlPlaceholder: '服务地址 (https://...)',
+    mcpEnvLabel: '环境变量 (KEY=VALUE，每行一条)',
+    mcpEnvPlaceholder: 'API_KEY=...\nROOT_DIR=.',
+    mcpHeadersLabel: 'HTTP 请求头 (Header: Value，每行一条)',
+    mcpHeadersPlaceholder: 'Authorization: Bearer your-token',
+    mcpImportBtn: '导入 mcp.json',
+    mcpImportPlaceholder: '粘贴标准 {"mcpServers": {...}} JSON 配置以批量填充...',
+    mcpImportApply: '解析并导入',
+    mcpTemplatesLabel: '常用模板：',
+    mcpInspectSchema: '查看参数结构',
     mcpAddConnectBtn: '保存并连接',
     mcpConnectBtn: '连接',
     mcpDisconnectBtn: '断开',
     mcpRemoveBtn: '移除',
     mcpZeroTokenBadge: '0 冷启动开销',
     mcpEmpty: '尚未接入外部 MCP 工具服务。',
+    protocolCliBadge: '命令行模式',
+    protocolAcpBadge: '标准协议',
+    ragModeBm25: 'BM25 + 三元组',
+    ragModeHybrid: '向量 + 关键词混合',
     detectClisBtn: '扫描本机工具',
     sendCliPromptBtn: '派发任务',
     cliPromptPlaceholder: '输入交给外部助手执行的子任务描述...',
@@ -1175,6 +1253,7 @@ const EN_DICT: TranslationDictionary = {
     slashReviewDesc: 'Audit workspace changes with an independent reviewer model',
     slashHandoffDesc: 'Open editable handoff brief into a clean session',
     slashArenaDesc: 'Compare 2-4 models side by side',
+    slashCompactDesc: 'Compact earlier history and fold verbose tool outputs',
     slashReloadDesc: 'Hot-reload workspace local extensions',
     slashClearDesc: 'Start fresh from root (keeps earlier branches intact)',
     slashHelpDesc: 'Show available slash commands',
@@ -1196,7 +1275,7 @@ const EN_DICT: TranslationDictionary = {
     fillApiKeyBtn: 'Enter API Key',
     offlineDemoLink: 'Offline Demo',
     readyTitle: 'Ready — describe what you want to build',
-    readySubtitle: 'Type / for commands, drop files or screenshots, or press Ctrl+K for the command palette.',
+    readySubtitle: 'Type / for commands, @ to reference workspace files, paste screenshots, or press Ctrl+K.',
     offlineDemoBanner: 'Offline Demo active (simulated responses for preview only)',
     exitDemoLink: 'Use Real Model',
     canvasModeEmpty: 'Ask the assistant to build a web widget or prototype to iterate on it visually.',
@@ -1204,6 +1283,8 @@ const EN_DICT: TranslationDictionary = {
     planGoalPromptDefault: 'Create an execution plan for the current task',
     attachDefaultPrompt: 'Please analyze the attached file(s) and image(s).',
     requestErrorTitle: 'Request Error',
+    planSyncedBanner: 'Execution plan is open in the Plan tab on the right — check off steps or add inline notes there.',
+    planJumpBtn: 'Focus Plan',
     toolActionRead: 'Read file',
     toolActionWrite: 'Write file',
     toolActionEdit: 'Edit file',
@@ -1217,7 +1298,7 @@ const EN_DICT: TranslationDictionary = {
   inspector: {
     tabFiles: 'Files',
     tabCanvas: 'Canvas',
-    tabDiff: 'Diff',
+    tabDiff: 'Changes',
     tabPlan: 'Plan',
     closeInspector: 'Close Inspector',
     resizeHandle: 'Resize inspector panel',
@@ -1233,9 +1314,17 @@ const EN_DICT: TranslationDictionary = {
     emptyDir: 'Directory is empty',
     binaryNotice: 'Binary files cannot be displayed in the text viewer.',
     truncatedNotice: 'Showing first 256 KB of file.',
-    selectPrompt: 'Select any source file in the tree to inspect its contents.',
+    selectPrompt: 'Select any source file in the tree to view, cite, or edit its contents.',
     linesLabel: 'lines',
     refreshFiles: 'Refresh directory',
+    searchPlaceholder: 'Filter workspace files...',
+    wrapToggle: 'Wrap',
+    copyBtn: 'Copy',
+    copiedBtn: 'Copied',
+    citeBtn: '@Cite',
+    editBtn: 'Edit',
+    saveFileBtn: 'Save',
+    savedBadge: 'Saved',
   },
   sandbox: {
     liveBadge: 'Live Sandbox',
@@ -1255,6 +1344,9 @@ const EN_DICT: TranslationDictionary = {
     runtimeErrorPrefix: 'Canvas runtime error:',
     fixWithAi: 'Fix with AI',
     dismissError: 'Dismiss',
+    consoleToggle: 'Console',
+    consoleEmpty: 'No console output or runtime errors yet.',
+    clearConsole: 'Clear',
   },
   diff: {
     noChangesTitle: 'No workspace modifications yet',
@@ -1274,10 +1366,15 @@ const EN_DICT: TranslationDictionary = {
     addedLabel: 'Added',
     deletedLabel: 'Deleted',
     modifiedLabel: 'Modified',
+    severityCritical: 'Critical',
+    severityWarning: 'Warning',
+    severityInfo: 'Info',
   },
   planCard: {
     draft: 'Draft',
     awaitingApproval: 'Pending Review',
+    inProgress: 'In Progress',
+    completed: 'Completed',
     revised: 'Revised',
     approved: 'Approved',
     rejected: 'Rejected',
@@ -1345,6 +1442,10 @@ const EN_DICT: TranslationDictionary = {
     logsRefresh: 'Refresh Logs',
     logsEmpty: 'No log lines recorded yet.',
     logsLoading: 'Reading logs...',
+    logsFilterAll: 'All Levels',
+    logsSearchPlaceholder: 'Filter logs...',
+    logsCopyBtn: 'Copy Logs',
+    logsCopiedBtn: 'Copied',
     saveAndApply: 'Save Settings',
     saving: 'Saving...',
   },
@@ -1359,6 +1460,9 @@ const EN_DICT: TranslationDictionary = {
     catVisual: 'Visual',
     catEcosystem: 'Ecosystem',
     noToolsBadge: 'Built-in toggle',
+    coreGuardBadge: 'Core Guard · Always On',
+    runtimeBadge: 'Built-in Feature',
+    lazyToolBadge: 'Lazy Tool · 0 Startup',
   },
   automation: {
     title: 'Automation',
@@ -1398,14 +1502,27 @@ const EN_DICT: TranslationDictionary = {
     mcpTransportStdio: 'Local Command (Stdio)',
     mcpTransportHttp: 'Streamable HTTP',
     mcpCommandPlaceholder: 'Command (e.g. npx)',
-    mcpArgsPlaceholder: 'Args (space-separated, e.g. -y @mcp/server-memory)',
+    mcpArgsPlaceholder: 'Args (e.g. -y @mcp/server-fs .)',
     mcpUrlPlaceholder: 'Endpoint URL (https://...)',
+    mcpEnvLabel: 'Environment Variables (KEY=VALUE, one per line)',
+    mcpEnvPlaceholder: 'API_KEY=...\nROOT_DIR=.',
+    mcpHeadersLabel: 'HTTP Headers (Header: Value, one per line)',
+    mcpHeadersPlaceholder: 'Authorization: Bearer your-token',
+    mcpImportBtn: 'Import mcp.json',
+    mcpImportPlaceholder: 'Paste standard {"mcpServers": {...}} JSON to import...',
+    mcpImportApply: 'Parse & Import',
+    mcpTemplatesLabel: 'Quick templates:',
+    mcpInspectSchema: 'Inspect Schema',
     mcpAddConnectBtn: 'Save & Connect',
     mcpConnectBtn: 'Connect',
     mcpDisconnectBtn: 'Disconnect',
     mcpRemoveBtn: 'Remove',
     mcpZeroTokenBadge: '0 Cold-Start Tokens',
     mcpEmpty: 'No external MCP servers configured yet.',
+    protocolCliBadge: 'CLI Runner',
+    protocolAcpBadge: 'ACP Protocol',
+    ragModeBm25: 'BM25 + Trigram',
+    ragModeHybrid: 'Hybrid Vector + BM25',
     detectClisBtn: 'Detect Installed CLIs',
     sendCliPromptBtn: 'Dispatch Subtask',
     cliPromptPlaceholder: 'Describe a subtask for the external coding agent...',

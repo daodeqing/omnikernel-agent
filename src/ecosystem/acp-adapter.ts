@@ -15,6 +15,7 @@ interface BuiltinAcpSpec {
   id: string;
   name: string;
   provider: AcpWorkerInfo['provider'];
+  protocol: 'acp' | 'cli';
   command: string;
   args: string[];
 }
@@ -24,20 +25,23 @@ const BUILTIN_ACP_WORKERS: BuiltinAcpSpec[] = [
     id: 'acp-claude-code',
     name: 'Claude Code CLI',
     provider: 'claude-code',
+    protocol: 'cli',
     command: 'claude',
-    args: ['--acp'],
+    args: ['-p'],
   },
   {
     id: 'acp-codex',
     name: 'OpenAI Codex CLI',
     provider: 'codex',
+    protocol: 'cli',
     command: 'codex',
-    args: ['--acp'],
+    args: ['exec'],
   },
   {
     id: 'acp-opencode',
     name: 'OpenCode CLI',
     provider: 'opencode',
+    protocol: 'acp',
     command: 'opencode',
     args: ['acp'],
   },
@@ -45,6 +49,7 @@ const BUILTIN_ACP_WORKERS: BuiltinAcpSpec[] = [
     id: 'acp-gemini',
     name: 'Gemini CLI',
     provider: 'gemini',
+    protocol: 'acp',
     command: 'gemini',
     args: ['--experimental-acp'],
   },
@@ -54,6 +59,7 @@ export interface RegisterAcpWorkerInput {
   id?: string;
   name: string;
   provider?: AcpWorkerInfo['provider'];
+  protocol?: 'acp' | 'cli';
   command: string;
   args?: string[];
 }
@@ -221,6 +227,29 @@ export class AcpManager {
   private ensureSeeded(): void {
     const saved = this.db.getSetting<AcpWorkerInfo[] | null>(ACP_WORKERS_KV_KEY, null);
     if (Array.isArray(saved) && saved.length > 0) {
+      let mutated = false;
+      const migrated = saved.map((w) => {
+        const builtin = BUILTIN_ACP_WORKERS.find((b) => b.id === w.id);
+        if (!builtin) return w;
+        const nextProtocol = w.protocol ?? builtin.protocol;
+        const hasStaleAcpFlag =
+          builtin.protocol === 'cli' &&
+          Array.isArray(w.args) &&
+          w.args.length === 1 &&
+          w.args[0] === '--acp';
+        if (nextProtocol !== w.protocol || hasStaleAcpFlag) {
+          mutated = true;
+          return {
+            ...w,
+            protocol: builtin.protocol,
+            ...(hasStaleAcpFlag ? { args: [...builtin.args] } : {}),
+          };
+        }
+        return w;
+      });
+      if (mutated) {
+        this.saveWorkers(migrated);
+      }
       return;
     }
 
@@ -232,6 +261,7 @@ export class AcpManager {
         id: spec.id,
         name: spec.name,
         provider: spec.provider,
+        protocol: spec.protocol,
         command: spec.command,
         args: [...spec.args],
         available,
@@ -244,7 +274,14 @@ export class AcpManager {
 
   private loadWorkers(): AcpWorkerInfo[] {
     const raw = this.db.getSetting<AcpWorkerInfo[]>(ACP_WORKERS_KV_KEY, []);
-    return Array.isArray(raw) ? raw : [];
+    if (!Array.isArray(raw)) return [];
+    return raw.map((w) => {
+      const builtin = BUILTIN_ACP_WORKERS.find((b) => b.id === w.id);
+      return {
+        ...w,
+        protocol: w.protocol ?? builtin?.protocol ?? 'acp',
+      };
+    });
   }
 
   private saveWorkers(workers: AcpWorkerInfo[]): void {
@@ -271,6 +308,7 @@ export class AcpManager {
           id: spec.id,
           name: spec.name,
           provider: spec.provider,
+          protocol: spec.protocol,
           command: spec.command,
           args: [...spec.args],
           available: false,
@@ -323,6 +361,7 @@ export class AcpManager {
       id,
       name,
       provider: input.provider ?? 'custom',
+      protocol: input.protocol === 'cli' ? 'cli' : 'acp',
       command,
       args: Array.isArray(input.args) ? input.args.map(String) : [],
       available,
@@ -371,6 +410,84 @@ export class AcpManager {
     this.saveWorkers(workers);
   }
 
+  private async runCliWorkerPrompt(
+    worker: AcpWorkerInfo,
+    exe: string,
+    prompt: string,
+    cwd: string,
+    timeoutMs: number,
+    options: AcpPromptOptions,
+  ): Promise<AcpPromptResult> {
+    const args = [...(worker.args ?? []), prompt];
+    const child = spawn(exe, args, {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: process.env,
+    }) as unknown as ChildProcessWithoutNullStreams;
+    this.activeProcesses.set(worker.id, child);
+
+    return await new Promise<AcpPromptResult>((resolve, reject) => {
+      let stdoutText = '';
+      let stderrText = '';
+      const notifications: Array<{ method: string; params: Record<string, unknown> }> = [];
+
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+        this.updateWorkerStatus(worker.id, { status: 'error', activeSessionId: undefined });
+        reject(new Error(`CLI worker "${worker.name}" timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8');
+        stdoutText += text;
+        const params = { text };
+        notifications.push({ method: 'cli/output', params });
+        options.onNotification?.('cli/output', params);
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (stderrText.length < 32_000) {
+          stderrText += chunk.toString('utf8');
+        }
+      });
+
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        this.activeProcesses.delete(worker.id);
+        this.updateWorkerStatus(worker.id, { status: 'error', activeSessionId: undefined });
+        reject(err);
+      });
+
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        this.activeProcesses.delete(worker.id);
+        if (code !== 0) {
+          this.updateWorkerStatus(worker.id, { status: 'error', activeSessionId: undefined });
+          reject(
+            new Error(
+              `CLI worker "${worker.name}" exited with code ${code ?? 'null'}${
+                stderrText.trim() ? `: ${stderrText.trim().slice(0, 400)}` : ''
+              }`,
+            ),
+          );
+          return;
+        }
+        this.updateWorkerStatus(worker.id, { status: 'idle', activeSessionId: undefined });
+        resolve({
+          workerId: worker.id,
+          sessionId: options.sessionId || `cli-sess-${crypto.randomUUID().slice(0, 8)}`,
+          output: (stdoutText || stderrText).trim(),
+          notifications,
+        });
+      });
+    });
+  }
+
   async promptWorker(
     workerId: string,
     prompt: string,
@@ -401,6 +518,10 @@ export class AcpManager {
       status: 'running',
       ...(options.sessionId ? { activeSessionId: options.sessionId } : {}),
     });
+
+    if (worker.protocol === 'cli') {
+      return this.runCliWorkerPrompt(worker, exe, prompt, cwd, timeoutMs, options);
+    }
 
     const child = spawn(exe, worker.args ?? [], {
       cwd,

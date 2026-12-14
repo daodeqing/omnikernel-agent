@@ -102,6 +102,31 @@ function injectSandboxErrorHook(rawHtml: string, artifactId: string): string {
   const hookScript = `<script>
 (function(){
   var aid = ${JSON.stringify(artifactId)};
+  function formatArg(val) {
+    if (typeof val === 'string') return val;
+    if (val instanceof Error) return val.message || String(val);
+    try { return JSON.stringify(val); } catch (_) { return String(val); }
+  }
+  ['log', 'warn', 'error'].forEach(function(lvl) {
+    try {
+      var orig = console && typeof console[lvl] === 'function' ? console[lvl].bind(console) : null;
+      if (!orig) return;
+      console[lvl] = function() {
+        try {
+          var parts = [];
+          for (var i = 0; i < arguments.length; i++) parts.push(formatArg(arguments[i]));
+          window.parent.postMessage({
+            type: 'omnikernel:sandbox-console',
+            artifactId: aid,
+            level: lvl,
+            message: parts.join(' ').slice(0, 1200),
+            ts: Date.now()
+          }, '*');
+        } catch (_) {}
+        return orig.apply(console, arguments);
+      };
+    } catch (_) {}
+  });
   function postErr(msg, line, col, stack) {
     try {
       window.parent.postMessage({

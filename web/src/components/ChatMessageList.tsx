@@ -141,6 +141,8 @@ export interface ChatMessageListProps {
   coldStart: ColdStartBreakdown;
   errorBanner: string | null;
   hasRetryAction: boolean;
+  inspectorShowingPlan?: boolean;
+  onJumpToInspectorPlan?: () => void;
   onDismissError: () => void;
   onRetryLast: () => Promise<void>;
   onDismissOnboarding: () => void;
@@ -177,6 +179,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onboardingDismissed,
   errorBanner,
   hasRetryAction,
+  inspectorShowingPlan = false,
+  onJumpToInspectorPlan,
   onDismissError,
   onRetryLast,
   onDismissOnboarding,
@@ -193,6 +197,27 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 }) => {
   const { locale, t } = useI18n();
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const liveHelpMarkdown =
+    locale === 'en'
+      ? [
+          '### Available Commands',
+          `- \`/plan <goal>\` — ${t.composer.slashPlanDesc}`,
+          `- \`/fork [name]\` — ${t.composer.slashForkDesc}`,
+          `- \`/review\` — ${t.composer.slashReviewDesc}`,
+          `- \`/compact\` — ${t.composer.slashCompactDesc}`,
+          `- \`/clear\` — ${t.composer.slashClearDesc}`,
+          `- \`/reload\` — ${t.composer.slashReloadDesc}`,
+        ].join('\n')
+      : [
+          '### 可用快捷命令',
+          `- \`/plan <目标>\` — ${t.composer.slashPlanDesc}`,
+          `- \`/fork [分支名]\` — ${t.composer.slashForkDesc}`,
+          `- \`/review\` — ${t.composer.slashReviewDesc}`,
+          `- \`/compact\` — ${t.composer.slashCompactDesc}`,
+          `- \`/clear\` — ${t.composer.slashClearDesc}`,
+          `- \`/reload\` — ${t.composer.slashReloadDesc}`,
+        ].join('\n');
 
   const getToolHumanLabel = (toolName: string): string => {
     switch (toolName) {
@@ -251,6 +276,34 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
         parsedPlan = null;
       }
       if (parsedPlan) {
+        if (inspectorShowingPlan) {
+          const doneCount = parsedPlan.steps.filter((s) => s.status === 'completed').length;
+          return (
+            <div
+              key={msg.id}
+              data-testid="plan-compact-reference"
+              className="px-4 py-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 text-xs"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <div className="font-medium text-[var(--fg-primary)] truncate">
+                  {parsedPlan.title}
+                </div>
+                <div className="text-[11px] text-[var(--fg-muted)]">
+                  {t.chat.planSyncedBanner} ({doneCount}/{parsedPlan.steps.length})
+                </div>
+              </div>
+              {onJumpToInspectorPlan && (
+                <button
+                  type="button"
+                  onClick={onJumpToInspectorPlan}
+                  className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--accent)]/60 text-[11px] text-[var(--accent)] shrink-0 cursor-pointer"
+                >
+                  {t.chat.planJumpBtn}
+                </button>
+              )}
+            </div>
+          );
+        }
         return (
           <PlanReviewCard
             key={msg.id}
@@ -265,6 +318,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     }
 
     if (msg.role === 'system_note') {
+      const displayContent = msg.branch_label === 'help' ? liveHelpMarkdown : msg.content;
       return (
         <div
           key={msg.id}
@@ -272,7 +326,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex-1 min-w-0">
-              <MemoMarkdown content={msg.content} />
+              <MemoMarkdown content={displayContent} />
             </div>
             <button
               type="button"
@@ -425,7 +479,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
   return (
     <div className="flex-1 overflow-y-auto min-h-0">
-      <div className="max-w-[780px] mx-auto w-full px-5 py-6 space-y-6">
+      <div className="max-w-[780px] mx-auto w-full px-5 pt-6 pb-12 space-y-6">
         <ApprovalBanner approvals={sessionApprovals} onDecide={onDecideApproval} />
 
         {errorBanner && (
@@ -449,7 +503,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 <button
                   type="button"
                   onClick={() => void onRetryLast()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" strokeWidth={1.5} />
                   <span>{t.common.retry}</span>
@@ -504,7 +558,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                     type="button"
                     disabled={onboardingBusy}
                     onClick={() => void onDiscoverGateways()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--accent)] text-[var(--bg-canvas)] hover:opacity-90 disabled:opacity-50 cursor-pointer transition-opacity"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-50 cursor-pointer transition-opacity"
                   >
                     <Radar className="w-3.5 h-3.5" strokeWidth={1.5} />
                     <span>{onboardingBusy ? t.chat.discovering : t.chat.discoverLocalBtn}</span>

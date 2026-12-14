@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Clock,
@@ -20,9 +20,12 @@ import type {
   QueuedMessage,
   SendMode,
 } from '../../../src/types';
+import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
 export interface DualComposerProps {
+  sessionId?: string;
+  compact?: boolean;
   value: string;
   onChange: (next: string) => void;
   attachments: AttachmentInput[];
@@ -51,6 +54,24 @@ interface SlashCommandItem {
   fillText?: string;
 }
 
+interface AtMentionMatch {
+  start: number;
+  end: number;
+  query: string;
+}
+
+function extractAtMention(text: string, cursorPos: number | null): AtMentionMatch | null {
+  const pos = cursorPos === null ? text.length : cursorPos;
+  const before = text.slice(0, pos);
+  if (before.trimStart().startsWith('/')) return null;
+  const match = /(?:^|[\s\n])@([^\s@]*)$/.exec(before);
+  if (!match) return null;
+  const query = match[1] ?? '';
+  const start = before.lastIndexOf('@');
+  if (start < 0) return null;
+  return { start, end: pos, query };
+}
+
 async function readFileAsAttachment(file: File): Promise<AttachmentInput> {
   const mimeType = file.type || 'application/octet-stream';
   if (mimeType.startsWith('image/')) {
@@ -77,6 +98,8 @@ async function readFileAsAttachment(file: File): Promise<AttachmentInput> {
 }
 
 export const DualComposer: React.FC<DualComposerProps> = ({
+  sessionId,
+  compact = false,
   value,
   onChange,
   attachments,
@@ -98,11 +121,15 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   onProposePlan,
   disabled = false,
 }) => {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
+  const [atDismissed, setAtDismissed] = useState(false);
+  const [atIdx, setAtIdx] = useState(0);
+  const [cursorPos, setCursorPos] = useState<number | null>(null);
+  const [atResults, setAtResults] = useState<Array<{ path: string; name: string }>>([]);
   const [dragging, setDragging] = useState(false);
 
   const slashCommands = useMemo<SlashCommandItem[]>(
@@ -110,6 +137,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       { command: '/plan', desc: t.composer.slashPlanDesc, fillText: '/plan ' },
       { command: '/fork', desc: t.composer.slashForkDesc, fillText: '/fork ' },
       { command: '/review', desc: t.composer.slashReviewDesc },
+      { command: '/compact', desc: t.composer.slashCompactDesc },
       { command: '/handoff', desc: t.composer.slashHandoffDesc },
       { command: '/arena', desc: t.composer.slashArenaDesc },
       { command: '/reload', desc: t.composer.slashReloadDesc },
@@ -135,6 +163,36 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     return slashCommands.filter((item) => item.command.startsWith(q));
   }, [value, slashDismissed, slashCommands]);
 
+  const activeAtMention = useMemo(() => {
+    if (atDismissed || slashSuggestions.length > 0) return null;
+    return extractAtMention(value, cursorPos);
+  }, [value, cursorPos, atDismissed, slashSuggestions.length]);
+
+  useEffect(() => {
+    if (!sessionId || !activeAtMention) {
+      setAtResults([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void api
+        .searchWorkspaceFiles(sessionId, activeAtMention.query, 8)
+        .then((res) => {
+          if (!cancelled) {
+            setAtResults(res.files || []);
+            setAtIdx(0);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setAtResults([]);
+        });
+    }, 80);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [sessionId, activeAtMention]);
+
   const cyclePermission = () => {
     const order: PermissionMode[] = ['readonly', 'workspace', 'auto'];
     const idx = order.indexOf(permissionMode);
@@ -148,6 +206,26 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     window.setTimeout(() => textareaRef.current?.focus(), 0);
   };
 
+  const applyAtFile = (filePath: string) => {
+    if (!activeAtMention) return;
+    const prefix = value.slice(0, activeAtMention.start);
+    const suffix = value.slice(activeAtMention.end);
+    const insertion = `@${filePath} `;
+    const nextValue = `${prefix}${insertion}${suffix}`;
+    const nextCursor = prefix.length + insertion.length;
+    onChange(nextValue);
+    setAtResults([]);
+    setAtDismissed(true);
+    window.setTimeout(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+      setCursorPos(nextCursor);
+    }, 0);
+  };
+
   const canSend = (value.trim().length > 0 || attachments.length > 0) && !disabled;
 
   const handleAttachFiles = async (fileList: FileList | null) => {
@@ -159,6 +237,33 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+
+    if (atResults.length > 0 && activeAtMention) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setAtIdx((i) => (i + 1) % atResults.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setAtIdx((i) => (i - 1 + atResults.length) % atResults.length);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setAtDismissed(true);
+        setAtResults([]);
+        return;
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+        const picked = atResults[atIdx] ?? atResults[0];
+        if (picked) {
+          e.preventDefault();
+          applyAtFile(picked.path);
+          return;
+        }
+      }
+    }
 
     if (slashSuggestions.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -212,7 +317,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
   return (
     <div
-      className="relative px-4 pt-2 pb-3 bg-[var(--bg-canvas)]"
+      className={`relative ${compact ? 'px-2.5 py-2' : 'px-4 pt-2.5 pb-3'} border-t border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]`}
       onDragOver={(e) => {
         e.preventDefault();
         setDragging(true);
@@ -224,6 +329,38 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         void handleAttachFiles(e.dataTransfer.files);
       }}
     >
+      {/* @file Fuzzy Autocomplete */}
+      {activeAtMention && atResults.length > 0 && (
+        <div
+          role="listbox"
+          data-testid="at-file-listbox"
+          aria-label="@file suggestions"
+          className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-lg)] overflow-hidden"
+        >
+          {atResults.map((file, idx) => (
+            <button
+              key={file.path}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applyAtFile(file.path);
+              }}
+              className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-left cursor-pointer transition-colors ${
+                idx === atIdx
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'hover:bg-[var(--bg-hover)] text-[var(--fg-primary)]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <FileCode2 className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={1.5} />
+                <span className="omni-mono truncate">{file.path}</span>
+              </span>
+              <span className="text-[10px] text-[var(--fg-muted)] shrink-0">{file.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Slash Command Auto-Complete */}
       {slashSuggestions.length > 0 && (
         <div
@@ -368,145 +505,196 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           value={value}
           onChange={(e) => {
             setSlashDismissed(false);
+            setAtDismissed(false);
             setSlashIdx(0);
+            setCursorPos(e.target.selectionStart);
             onChange(e.target.value);
           }}
+          onClick={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart)}
+          onKeyUp={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart)}
           onKeyDown={handleKeyDown}
           onPaste={(e) => {
             if (e.clipboardData.files && e.clipboardData.files.length > 0) {
               void handleAttachFiles(e.clipboardData.files);
             }
           }}
-          rows={3}
+          rows={compact ? 2 : 3}
           disabled={disabled}
           placeholder={isRunning ? t.composer.placeholderRunning : t.composer.placeholderIdle}
-          className="w-full px-4 pt-3 pb-2 text-[14px] bg-transparent text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none resize-none leading-relaxed"
+          className={`w-full ${
+            compact ? 'px-3 pt-2 pb-1.5 text-[13px]' : 'px-4 pt-3 pb-2 text-[14px]'
+          } bg-transparent text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none resize-none leading-relaxed`}
         />
 
         {/* Bottom Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 py-2 border-t border-[var(--border-subtle)] text-[11px]">
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <button
-              type="button"
-              onClick={cyclePermission}
-              title={permissionLabels[permissionMode]}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors ${
-                permissionMode === 'auto'
-                  ? 'text-[var(--status-warn)]'
-                  : permissionMode === 'readonly'
-                    ? 'text-[var(--status-ok)]'
-                    : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
-              }`}
-            >
-              <Shield className="w-3 h-3" strokeWidth={1.5} />
-              <span>{permissionLabels[permissionMode]}</span>
-            </button>
-
-            <select
-              value={modelId}
-              onChange={(e) => onChangeModel(e.target.value)}
-              aria-label={t.composer.modelSelectLabel}
-              className="max-w-[170px] px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)]"
-            >
-              {modelList.length === 0 ? (
-                <option value="">{t.composer.noModelOption}</option>
-              ) : (
-                modelList.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))
-              )}
-            </select>
-
-            <button
-              type="button"
-              onClick={onTogglePii}
-              title={piiRedaction ? t.composer.privacyOnTitle : t.composer.privacyOffTitle}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border cursor-pointer transition-colors ${
-                piiRedaction
-                  ? 'border-[var(--status-ok)]/50 bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-[var(--status-ok)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
-              }`}
-            >
-              <EyeOff className="w-3 h-3" strokeWidth={1.5} />
-              <span>{t.composer.privacyMask}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title={t.composer.attachTitle}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer transition-colors"
-            >
-              <Paperclip className="w-3 h-3" strokeWidth={1.5} />
-              <span>{t.composer.attach}</span>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 ml-auto">
-            <button
-              type="button"
-              onClick={onForkLatest}
-              title={t.composer.branchTitle}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer transition-colors"
-            >
-              <GitFork className="w-3 h-3" strokeWidth={1.5} />
-              <span className="max-[520px]:hidden">{t.composer.branch}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenHandoff}
-              title={t.composer.handoffTitle}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer transition-colors"
-            >
-              <Split className="w-3 h-3" strokeWidth={1.5} />
-              <span className="max-[520px]:hidden">{t.composer.handoff}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onProposePlan}
-              disabled={disabled || isRunning}
-              title={t.composer.planTitle}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] disabled:opacity-40 cursor-pointer transition-colors"
-            >
-              <ListChecks className="w-3 h-3" strokeWidth={1.5} />
-              <span className="max-[520px]:hidden">{t.composer.plan}</span>
-            </button>
-
-            {isRunning && (
+        {compact ? (
+          <div
+            data-testid="composer-toolbar"
+            data-compact="true"
+            className="flex flex-nowrap items-center justify-between gap-1.5 px-2.5 py-1.5 border-t border-[var(--border-subtle)] text-[11px]"
+          >
+            <div className="flex items-center gap-1 min-w-0 flex-1">
               <button
                 type="button"
-                disabled={!canSend}
-                onClick={() => onSend('queue')}
-                title={t.composer.queueTitle}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--status-warn)]/50 text-[var(--status-warn)] bg-[var(--bg-canvas)] hover:bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] disabled:opacity-40 cursor-pointer"
+                onClick={() => fileInputRef.current?.click()}
+                title={t.composer.attachTitle}
+                aria-label={t.composer.attachTitle}
+                className="inline-flex items-center justify-center p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] shrink-0 cursor-pointer transition-colors"
               >
-                <Clock className="w-3 h-3" strokeWidth={1.5} />
-                <span>{t.composer.queue}</span>
+                <Paperclip className="w-3 h-3" strokeWidth={1.5} />
               </button>
-            )}
+
+              <select
+                value={modelId}
+                onChange={(e) => onChangeModel(e.target.value)}
+                aria-label={t.composer.modelSelectLabel}
+                className="min-w-0 flex-1 max-w-[160px] px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)]"
+              >
+                {modelList.length === 0 ? (
+                  <option value="">{t.composer.noModelOption}</option>
+                ) : (
+                  modelList.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
 
             <button
               type="button"
               disabled={!canSend}
               onClick={() => onSend(isRunning ? 'inject' : 'normal')}
               aria-label={isRunning ? t.composer.steer : t.composer.send}
-              className="inline-flex items-center gap-1 px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer transition-opacity"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap transition-opacity"
             >
-              <ArrowUp className="w-3.5 h-3.5" strokeWidth={1.8} />
-              <span>
-                {isRunning
-                  ? t.composer.steer
-                  : locale === 'en'
-                    ? t.composer.send
-                    : t.composer.send}
-              </span>
+              <ArrowUp className="w-3 h-3" strokeWidth={1.8} />
+              <span>{isRunning ? t.composer.steer : t.composer.send}</span>
             </button>
           </div>
-        </div>
+        ) : (
+          <div
+            data-testid="composer-toolbar"
+            className="flex items-center justify-between gap-1 px-2.5 py-1.5 border-t border-[var(--border-subtle)] text-[11px] flex-nowrap overflow-x-auto max-[560px]:flex-wrap"
+          >
+            <div className="flex items-center gap-1 min-w-0 shrink-0">
+              <button
+                type="button"
+                onClick={cyclePermission}
+                title={permissionLabels[permissionMode]}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  permissionMode === 'auto'
+                    ? 'text-[var(--status-warn)]'
+                    : permissionMode === 'readonly'
+                      ? 'text-[var(--status-ok)]'
+                      : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                }`}
+              >
+                <Shield className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                <span>{permissionLabels[permissionMode]}</span>
+              </button>
+
+              <select
+                value={modelId}
+                onChange={(e) => onChangeModel(e.target.value)}
+                aria-label={t.composer.modelSelectLabel}
+                className="max-w-[126px] min-w-[80px] px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)] shrink-0"
+              >
+                {modelList.length === 0 ? (
+                  <option value="">{t.composer.noModelOption}</option>
+                ) : (
+                  modelList.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))
+                )}
+              </select>
+
+              <button
+                type="button"
+                onClick={onTogglePii}
+                title={piiRedaction ? t.composer.privacyOnTitle : t.composer.privacyOffTitle}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  piiRedaction
+                    ? 'border-[var(--status-ok)]/50 bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-[var(--status-ok)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                }`}
+              >
+                <EyeOff className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                <span className="max-[680px]:hidden">{t.composer.privacyMask}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title={t.composer.attachTitle}
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <Paperclip className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                <span className="max-[680px]:hidden">{t.composer.attach}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0 ml-auto">
+              <button
+                type="button"
+                onClick={onForkLatest}
+                title={t.composer.branchTitle}
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <GitFork className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                <span className="max-[620px]:hidden">{t.composer.branch}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenHandoff}
+                title={t.composer.handoffTitle}
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <Split className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                <span className="max-[620px]:hidden">{t.composer.handoff}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onProposePlan}
+                disabled={disabled || isRunning}
+                title={t.composer.planTitle}
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <ListChecks className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                <span className="max-[620px]:hidden">{t.composer.plan}</span>
+              </button>
+
+              {isRunning && (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  onClick={() => onSend('queue')}
+                  title={t.composer.queueTitle}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--status-warn)]/50 text-[var(--status-warn)] bg-[var(--bg-canvas)] hover:bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Clock className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                  <span>{t.composer.queue}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={!canSend}
+                onClick={() => onSend(isRunning ? 'inject' : 'normal')}
+                aria-label={isRunning ? t.composer.steer : t.composer.send}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 whitespace-nowrap shrink-0 cursor-pointer transition-opacity"
+              >
+                <ArrowUp className="w-3.5 h-3.5 shrink-0" strokeWidth={1.8} />
+                <span>{isRunning ? t.composer.steer : t.composer.send}</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

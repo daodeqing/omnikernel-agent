@@ -234,6 +234,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     gatewayPool,
     piiRedactor,
     orchestrator,
+    geneCatalog,
     emitEvent,
   });
 
@@ -759,7 +760,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       server.listen(config.port, config.host);
     });
 
-    omarchyWatcher.start();
+    if (geneCatalog.isEnabled('omarchy_theme_sync')) {
+      omarchyWatcher.start();
+    }
     await extensionManager.reload({ workspaceDir: resolveWorkspaceDir() });
     isStarted = true;
     return { host: boundHost, port: boundPort, token };

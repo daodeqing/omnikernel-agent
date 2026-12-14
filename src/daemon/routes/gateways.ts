@@ -236,7 +236,19 @@ export async function handleGatewayRoutes(
       throw new HttpRequestError(404, `Gene not found: ${geneId}`);
     }
     if (typeof body.enabled === 'boolean') {
+      if (gene.locked && !body.enabled) {
+        throw new HttpRequestError(400, `Capability ${geneId} is a locked security invariant`);
+      }
       gene = ctx.geneCatalog.setGeneEnabled(geneId, body.enabled) ?? gene;
+      if (geneId === 'omarchy_theme_sync') {
+        if (body.enabled) {
+          ctx.omarchyWatcher.start();
+        } else {
+          ctx.omarchyWatcher.stop();
+        }
+      } else if (geneId === 'pii_redactor') {
+        ctx.saveAppSettings({ piiRedaction: body.enabled });
+      }
     }
     if (body.config && typeof body.config === 'object' && !Array.isArray(body.config)) {
       gene = ctx.geneCatalog.updateGeneConfig(geneId, body.config as Record<string, unknown>) ?? gene;

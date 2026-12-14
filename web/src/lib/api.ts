@@ -443,6 +443,28 @@ export const api = {
     );
   },
 
+  searchWorkspaceFiles(
+    sessionId: string,
+    query = '',
+    limit = 20,
+  ): Promise<{ files: Array<{ path: string; name: string; score: number }> }> {
+    const params = new URLSearchParams();
+    if (query.trim()) params.set('q', query.trim());
+    params.set('limit', String(limit));
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/files/search?${params.toString()}`);
+  },
+
+  writeWorkspaceFile(
+    sessionId: string,
+    filePath: string,
+    content: string,
+  ): Promise<{ ok: boolean; path: string; size: number; checkpointId: string }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/files/write`, {
+      method: 'POST',
+      body: JSON.stringify({ path: filePath, content }),
+    });
+  },
+
   sendMessage(
     sessionId: string,
     input: {
@@ -908,6 +930,7 @@ export const api = {
     id?: string;
     name: string;
     provider?: AcpWorkerInfo['provider'];
+    protocol?: 'acp' | 'cli';
     command: string;
     args?: string[];
   }): Promise<AcpWorkerInfo> {

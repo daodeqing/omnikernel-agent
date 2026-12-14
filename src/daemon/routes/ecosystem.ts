@@ -165,6 +165,9 @@ export async function handleEcosystemRoutes(
     segments[2] === 'workers' &&
     segments[4] === 'prompt'
   ) {
+    if (!ctx.geneCatalog.isEnabled('acp_workers')) {
+      throw new HttpRequestError(403, 'Capability disabled: acp_workers');
+    }
     const workerId = segments[3];
     const body = await readJsonBody(req);
     const prompt = typeof body.prompt === 'string' ? body.prompt : '';
@@ -211,6 +214,9 @@ export async function handleEcosystemRoutes(
 
   // POST /api/lsp/diagnose
   if (method === 'POST' && pathname === '/api/lsp/diagnose') {
+    if (!ctx.geneCatalog.isEnabled('lsp_ondemand')) {
+      throw new HttpRequestError(403, 'Capability disabled: lsp_ondemand');
+    }
     const body = await readJsonBody(req);
     const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : '';
     if (!filePath) {
@@ -247,6 +253,9 @@ export async function handleEcosystemRoutes(
 
   // POST /api/rag/index
   if (method === 'POST' && pathname === '/api/rag/index') {
+    if (!ctx.geneCatalog.isEnabled('local_rag')) {
+      throw new HttpRequestError(403, 'Capability disabled: local_rag');
+    }
     const body = await readJsonBody(req);
     const sessionId =
       typeof body.sessionId === 'string' && body.sessionId.trim()
@@ -263,21 +272,36 @@ export async function handleEcosystemRoutes(
     const extensions = Array.isArray(body.extensions)
       ? body.extensions.filter((e): e is string => typeof e === 'string')
       : undefined;
+    const embeddingBaseUrl =
+      typeof body.embeddingBaseUrl === 'string' ? body.embeddingBaseUrl : undefined;
+    const embeddingApiKey =
+      typeof body.embeddingApiKey === 'string' ? body.embeddingApiKey : undefined;
+    const embeddingModel =
+      typeof body.embeddingModel === 'string' ? body.embeddingModel : undefined;
 
-    const status = await ctx.ragEngine.indexDirectory(dirPath, { maxFiles, extensions });
+    const status = await ctx.ragEngine.indexDirectory(dirPath, {
+      maxFiles,
+      extensions,
+      embeddingBaseUrl,
+      embeddingApiKey,
+      embeddingModel,
+    });
     sendJson(res, 200, status);
     return true;
   }
 
   // POST /api/rag/query
   if (method === 'POST' && pathname === '/api/rag/query') {
+    if (!ctx.geneCatalog.isEnabled('local_rag')) {
+      throw new HttpRequestError(403, 'Capability disabled: local_rag');
+    }
     const body = await readJsonBody(req);
     const query = typeof body.query === 'string' ? body.query : '';
     if (!query.trim()) {
       throw new HttpRequestError(400, 'query is required');
     }
     const topK = typeof body.topK === 'number' && body.topK > 0 ? body.topK : 5;
-    sendJson(res, 200, ctx.ragEngine.query(query, topK));
+    sendJson(res, 200, await ctx.ragEngine.queryAsync(query, topK));
     return true;
   }
 

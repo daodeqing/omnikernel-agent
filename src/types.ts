@@ -225,6 +225,8 @@ export interface GeneDefinition {
   lazy: boolean;
   tokenCost: number;
   tools?: string[];
+  locked?: boolean;
+  kind?: 'tool' | 'runtime' | 'core';
   phase?: 1 | 2 | 3;
   config?: Record<string, unknown>;
 }
@@ -572,6 +574,7 @@ export interface AcpWorkerInfo {
   id: string;
   name: string;
   provider: 'claude-code' | 'codex' | 'opencode' | 'custom' | (string & {});
+  protocol?: 'acp' | 'cli';
   command: string;
   args?: string[];
   available: boolean;
@@ -625,6 +628,8 @@ export interface RagQueryResult {
   chunks: RagChunk[];
   totalChunksSearched: number;
   latencyMs: number;
+  mode?: 'bm25' | 'hybrid';
+  embeddingModel?: string;
 }
 
 export interface RagStatus {
@@ -633,6 +638,8 @@ export interface RagStatus {
   chunksCount: number;
   memoryMb: number;
   lastIndexedAt?: number;
+  mode?: 'bm25' | 'hybrid';
+  embeddingModel?: string;
 }
 
 // --- Workspace Git Diff & Revert ---
@@ -682,6 +689,7 @@ export interface McpToolSummary {
   name: string;
   description?: string;
   registeredName: string;
+  inputSchema?: ToolJsonSchema;
 }
 
 export interface McpServerRecord {

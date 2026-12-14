@@ -30,6 +30,9 @@ export async function handleAutomationRoutes(
 
   // POST /api/worktrees
   if (method === 'POST' && pathname === '/api/worktrees') {
+    if (!ctx.geneCatalog.isEnabled('worktree_isolation')) {
+      throw new HttpRequestError(403, 'Capability disabled: worktree_isolation');
+    }
     const body = await readJsonBody(req);
     const sessionId =
       typeof body.sessionId === 'string' && body.sessionId.trim()
@@ -117,6 +120,9 @@ export async function handleAutomationRoutes(
     segments[1] === 'worktrees' &&
     segments[3] === 'merge'
   ) {
+    if (!ctx.geneCatalog.isEnabled('worktree_isolation')) {
+      throw new HttpRequestError(403, 'Capability disabled: worktree_isolation');
+    }
     const worktreeId = segments[2];
     const body = await readJsonBody(req);
     const wt = ctx.worktreeManager.listWorktrees().find((w) => w.id === worktreeId);
@@ -138,6 +144,11 @@ export async function handleAutomationRoutes(
       repoHint,
       commitMessage,
     );
+    for (const s of ctx.db.listSessions()) {
+      if (s.worktree_id === worktreeId) {
+        ctx.db.updateSession(s.id, { worktree_id: null, worktree_path: null });
+      }
+    }
     sendJson(res, 200, merged);
     return true;
   }
@@ -169,6 +180,9 @@ export async function handleAutomationRoutes(
 
   // POST /api/extensions/reload
   if (method === 'POST' && pathname === '/api/extensions/reload') {
+    if (!ctx.geneCatalog.isEnabled('ts_extensions')) {
+      throw new HttpRequestError(403, 'Capability disabled: ts_extensions');
+    }
     const body = await readJsonBody(req);
     const sessionId =
       typeof body.sessionId === 'string' && body.sessionId.trim()
@@ -209,6 +223,9 @@ export async function handleAutomationRoutes(
 
   // PUT /api/hooks
   if (method === 'PUT' && pathname === '/api/hooks') {
+    if (!ctx.geneCatalog.isEnabled('deterministic_hooks')) {
+      throw new HttpRequestError(403, 'Capability disabled: deterministic_hooks');
+    }
     const body = await readJsonBody(req);
     const list = Array.isArray(body._value)
       ? body._value
@@ -233,6 +250,9 @@ export async function handleAutomationRoutes(
 
   // POST /api/recipes/run
   if (method === 'POST' && pathname === '/api/recipes/run') {
+    if (!ctx.geneCatalog.isEnabled('yaml_recipes')) {
+      throw new HttpRequestError(403, 'Capability disabled: yaml_recipes');
+    }
     const body = await readJsonBody(req);
     const recipeId = typeof body.recipeId === 'string' ? body.recipeId.trim() : '';
     if (!recipeId) {
@@ -270,6 +290,9 @@ export async function handleAutomationRoutes(
 
   // POST /api/script-mode/run
   if (method === 'POST' && pathname === '/api/script-mode/run') {
+    if (!ctx.geneCatalog.isEnabled('script_mode')) {
+      throw new HttpRequestError(403, 'Capability disabled: script_mode');
+    }
     const body = await readJsonBody(req);
     const code = typeof body.code === 'string' ? body.code : '';
     if (!code.trim()) {

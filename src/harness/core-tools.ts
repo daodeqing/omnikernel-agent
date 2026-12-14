@@ -110,7 +110,6 @@ export class CoreToolExecutor {
 
     switch (call.name) {
       case 'read_file':
-        return this.executeReadFile(call.id, args, ctx);
       case 'write_file':
       case 'edit_file':
       case 'run_shell': {
@@ -155,6 +154,9 @@ export class CoreToolExecutor {
           }
         }
 
+        if (call.name === 'read_file') {
+          return this.executeReadFile(call.id, args, ctx);
+        }
         if (call.name === 'write_file') {
           return this.executeWriteFile(call.id, args, ctx);
         }
@@ -301,7 +303,7 @@ export class CoreToolExecutor {
       await fs.promises.writeFile(targetPath, content, 'utf8');
 
       let diagNote = '';
-      if (this.autoDiagnose && /\.(?:tsx?|jsx?|mjs|cjs|json)$/i.test(targetPath)) {
+      if (this.autoDiagnose && /\.(?:[cm]?tsx?|[cm]?jsx?|json|py|go|rs)$/i.test(targetPath)) {
         const diagResult = await this.autoDiagnose(targetPath, ctx.workspaceDir).catch(() => null);
         if (diagResult) {
           diagNote = `\n\n${diagResult}`;
@@ -399,7 +401,7 @@ export class CoreToolExecutor {
       await fs.promises.writeFile(targetPath, newContent, 'utf8');
 
       let diagNote = '';
-      if (this.autoDiagnose && /\.(?:tsx?|jsx?|mjs|cjs|json)$/i.test(targetPath)) {
+      if (this.autoDiagnose && /\.(?:[cm]?tsx?|[cm]?jsx?|json|py|go|rs)$/i.test(targetPath)) {
         const diagResult = await this.autoDiagnose(targetPath, ctx.workspaceDir).catch(() => null);
         if (diagResult) {
           diagNote = `\n\n${diagResult}`;

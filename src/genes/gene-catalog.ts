@@ -15,6 +15,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '扩展工具默认零 Schema 休眠，执行检索时按需加载参数以节省上下文空间。',
     sourceClient: 'builtin',
     category: 'kernel',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -26,6 +27,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '按消息节点分叉新对话流，不同探索方向互不干扰、不串上下文。',
     sourceClient: 'builtin',
     category: 'kernel',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -37,6 +39,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '将当前对话浓缩为可编辑的结构化交接摘要，在新会话无缝继续执行。',
     sourceClient: 'builtin',
     category: 'workflow',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -48,6 +51,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '模型执行期间支持 Enter 实时补充指令纠偏，Tab 将后续指令加入队列自动接续。',
     sourceClient: 'builtin',
     category: 'workflow',
+    kind: 'runtime',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -55,9 +59,11 @@ const DEFAULT_GENES: GeneDefinition[] = [
   {
     id: 'safety_guard',
     name: '危险操作安全拦截',
-    description: '自动识别破坏性命令与越界文件写入，暂停执行并等待确认，同时保存修改前快照。',
+    description: '始终开启的安全护栏：自动拦截破坏性命令与越界访问并保存修改前快照。',
     sourceClient: 'builtin',
     category: 'safety',
+    kind: 'core',
+    locked: true,
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -68,6 +74,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '在发送至远端模型前自动替换密钥、手机号和邮箱，流式返回时本地无感还原。',
     sourceClient: 'builtin',
     category: 'safety',
+    kind: 'runtime',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -78,6 +85,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '同屏对比 2-4 个模型的输出质量与耗时，支持匿名盲测及自动裁判评分。',
     sourceClient: 'builtin',
     category: 'routing',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -89,6 +97,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '使用独立审查模型检查本次代码改动快照，输出分级问题报告与修复建议。',
     sourceClient: 'builtin',
     category: 'routing',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -100,6 +109,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '隔离运行前端网页、图表与互动组件，支持报错自动捕获与页面截屏。',
     sourceClient: 'builtin',
     category: 'visual',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -111,6 +121,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '自动跟随系统配色方案变化实时刷新界面主题色，支持深色与浅色外观。',
     sourceClient: 'builtin',
     category: 'visual',
+    kind: 'runtime',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -121,6 +132,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '基于独立 Git 分支创建隔离工作目录，安全复用依赖并支持一键合并回主分支。',
     sourceClient: 'builtin',
     category: 'workflow',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -132,6 +144,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '加载工作区本地 TypeScript 扩展脚本，支持会话中途即时热重载生效。',
     sourceClient: 'builtin',
     category: 'ecosystem',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -143,6 +156,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '在工具调用前后或回合结束时运行自定义脚本或命令，实现自动化校验与拦截。',
     sourceClient: 'builtin',
     category: 'safety',
+    kind: 'runtime',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -153,6 +167,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '通过版本化的 YAML 模板定义带参数的多步骤与并行自动化任务流。',
     sourceClient: 'builtin',
     category: 'workflow',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -164,6 +179,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '在隔离沙盒中一次编排并执行多次文件读取或检查调用，大幅降低交互延迟。',
     sourceClient: 'builtin',
     category: 'kernel',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -175,6 +191,7 @@ const DEFAULT_GENES: GeneDefinition[] = [
     description: '连接并调用本机已安装的外部命令行编程代理协同完成子任务。',
     sourceClient: 'builtin',
     category: 'ecosystem',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -183,9 +200,10 @@ const DEFAULT_GENES: GeneDefinition[] = [
   {
     id: 'lsp_ondemand',
     name: '按需语法类型诊断',
-    description: '改写代码后静默检查语法与类型报错并回传自愈，闲置 3 分钟后自动休眠释放内存。',
+    description: '改写代码后增量检查语法与类型报错并回传自愈，闲置 3 分钟后自动休眠释放内存。',
     sourceClient: 'builtin',
     category: 'ecosystem',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -193,10 +211,11 @@ const DEFAULT_GENES: GeneDefinition[] = [
   },
   {
     id: 'local_rag',
-    name: '本地文档分块检索',
-    description: '按需对项目内文档建立本地索引并提供精确到分块的引用溯源，闲置时零内存占用。',
+    name: '本地文档检索',
+    description: '按需对项目文档建立本地切片索引（支持 BM25 与向量混合检索），闲置时零内存占用。',
     sourceClient: 'builtin',
     category: 'ecosystem',
+    kind: 'tool',
     enabled: true,
     lazy: true,
     tokenCost: 0,
@@ -219,7 +238,7 @@ export class GeneCatalog {
       const saved = persisted[def.id];
       this.catalog.set(def.id, {
         ...def,
-        enabled: saved ? Boolean(saved.enabled) : def.enabled,
+        enabled: def.locked ? true : saved ? Boolean(saved.enabled) : def.enabled,
         ...(saved?.config ? { config: { ...saved.config } } : def.config ? { config: { ...def.config } } : {}),
       });
     }
@@ -231,7 +250,7 @@ export class GeneCatalog {
     const serialized: Record<string, PersistedGeneState> = {};
     for (const [id, gene] of this.catalog.entries()) {
       serialized[id] = {
-        enabled: gene.enabled,
+        enabled: gene.locked ? true : gene.enabled,
         ...(gene.config ? { config: gene.config } : {}),
       };
     }
@@ -257,15 +276,20 @@ export class GeneCatalog {
   }
 
   isEnabled(id: string): boolean {
-    return this.catalog.get(id)?.enabled ?? false;
+    const gene = this.catalog.get(id);
+    if (!gene) return false;
+    return gene.locked ? true : gene.enabled;
   }
 
   setGeneEnabled(id: string, enabled: boolean): GeneDefinition | undefined {
     const existing = this.catalog.get(id);
     if (!existing) return undefined;
+    if (existing.locked && !enabled) {
+      return this.getGene(id);
+    }
     const updated: GeneDefinition = {
       ...existing,
-      enabled: Boolean(enabled),
+      enabled: existing.locked ? true : Boolean(enabled),
     };
     this.catalog.set(id, updated);
     this.persistState();

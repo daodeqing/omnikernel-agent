@@ -62,7 +62,28 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
   };
 
   const badge = badgeMap[plan.status] ?? badgeMap.awaiting_approval;
-  const isFinalized = plan.status === 'approved' || plan.status === 'rejected';
+  const completedCount = plan.steps.filter((s) => s.status === 'completed').length;
+  const totalCount = plan.steps.length;
+  const effectiveBadge =
+    plan.status === 'rejected'
+      ? badge
+      : totalCount > 0 && completedCount === totalCount
+        ? {
+            label: t.planCard.completed,
+            colorClass:
+              'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] border border-[color-mix(in_srgb,var(--status-ok)_30%,transparent)]',
+          }
+        : completedCount > 0
+          ? {
+              label: `${t.planCard.inProgress} (${completedCount}/${totalCount})`,
+              colorClass:
+                'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/35',
+            }
+          : badge;
+  const isFinalized =
+    plan.status === 'approved' ||
+    plan.status === 'rejected' ||
+    (totalCount > 0 && completedCount === totalCount);
 
   const openEditor = (stepId: string, existing?: string) => {
     setEditingStepId(stepId);
@@ -116,9 +137,9 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
           )}
         </div>
         <span
-          className={`px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 ${badge.colorClass}`}
+          className={`px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 ${effectiveBadge.colorClass}`}
         >
-          {badge.label}
+          {effectiveBadge.label}
         </span>
       </div>
 
@@ -232,7 +253,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
                     type="button"
                     disabled={busyAction === step.id}
                     onClick={() => handleSaveNote(step.id)}
-                    className="px-2.5 py-1 rounded-[var(--radius-sm)] text-xs bg-[var(--accent)] text-[var(--bg-canvas)] font-medium cursor-pointer"
+                    className="px-2.5 py-1 rounded-[var(--radius-sm)] text-xs bg-[var(--accent)] text-[var(--accent-fg)] font-medium cursor-pointer"
                   >
                     {t.planCard.saveNote}
                   </button>
@@ -258,7 +279,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
             type="button"
             disabled={busyAction !== null}
             onClick={() => handleDecision('execute')}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--status-ok)] text-[var(--bg-canvas)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--status-ok)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
             <span>{t.planCard.executeBtn}</span>

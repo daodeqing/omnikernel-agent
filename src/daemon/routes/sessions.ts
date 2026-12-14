@@ -427,6 +427,143 @@ export async function handleSessionRoutes(
       return true;
     }
 
+    // GET /api/sessions/:id/files/search?q=<query>&limit=20
+    if (
+      method === 'GET' &&
+      segments.length === 5 &&
+      segments[3] === 'files' &&
+      segments[4] === 'search'
+    ) {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const rootDir = ctx.resolveWorkspaceDir(sessionId);
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+      const rawLimit = Number(url.searchParams.get('limit') || '20');
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, Math.floor(rawLimit)) : 20;
+
+      const ignoredWalk = new Set([
+        ...SKIPPED_EXPLORER_DIRS,
+        'dist',
+        'build',
+        '.omnikernel-data',
+        'worktrees',
+      ]);
+      const collected: Array<{ path: string; name: string; score: number }> = [];
+      const stack: string[] = [rootDir];
+      let scannedFiles = 0;
+
+      while (stack.length > 0 && scannedFiles < 2000) {
+        const dir = stack.pop()!;
+        let dirents: fs.Dirent[];
+        try {
+          dirents = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const d of dirents) {
+          if (d.isSymbolicLink() || ignoredWalk.has(d.name)) continue;
+          const abs = path.join(dir, d.name);
+          if (d.isDirectory()) {
+            stack.push(abs);
+          } else if (d.isFile()) {
+            scannedFiles += 1;
+            const rel = path.relative(rootDir, abs).replace(/\\/g, '/');
+            const lowerRel = rel.toLowerCase();
+            const lowerName = d.name.toLowerCase();
+            let score = 0;
+            if (!q) {
+              score = Math.max(1, 100 - rel.split('/').length * 5);
+            } else if (lowerName === q) {
+              score = 1000;
+            } else if (lowerName.startsWith(q)) {
+              score = 800;
+            } else if (lowerName.includes(q)) {
+              score = 600;
+            } else if (lowerRel.includes(q)) {
+              score = 400;
+            } else {
+              // Fuzzy ordered subsequence check
+              let qi = 0;
+              for (let ri = 0; ri < lowerRel.length && qi < q.length; ri += 1) {
+                if (lowerRel[ri] === q[qi]) qi += 1;
+              }
+              if (qi === q.length) {
+                score = Math.max(50, 250 - rel.length);
+              }
+            }
+            if (score > 0) {
+              collected.push({ path: rel, name: d.name, score });
+            }
+            if (scannedFiles >= 2000) break;
+          }
+        }
+      }
+
+      collected.sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return a.path.localeCompare(b.path);
+      });
+
+      sendJson(res, 200, { files: collected.slice(0, limit) });
+      return true;
+    }
+
+    // POST /api/sessions/:id/files/write
+    if (
+      method === 'POST' &&
+      segments.length === 5 &&
+      segments[3] === 'files' &&
+      segments[4] === 'write'
+    ) {
+      const sess = ctx.db.getSession(sessionId);
+      if (!sess) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const body = await readJsonBody(req);
+      const rawPath = typeof body.path === 'string' ? body.path.trim() : '';
+      const content = typeof body.content === 'string' ? body.content : undefined;
+      if (!rawPath || content === undefined) {
+        throw new HttpRequestError(400, 'path and content are required');
+      }
+      const rootDir = ctx.resolveWorkspaceDir(sessionId);
+      const { resolved, relNormalized } = resolveSafeWorkspaceChild(rootDir, rawPath);
+      const safetyEval = ctx.safetyGuard.evaluate(
+        'write_file',
+        { path: relNormalized },
+        sess.permission_mode,
+        rootDir,
+      );
+      if (!safetyEval.allowed) {
+        throw new HttpRequestError(
+          403,
+          safetyEval.riskReason || 'File write blocked by safety guard',
+        );
+      }
+
+      const existedBefore = fs.existsSync(resolved);
+      const previousContent = existedBefore ? fs.readFileSync(resolved, 'utf8') : null;
+      const checkpoint = ctx.sessionTree.saveCheckpoint({
+        sessionId,
+        messageId: sess.active_leaf_id ?? null,
+        filePath: resolved,
+        existedBefore,
+        previousContent,
+        newContent: content,
+      });
+
+      fs.mkdirSync(path.dirname(resolved), { recursive: true });
+      fs.writeFileSync(resolved, content, 'utf8');
+      const stat = fs.statSync(resolved);
+      sendJson(res, 200, {
+        ok: true,
+        path: relNormalized,
+        size: stat.size,
+        checkpointId: checkpoint.id,
+      });
+      return true;
+    }
+
     // GET /api/sessions/:id/tree
     if (method === 'GET' && segments.length === 4 && segments[3] === 'tree') {
       const tree = ctx.sessionTree.getSessionTree(sessionId);
@@ -442,6 +579,9 @@ export async function handleSessionRoutes(
 
     // POST /api/sessions/:id/fork
     if (method === 'POST' && segments.length === 4 && segments[3] === 'fork') {
+      if (!ctx.geneCatalog.isEnabled('session_fork')) {
+        throw new HttpRequestError(403, 'Capability disabled: session_fork');
+      }
       const body = await readJsonBody(req);
       const fromMessageId =
         typeof body.fromMessageId === 'string' ? body.fromMessageId.trim() : '';
@@ -559,6 +699,7 @@ export async function handleSessionRoutes(
                   '- `/plan <goal>` — Generate a reviewable step-by-step plan',
                   '- `/fork [name]` — Create an isolated branch from the current turn',
                   '- `/review` — Audit recent code changes and report findings',
+                  '- `/compact` — Fold verbose tool outputs and summarize older turns',
                   '- `/clear` — Reset the active context from root (earlier branches preserved)',
                   '- `/reload` — Hot-reload workspace local extensions',
                 ].join('\n')
@@ -567,6 +708,7 @@ export async function handleSessionRoutes(
                   '- `/plan <目标>` — 生成可批注的分步实施计划',
                   '- `/fork [分支名]` — 从当前对话节点新建独立分支',
                   '- `/review` — 审查当前工作区代码变更并给出检查结论',
+                  '- `/compact` — 折叠冗长历史工具输出并压缩早期对话上下文',
                   '- `/clear` — 开启全新洁净上下文（原分支历史仍保留）',
                   '- `/reload` — 热重载工作区扩展脚本',
                 ].join('\n');
@@ -577,6 +719,36 @@ export async function handleSessionRoutes(
             content: helpMarkdown,
           });
           sendJson(res, 200, { accepted: true, mode: 'normal', command: 'help', message: helpMsg });
+          return true;
+        }
+
+        if (cmdName === 'compact') {
+          const summaryRes = ctx.agentLoop.compactSessionContext(sessionId);
+          const noteText =
+            activeLocale === 'en'
+              ? `Context compacted: ${summaryRes.beforeTokens} -> ${summaryRes.afterTokens} tokens (folded ${summaryRes.foldedToolCount} tool outputs, summarized ${summaryRes.droppedTurnsCount} earlier messages).`
+              : `已完成上下文压缩：${summaryRes.beforeTokens} -> ${summaryRes.afterTokens} tokens（折叠 ${summaryRes.foldedToolCount} 条工具输出，合并摘要 ${summaryRes.droppedTurnsCount} 条早期消息）。`;
+          const compactMsg = ctx.sessionTree.appendMessage({
+            sessionId,
+            role: 'system_note',
+            branchLabel: 'compact',
+            content: noteText,
+          });
+          ctx.emitEvent(sessionId, 'run.finished', {
+            sessionId,
+            status: 'idle',
+            compacted: true,
+          });
+          sendJson(res, 200, {
+            accepted: true,
+            mode: 'normal',
+            command: 'compact',
+            beforeTokens: summaryRes.beforeTokens,
+            afterTokens: summaryRes.afterTokens,
+            foldedToolCount: summaryRes.foldedToolCount,
+            droppedTurnsCount: summaryRes.droppedTurnsCount,
+            message: compactMsg,
+          });
           return true;
         }
 
@@ -629,7 +801,7 @@ export async function handleSessionRoutes(
         }
 
         if (cmdName === 'review') {
-          const review = await ctx.orchestrator.runCrossReview(sessionId);
+          const review = await ctx.orchestrator.runCrossReview(sessionId, undefined, activeLocale);
           const reviewMsg = ctx.sessionTree.appendMessage({
             sessionId,
             role: 'system_note',
@@ -835,6 +1007,9 @@ export async function handleSessionRoutes(
       segments[3] === 'handoff' &&
       segments[4] === 'draft'
     ) {
+      if (!ctx.geneCatalog.isEnabled('editable_handoff')) {
+        throw new HttpRequestError(403, 'Capability disabled: editable_handoff');
+      }
       const body = await readJsonBody(req);
       const target =
         typeof body.suggestedTargetModelId === 'string'
@@ -852,6 +1027,9 @@ export async function handleSessionRoutes(
       segments[3] === 'handoff' &&
       segments[4] === 'commit'
     ) {
+      if (!ctx.geneCatalog.isEnabled('editable_handoff')) {
+        throw new HttpRequestError(403, 'Capability disabled: editable_handoff');
+      }
       const body = await readJsonBody(req);
       const markdown = typeof body.markdown === 'string' ? body.markdown : '';
       if (!markdown.trim()) {
@@ -870,6 +1048,9 @@ export async function handleSessionRoutes(
 
     // POST /api/sessions/:id/review
     if (method === 'POST' && segments.length === 4 && segments[3] === 'review') {
+      if (!ctx.geneCatalog.isEnabled('cross_review')) {
+        throw new HttpRequestError(403, 'Capability disabled: cross_review');
+      }
       const body = await readJsonBody(req);
       const reviewerModelId =
         typeof body.reviewerModelId === 'string' ? body.reviewerModelId : undefined;
@@ -942,6 +1123,9 @@ export async function handleSessionRoutes(
 
   // POST /api/arena/run
   if (method === 'POST' && pathname === '/api/arena/run') {
+    if (!ctx.geneCatalog.isEnabled('split_arena')) {
+      throw new HttpRequestError(403, 'Capability disabled: split_arena');
+    }
     const body = await readJsonBody(req);
     const prompt = typeof body.prompt === 'string' ? body.prompt : '';
     const modelIds = Array.isArray(body.modelIds)

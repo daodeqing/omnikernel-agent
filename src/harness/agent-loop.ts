@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { AppConfig } from '../config.js';
+import type { GeneCatalog } from '../genes/gene-catalog.js';
 import type { Orchestrator } from '../genes/orchestrator.js';
 import {
   type ChatContentPart,
@@ -12,6 +13,7 @@ import type { PiiRedactor } from '../runtime/pii-redactor.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type { SessionTree } from '../storage/session-tree.js';
 import type {
+  AppLocale,
   AppSettings,
   AttachmentInput,
   BudgetStatus,
@@ -26,6 +28,11 @@ import type {
   ToolCall,
   ToolResult,
 } from '../types.js';
+import {
+  compactChatMessages,
+  estimateMessagesTokens,
+  type CompactionResult,
+} from './context-compactor.js';
 import type { ToolRegistry } from './tool-registry.js';
 
 export interface AgentHookManager {
@@ -80,6 +87,7 @@ export class AgentLoop {
   private readonly gatewayPool: GatewayPool;
   private readonly piiRedactor: PiiRedactor;
   private readonly orchestrator: Orchestrator;
+  private readonly geneCatalog?: GeneCatalog;
   private readonly emitEvent: (
     sessionId: string,
     type: StreamEventType,
@@ -101,6 +109,7 @@ export class AgentLoop {
     gatewayPool: GatewayPool;
     piiRedactor: PiiRedactor;
     orchestrator: Orchestrator;
+    geneCatalog?: GeneCatalog;
     emitEvent: (
       sessionId: string,
       type: StreamEventType,
@@ -114,6 +123,7 @@ export class AgentLoop {
     this.gatewayPool = deps.gatewayPool;
     this.piiRedactor = deps.piiRedactor;
     this.orchestrator = deps.orchestrator;
+    this.geneCatalog = deps.geneCatalog;
     this.emitEvent = deps.emitEvent;
   }
 
@@ -277,6 +287,15 @@ export class AgentLoop {
 
     const requestedMode: SendMode = input.mode ?? 'normal';
     const running = this.isRunning(input.sessionId);
+    const steeringEnabled = !this.geneCatalog || this.geneCatalog.isEnabled('codex_steering');
+
+    if ((requestedMode === 'inject' || requestedMode === 'queue') && !steeringEnabled) {
+      return {
+        accepted: false,
+        mode: requestedMode,
+        error: 'Mid-turn steering and queuing are disabled in Capabilities (codex_steering).',
+      };
+    }
 
     if (requestedMode === 'inject' && running) {
       const queued = this.injectMidTurn(input.sessionId, input.content);
@@ -302,6 +321,13 @@ export class AgentLoop {
     }
 
     if (running) {
+      if (!steeringEnabled) {
+        return {
+          accepted: false,
+          mode: 'queue',
+          error: 'Mid-turn queuing is disabled in Capabilities (codex_steering).',
+        };
+      }
       // Avoid concurrent runs on the same session leaf; safely queue follow-up
       const queued = this.enqueueNextTurn(
         input.sessionId,
@@ -365,6 +391,9 @@ export class AgentLoop {
   }
 
   private resolvePiiRedaction(explicitFlag?: boolean): boolean {
+    if (this.geneCatalog && !this.geneCatalog.isEnabled('pii_redactor')) {
+      return false;
+    }
     if (typeof explicitFlag === 'boolean') {
       return explicitFlag;
     }
@@ -581,8 +610,10 @@ export class AgentLoop {
 
         const activeTools = this.toolRegistry.getActiveToolSchemas(sessionId);
 
+        const hasPinnedModel = Boolean(input.modelOverride?.trim() || session.model_id?.trim());
         const role: ModelRole =
-          input.roleOverride ?? (step === 0 ? 'chat' : routing.executor.modelId ? 'executor' : 'chat');
+          input.roleOverride ??
+          (step === 0 || hasPinnedModel ? 'chat' : routing.executor.modelId ? 'executor' : 'chat');
         const routeTarget = routing[role] ?? routing.chat;
         const explicitModel =
           input.modelOverride?.trim() ||
@@ -592,15 +623,20 @@ export class AgentLoop {
           routing.chat.modelId?.trim() ||
           undefined;
 
+        const savedSettings = this.db.getSetting<Partial<AppSettings>>('app_settings', {});
+        const activeLocale: AppLocale = savedSettings.locale === 'en' ? 'en' : 'zh-CN';
+        const compacted = compactChatMessages(messages);
+
         const textRestorer = shouldRedact ? this.piiRedactor.createStreamRestorer() : null;
         const reasoningRestorer = shouldRedact ? this.piiRedactor.createStreamRestorer() : null;
 
         const resp = await this.gatewayPool.completeChat({
           gatewayId: routeTarget.gatewayId,
           model: explicitModel,
-          messages,
+          messages: compacted.messages,
           tools: activeTools,
           stream: true,
+          locale: activeLocale,
           signal: abortController.signal,
           onDelta: (d) => {
             if (d.text) {
@@ -704,7 +740,10 @@ export class AgentLoop {
             let hookBlockedId: string | undefined;
             let hookBlockedLayer: 'PreToolUse' | 'PostToolUse' | 'TurnEnd' | undefined;
 
-            if (this.hookManager) {
+            const hooksEnabled =
+              !this.geneCatalog || this.geneCatalog.isEnabled('deterministic_hooks');
+
+            if (this.hookManager && hooksEnabled) {
               const decision = await this.hookManager.runHooks('PreToolUse', {
                 layer: 'PreToolUse',
                 sessionId,
@@ -778,7 +817,7 @@ export class AgentLoop {
                 },
               });
 
-              if (this.hookManager) {
+              if (this.hookManager && hooksEnabled) {
                 const postDecision = await this.hookManager.runHooks('PostToolUse', {
                   layer: 'PostToolUse',
                   sessionId,
@@ -874,7 +913,7 @@ export class AgentLoop {
           continue;
         }
 
-        if (this.hookManager) {
+        if (this.hookManager && (!this.geneCatalog || this.geneCatalog.isEnabled('deterministic_hooks'))) {
           const turnDecision = await this.hookManager.runHooks('TurnEnd', {
             layer: 'TurnEnd',
             sessionId,
@@ -984,5 +1023,23 @@ export class AgentLoop {
         }
       }
     }
+  }
+
+  compactSessionContext(sessionId: string): CompactionResult {
+    const session = this.db.getSession(sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    const space = this.db.getSpace(session.space_id);
+    const systemPrompt = this.toolRegistry.buildSystemPrompt(sessionId, space?.memory_bank_md);
+    const shouldRedact = this.resolvePiiRedaction();
+    const messages = this.buildChatHistory(sessionId, systemPrompt, shouldRedact);
+    const rawTokens = estimateMessagesTokens(messages);
+    return compactChatMessages(messages, {
+      maxContextTokens: Math.min(96_000, Math.max(1200, Math.floor(rawTokens * 0.5))),
+      thresholdRatio: 1,
+      keepRecent: 4,
+      toolOutputFoldChars: 600,
+    });
   }
 }

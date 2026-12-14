@@ -4,9 +4,12 @@ import {
   BookOpen,
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Database,
   FileCode,
+  FileJson,
   Globe,
   Moon,
   PlugZap,
@@ -23,6 +26,7 @@ import type {
   LspDiagnostic,
   LspStatus,
   McpServerRecord,
+  McpToolSummary,
   McpTransport,
   RagChunk,
   RagQueryResult,
@@ -39,6 +43,60 @@ export interface EcosystemPanelProps {
 }
 
 type EcoTab = 'mcp' | 'acp' | 'lsp' | 'rag';
+
+interface McpPresetTemplate {
+  id: string;
+  label: string;
+  name: string;
+  transport: McpTransport;
+  command: string;
+  args: string;
+  envText: string;
+}
+
+const MCP_PRESETS: McpPresetTemplate[] = [
+  {
+    id: 'filesystem',
+    label: 'Filesystem',
+    name: 'filesystem',
+    transport: 'stdio',
+    command: 'npx',
+    args: '-y @modelcontextprotocol/server-filesystem .',
+    envText: '',
+  },
+  {
+    id: 'github',
+    label: 'GitHub',
+    name: 'github',
+    transport: 'stdio',
+    command: 'npx',
+    args: '-y @modelcontextprotocol/server-github',
+    envText: 'GITHUB_PERSONAL_ACCESS_TOKEN=',
+  },
+  {
+    id: 'fetch',
+    label: 'Fetch',
+    name: 'fetch',
+    transport: 'stdio',
+    command: 'uvx',
+    args: 'mcp-server-fetch',
+    envText: '',
+  },
+];
+
+function parseKvLines(raw: string, separator: '=' | ':'): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const idx = trimmed.indexOf(separator);
+    if (idx <= 0) continue;
+    const key = trimmed.slice(0, idx).trim();
+    const val = trimmed.slice(idx + 1).trim();
+    if (key) out[key] = val;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 function getChunkCitation(chunk: RagChunk): string {
   const startLine =
@@ -68,6 +126,14 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
   const [mcpCommand, setMcpCommand] = useState('');
   const [mcpArgs, setMcpArgs] = useState('');
   const [mcpUrl, setMcpUrl] = useState('');
+  const [mcpEnvText, setMcpEnvText] = useState('');
+  const [mcpHeadersText, setMcpHeadersText] = useState('');
+  const [mcpImportOpen, setMcpImportOpen] = useState(false);
+  const [mcpImportJson, setMcpImportJson] = useState('');
+  const [expandedTool, setExpandedTool] = useState<{
+    serverId: string;
+    tool: McpToolSummary;
+  } | null>(null);
 
   // External CLI Agents
   const [workers, setWorkers] = useState<AcpWorkerInfo[]>([]);
@@ -77,6 +143,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
   >({});
   const [showAddWorker, setShowAddWorker] = useState(false);
   const [workerName, setWorkerName] = useState('');
+  const [workerProtocol, setWorkerProtocol] = useState<'cli' | 'acp'>('cli');
   const [workerCommand, setWorkerCommand] = useState('');
   const [workerArgs, setWorkerArgs] = useState('');
 
@@ -147,18 +214,97 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
         .split(/\s+/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const env = mcpTransport === 'stdio' ? parseKvLines(mcpEnvText, '=') : undefined;
+      const headers = mcpTransport === 'http' ? parseKvLines(mcpHeadersText, ':') : undefined;
       await api.saveMcpServer({
         name: mcpName.trim(),
         transport: mcpTransport,
         ...(mcpTransport === 'stdio'
-          ? { command: mcpCommand.trim(), args }
-          : { url: mcpUrl.trim() }),
+          ? { command: mcpCommand.trim(), args, ...(env ? { env } : {}) }
+          : { url: mcpUrl.trim(), ...(headers ? { headers } : {}) }),
         connect: true,
       });
       setMcpName('');
       setMcpCommand('');
       setMcpArgs('');
       setMcpUrl('');
+      setMcpEnvText('');
+      setMcpHeadersText('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyMcpPreset = (preset: McpPresetTemplate) => {
+    setMcpName(preset.name);
+    setMcpTransport(preset.transport);
+    setMcpCommand(preset.command);
+    setMcpArgs(preset.args);
+    setMcpEnvText(preset.envText);
+    setMcpUrl('');
+    setMcpHeadersText('');
+  };
+
+  const handleImportMcpJson = async () => {
+    if (!mcpImportJson.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const parsed = JSON.parse(mcpImportJson) as Record<string, unknown>;
+      const mapObj =
+        parsed.mcpServers && typeof parsed.mcpServers === 'object'
+          ? (parsed.mcpServers as Record<string, unknown>)
+          : parsed.command || parsed.url
+            ? { [String(parsed.name || 'imported-mcp')]: parsed }
+            : parsed;
+
+      const entries = Object.entries(mapObj).filter(
+        ([, val]) => val && typeof val === 'object',
+      );
+      if (entries.length === 0) {
+        throw new Error(
+          locale === 'en' ? 'No valid server definitions found in JSON.' : 'JSON 中未发现有效的 MCP 服务定义。',
+        );
+      }
+
+      for (const [srvName, rawCfg] of entries) {
+        const cfg = rawCfg as Record<string, unknown>;
+        const isHttp = typeof cfg.url === 'string' && cfg.url.trim().length > 0;
+        const cmd = typeof cfg.command === 'string' ? cfg.command.trim() : '';
+        if (!isHttp && !cmd) continue;
+        const argsArr = Array.isArray(cfg.args)
+          ? cfg.args.map((a) => String(a))
+          : typeof cfg.args === 'string'
+            ? cfg.args.split(/\s+/).filter(Boolean)
+            : [];
+        const envObj =
+          cfg.env && typeof cfg.env === 'object'
+            ? Object.fromEntries(
+                Object.entries(cfg.env as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]),
+              )
+            : undefined;
+        const headersObj =
+          cfg.headers && typeof cfg.headers === 'object'
+            ? Object.fromEntries(
+                Object.entries(cfg.headers as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]),
+              )
+            : undefined;
+
+        await api.saveMcpServer({
+          name: srvName,
+          transport: isHttp ? 'http' : 'stdio',
+          ...(isHttp
+            ? { url: String(cfg.url).trim(), ...(headersObj ? { headers: headersObj } : {}) }
+            : { command: cmd, args: argsArr, ...(envObj ? { env: envObj } : {}) }),
+          connect: false,
+        });
+      }
+
+      setMcpImportJson('');
+      setMcpImportOpen(false);
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -198,6 +344,9 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
     setError(null);
     try {
       await api.removeMcpServer(id);
+      if (expandedTool && expandedTool.serverId === id) {
+        setExpandedTool(null);
+      }
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -233,6 +382,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
       await api.registerAcpWorker({
         name: workerName.trim(),
         provider: 'custom',
+        protocol: workerProtocol,
         command: workerCommand.trim(),
         args,
       });
@@ -499,19 +649,81 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           {/* Tab 1: External MCP Servers */}
           {tab === 'mcp' && (
             <div className="space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="font-semibold text-[var(--fg-primary)]">
-                  {t.integrations.mcpHeading}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-[var(--fg-primary)]">
+                    {t.integrations.mcpHeading}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] font-medium">
+                    {t.integrations.mcpZeroTokenBadge}
+                  </span>
                 </div>
-                <span className="px-2 py-0.5 rounded-full text-[10px] bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] font-medium">
-                  {t.integrations.mcpZeroTokenBadge}
-                </span>
+
+                <button
+                  type="button"
+                  data-testid="mcp-import-toggle"
+                  onClick={() => setMcpImportOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] border text-[11px] cursor-pointer ${
+                    mcpImportOpen
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  <FileJson className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>{t.integrations.mcpImportBtn}</span>
+                </button>
               </div>
 
+              {mcpImportOpen && (
+                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--accent)]/45 bg-[var(--bg-canvas)] space-y-2.5">
+                  <textarea
+                    rows={4}
+                    value={mcpImportJson}
+                    onChange={(e) => setMcpImportJson(e.target.value)}
+                    placeholder={t.integrations.mcpImportPlaceholder}
+                    className="w-full p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMcpImportOpen(false)}
+                      className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] cursor-pointer"
+                    >
+                      {t.common.cancel}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || !mcpImportJson.trim()}
+                      onClick={() => void handleImportMcpJson()}
+                      className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-45 cursor-pointer"
+                    >
+                      {t.integrations.mcpImportApply}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Starter Templates + Main Form */}
               <form
                 onSubmit={(e) => void handleAddMcp(e)}
-                className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
+                className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-3"
               >
+                <div className="flex flex-wrap items-center gap-1.5 pb-1 border-b border-[var(--border-subtle)]/70">
+                  <span className="text-[11px] text-[var(--fg-muted)]">
+                    {t.integrations.mcpTemplatesLabel}
+                  </span>
+                  {MCP_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applyMcpPreset(preset)}
+                      className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[11px] text-[var(--fg-primary)] cursor-pointer"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
                   <input
                     type="text"
@@ -545,15 +757,41 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                         placeholder={t.integrations.mcpArgsPlaceholder}
                         className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                       />
+                      <label className="min-[600px]:col-span-2 space-y-1 block">
+                        <span className="text-[11px] text-[var(--fg-muted)] block">
+                          {t.integrations.mcpEnvLabel}
+                        </span>
+                        <textarea
+                          rows={2}
+                          value={mcpEnvText}
+                          onChange={(e) => setMcpEnvText(e.target.value)}
+                          placeholder={t.integrations.mcpEnvPlaceholder}
+                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </label>
                     </>
                   ) : (
-                    <input
-                      type="url"
-                      value={mcpUrl}
-                      onChange={(e) => setMcpUrl(e.target.value)}
-                      placeholder={t.integrations.mcpUrlPlaceholder}
-                      className="min-[600px]:col-span-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                    />
+                    <>
+                      <input
+                        type="url"
+                        value={mcpUrl}
+                        onChange={(e) => setMcpUrl(e.target.value)}
+                        placeholder={t.integrations.mcpUrlPlaceholder}
+                        className="min-[600px]:col-span-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                      />
+                      <label className="min-[600px]:col-span-2 space-y-1 block">
+                        <span className="text-[11px] text-[var(--fg-muted)] block">
+                          {t.integrations.mcpHeadersLabel}
+                        </span>
+                        <textarea
+                          rows={2}
+                          value={mcpHeadersText}
+                          onChange={(e) => setMcpHeadersText(e.target.value)}
+                          placeholder={t.integrations.mcpHeadersPlaceholder}
+                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </label>
+                    </>
                   )}
                 </div>
 
@@ -565,7 +803,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       !mcpName.trim() ||
                       (mcpTransport === 'stdio' ? !mcpCommand.trim() : !mcpUrl.trim())
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
                     <span>{t.integrations.mcpAddConnectBtn}</span>
@@ -574,7 +812,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
               </form>
 
               {mcpServers.length === 0 ? (
-                <div className="py-10 text-center text-[var(--fg-muted)]">
+                <div className="py-8 px-4 rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] text-center text-[var(--fg-muted)]">
                   {t.integrations.mcpEmpty}
                 </div>
               ) : (
@@ -651,16 +889,59 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       )}
 
                       {srv.tools && srv.tools.length > 0 && (
-                        <div className="flex flex-wrap gap-1 pt-1">
-                          {srv.tools.map((tl) => (
-                            <span
-                              key={tl.registeredName}
-                              title={tl.description || tl.registeredName}
-                              className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] omni-mono text-[10px]"
-                            >
-                              {tl.name}
-                            </span>
-                          ))}
+                        <div className="space-y-2 pt-1">
+                          <div className="flex flex-wrap gap-1.5">
+                            {srv.tools.map((tl) => {
+                              const isSchemaOpen = expandedTool?.tool.registeredName === tl.registeredName;
+                              return (
+                                <button
+                                  key={tl.registeredName}
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedTool((cur) =>
+                                      cur?.tool.registeredName === tl.registeredName
+                                        ? null
+                                        : { serverId: srv.id, tool: tl },
+                                    )
+                                  }
+                                  title={tl.description || t.integrations.mcpInspectSchema}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded omni-mono text-[10px] border cursor-pointer transition-colors ${
+                                    isSchemaOpen
+                                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                                      : 'border-transparent bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[var(--accent)]/50'
+                                  }`}
+                                >
+                                  {isSchemaOpen ? (
+                                    <ChevronDown className="w-2.5 h-2.5" strokeWidth={1.5} />
+                                  ) : (
+                                    <ChevronRight className="w-2.5 h-2.5" strokeWidth={1.5} />
+                                  )}
+                                  <span>{tl.name}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {expandedTool && expandedTool.serverId === srv.id && (
+                            <div className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-semibold omni-mono text-[var(--fg-primary)]">
+                                  {expandedTool.tool.name}
+                                </span>
+                                <span className="text-[10px] text-[var(--fg-muted)]">
+                                  {t.integrations.mcpInspectSchema}
+                                </span>
+                              </div>
+                              {expandedTool.tool.description && (
+                                <p className="text-[11px] text-[var(--fg-muted)] leading-relaxed">
+                                  {expandedTool.tool.description}
+                                </p>
+                              )}
+                              <pre className="p-2 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] omni-mono text-[var(--fg-primary)] max-h-40 overflow-auto whitespace-pre-wrap m-0">
+                                {JSON.stringify(expandedTool.tool.inputSchema ?? {}, null, 2)}
+                              </pre>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -678,7 +959,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleDetectWorkers()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`}
@@ -702,7 +983,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   onSubmit={(e) => void handleAddWorker(e)}
                   className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
                 >
-                  <div className="grid grid-cols-1 min-[600px]:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
                     <input
                       type="text"
                       value={workerName}
@@ -710,6 +991,16 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       placeholder={locale === 'en' ? 'Display name' : '名称'}
                       className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                     />
+                    <select
+                      value={workerProtocol}
+                      onChange={(e) =>
+                        setWorkerProtocol(e.target.value === 'acp' ? 'acp' : 'cli')
+                      }
+                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                    >
+                      <option value="cli">{t.integrations.protocolCliBadge}</option>
+                      <option value="acp">{t.integrations.protocolAcpBadge}</option>
+                    </select>
                     <input
                       type="text"
                       value={workerCommand}
@@ -736,7 +1027,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                     <button
                       type="submit"
                       disabled={busy || !workerName.trim() || !workerCommand.trim()}
-                      className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer"
+                      className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer"
                     >
                       {t.common.save}
                     </button>
@@ -750,14 +1041,18 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                 <div className="space-y-2.5">
                   {workers.map((w) => {
                     const resp = workerResponses[w.id];
+                    const isCli = (w.protocol ?? 'acp') === 'cli';
                     return (
                       <div
                         key={w.id}
                         className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
                             <span className="font-semibold truncate">{w.name}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] text-[var(--fg-muted)]">
+                              {isCli ? t.integrations.protocolCliBadge : t.integrations.protocolAcpBadge}
+                            </span>
                             <span
                               className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
                                 w.available
@@ -803,7 +1098,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                             type="button"
                             disabled={busy || !w.available || !(workerPrompts[w.id] ?? '').trim()}
                             onClick={() => void handlePromptWorker(w.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                           >
                             <Send className="w-3.5 h-3.5" strokeWidth={1.5} />
                             <span>{t.integrations.sendCliPromptBtn}</span>
@@ -850,9 +1145,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                             : 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
                         }`}
                       >
-                        {lspSleeping
-                          ? '0 MB'
-                          : `${lspStatus.totalMemoryMb} MB`}
+                        {lspSleeping ? '0 MB' : `${lspStatus.totalMemoryMb} MB`}
                       </span>
                     </div>
                   </div>
@@ -880,7 +1173,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                 <button
                   type="submit"
                   disabled={busy || !diagPath.trim()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                 >
                   <FileCode className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>{busy ? t.common.running : t.integrations.lspWakeDiagnoseBtn}</span>
@@ -936,7 +1229,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             <div className="space-y-3.5">
               <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
-                  <div className="font-semibold flex items-center gap-2">
+                  <div className="font-semibold flex flex-wrap items-center gap-2">
                     <span>{t.integrations.tabLocalDocs}</span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[11px] tabular-nums ${
@@ -948,6 +1241,12 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       {ragDormant
                         ? '0 MB'
                         : `${ragStatus.documentsCount} docs · ${ragStatus.chunksCount} chunks · ${ragStatus.memoryMb} MB`}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-[var(--accent-soft)] text-[var(--accent)] font-medium">
+                      {ragStatus.mode === 'hybrid'
+                        ? t.integrations.ragModeHybrid
+                        : t.integrations.ragModeBm25}
+                      {ragStatus.embeddingModel ? ` (${ragStatus.embeddingModel})` : ''}
                     </span>
                   </div>
                 </div>
@@ -1002,7 +1301,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                 <button
                   type="submit"
                   disabled={busy || !ragQueryText.trim()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                 >
                   <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>{t.integrations.ragQueryBtn}</span>

@@ -284,6 +284,7 @@ export class Orchestrator {
         model: explicitModel || undefined,
         stream: true,
         temperature: 0.2,
+        locale,
         signal: AbortSignal.timeout(90_000),
         messages: [
           {
@@ -805,6 +806,7 @@ export class Orchestrator {
   async runCrossReview(
     sessionId: string,
     reviewerModelId?: string,
+    locale: AppLocale = 'zh-CN',
   ): Promise<CrossReviewResult> {
     const session = this.db.getSession(sessionId);
     if (!session) {
@@ -857,6 +859,7 @@ export class Orchestrator {
         model: reviewerModel,
         stream: true,
         temperature: 0.1,
+        locale,
         messages: [
           {
             role: 'system',

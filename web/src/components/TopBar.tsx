@@ -206,7 +206,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={() => setSpaceMenuOpen((v) => !v)}
             aria-label={t.topbar.switchWorkspace}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-md)] text-xs bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] max-w-[140px] min-[960px]:max-w-[190px] cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1 min-[760px]:gap-1.5 px-2 min-[760px]:px-2.5 py-1 rounded-[var(--radius-md)] text-xs bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] max-w-[96px] min-[760px]:max-w-[140px] min-[960px]:max-w-[190px] cursor-pointer transition-colors"
           >
             <span className="truncate font-medium text-[var(--fg-primary)]">
               {localizeDefaultName(activeSpace?.name ?? 'Default Workspace', locale)}
@@ -297,7 +297,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </button>
                     <button
                       type="submit"
-                      className="px-2 py-1 text-[11px] rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium cursor-pointer"
+                      className="px-2 py-1 text-[11px] rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium cursor-pointer"
                     >
                       {t.common.create}
                     </button>
@@ -310,7 +310,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Center: Code / Canvas Mode Switcher */}
-      <div className="flex items-center min-w-0">
+      <div className="flex items-center shrink-0">
         <div
           role="group"
           aria-label={t.topbar.modeCodeTitle}
@@ -321,7 +321,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             data-testid="mode-control"
             onClick={() => onToggleUiMode('control')}
             title={t.topbar.modeCodeTitle}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 min-[760px]:gap-1.5 px-2 min-[760px]:px-2.5 py-1 rounded-[5px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               uiMode === 'control'
                 ? 'bg-[var(--bg-elevated)] text-[var(--fg-primary)] shadow-[var(--shadow-sm)]'
                 : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
@@ -335,7 +335,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             data-testid="mode-visual"
             onClick={() => onToggleUiMode('visual')}
             title={t.topbar.modeCanvasTitle}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 min-[760px]:gap-1.5 px-2 min-[760px]:px-2.5 py-1 rounded-[5px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               uiMode === 'visual'
                 ? 'bg-[var(--bg-elevated)] text-[var(--fg-primary)] shadow-[var(--shadow-sm)]'
                 : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
@@ -349,25 +349,26 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Right: Context & Cost, Language Toggle, Tools Menu, Status/Settings, Inspector Toggle */}
       <div className="flex items-center gap-1.5 shrink-0">
-        {/* Context & Cost Trigger */}
+        {/* Context & Cost Trigger (visible from 600px Hyprland tiling up) */}
         <div
-          className="relative hidden min-[740px]:block"
+          className="relative hidden min-[600px]:block"
           ref={microRef}
           onMouseEnter={() => setMicroOpen(true)}
           onMouseLeave={() => setMicroOpen(false)}
         >
           <button
             type="button"
+            data-testid="context-cost-trigger"
             onClick={() => setMicroOpen((v) => !v)}
             aria-label={t.topbar.contextCostTitle}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-md)] border text-[11px] tabular-nums cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-[var(--radius-md)] border text-[11px] tabular-nums cursor-pointer transition-colors ${
               coldStartOverBudget
                 ? 'border-[var(--status-warn)]/60 bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[var(--status-warn)]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:border-[var(--border-strong)]'
             }`}
           >
             <span
-              className="w-8 h-1.5 rounded-full overflow-hidden flex bg-[var(--bg-elevated)] shrink-0"
+              className="w-6 min-[860px]:w-8 h-1.5 rounded-full overflow-hidden hidden min-[760px]:flex bg-[var(--bg-elevated)] shrink-0"
               aria-hidden="true"
             >
               <span style={{ width: `${sysPct}%`, backgroundColor: 'var(--accent)' }} />
@@ -375,11 +376,17 @@ export const TopBar: React.FC<TopBarProps> = ({
               <span style={{ width: `${histPct}%`, backgroundColor: 'var(--status-warn)' }} />
               <span style={{ width: `${cachePctBar}%`, backgroundColor: 'var(--status-ok)' }} />
             </span>
-            <span className="text-[var(--fg-primary)] font-medium">
-              {fmtK(coldStart.totalTokens)} tok
+            <span className="text-[var(--fg-primary)] font-medium whitespace-nowrap">
+              {historyTokens > 0
+                ? `${fmtK(historyTokens)} tok`
+                : `$${budget.todaySpendUsd.toFixed(2)}`}
             </span>
-            <span aria-hidden="true">·</span>
-            <span>${budget.todaySpendUsd.toFixed(3)}</span>
+            {historyTokens > 0 && (
+              <>
+                <span className="hidden min-[860px]:inline" aria-hidden="true">·</span>
+                <span className="hidden min-[860px]:inline">${budget.todaySpendUsd.toFixed(3)}</span>
+              </>
+            )}
             {coldStartOverBudget && (
               <AlertTriangle className="w-3 h-3 text-[var(--status-warn)]" strokeWidth={1.5} />
             )}
@@ -476,14 +483,25 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={toggleLocale}
           title={t.topbar.langToggleTitle}
           aria-label={t.topbar.langToggleTitle}
-          className="inline-flex items-center gap-1 px-2 h-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] text-[11px] font-medium cursor-pointer transition-colors shrink-0"
+          className="inline-flex items-center gap-0.5 p-0.5 h-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 hover:border-[var(--border-strong)] text-[11px] font-medium cursor-pointer transition-colors shrink-0"
         >
-          <Languages className="w-3.5 h-3.5 text-[var(--fg-muted)] hidden min-[860px]:inline" strokeWidth={1.5} />
-          <span className={locale === 'zh-CN' ? 'text-[var(--fg-primary)] font-semibold' : 'text-[var(--fg-muted)]'}>
+          <Languages className="w-3.5 h-3.5 text-[var(--fg-muted)] ml-1 mr-0.5 hidden min-[900px]:inline" strokeWidth={1.5} />
+          <span
+            className={`px-1.5 py-0.5 rounded-[4px] transition-colors ${
+              locale === 'zh-CN'
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                : 'text-[var(--fg-muted)]'
+            }`}
+          >
             中
           </span>
-          <span className="text-[var(--fg-muted)]">/</span>
-          <span className={locale === 'en' ? 'text-[var(--fg-primary)] font-semibold' : 'text-[var(--fg-muted)]'}>
+          <span
+            className={`px-1.5 py-0.5 rounded-[4px] transition-colors ${
+              locale === 'en'
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                : 'text-[var(--fg-muted)]'
+            }`}
+          >
             EN
           </span>
         </button>
@@ -504,7 +522,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <Blocks className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span className="hidden min-[1024px]:inline">{t.topbar.extensionsMenu}</span>
-            <ChevronDown className="w-3 h-3 opacity-75" strokeWidth={1.5} />
+            <ChevronDown className="w-3 h-3 opacity-75 hidden min-[760px]:inline" strokeWidth={1.5} />
           </button>
 
           {moreMenuOpen && (
@@ -636,7 +654,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           />
           <Settings className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
-          <span className="hidden min-[900px]:inline text-[11px] text-[var(--fg-muted)]">
+          <span className="hidden min-[740px]:inline text-[11px] text-[var(--fg-muted)] max-w-[110px] truncate">
             {connectionStatusText}
           </span>
         </button>
@@ -658,7 +676,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <PanelRight className="w-4 h-4" strokeWidth={1.5} />
             {inspectorBadgeCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-3.5 h-3.5 px-1 rounded-full text-[10px] leading-3.5 text-center font-medium bg-[var(--accent)] text-[var(--bg-canvas)] tabular-nums">
+              <span className="absolute -top-1 -right-1 min-w-3.5 h-3.5 px-1 rounded-full text-[10px] leading-3.5 text-center font-medium bg-[var(--accent)] text-[var(--accent-fg)] tabular-nums">
                 {inspectorBadgeCount}
               </span>
             )}

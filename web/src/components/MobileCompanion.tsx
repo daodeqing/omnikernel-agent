@@ -1,10 +1,25 @@
-import React, { useState } from 'react';
-import { Activity, AlertTriangle, Eye, Send, ShieldAlert, Square, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  Languages,
+  Send,
+  ShieldAlert,
+  Square,
+  Wrench,
+  X,
+} from 'lucide-react';
 import type {
   ApprovalRecord,
   ArtifactRecord,
   MessageRecord,
   SessionInboxItem,
+  ToolCall,
 } from '../../../src/types';
 import { localizeDefaultName, useI18n } from '../lib/i18n';
 import type { WsConnectionState } from '../lib/ws-client';
@@ -25,6 +40,8 @@ export interface MobileCompanionProps {
   messages: MessageRecord[];
   streamingText: string;
   isRunning: boolean;
+  activeModelId?: string;
+  todaySpendUsd?: number;
   onSendMessage: (content: string) => Promise<void>;
   onAbortRun: () => Promise<void>;
   artifacts: ArtifactRecord[];
@@ -34,6 +51,23 @@ export interface MobileCompanionProps {
 }
 
 type MobileTab = 'approvals' | 'progress' | 'preview';
+
+function isToolOutputOk(rawOutput?: string): boolean {
+  if (!rawOutput) return true;
+  return !(
+    /^Error:/i.test(rawOutput) ||
+    /"ok"\s*:\s*false/.test(rawOutput) ||
+    /"blocked"\s*:\s*true/.test(rawOutput)
+  );
+}
+
+function summarizeCallTarget(tc?: ToolCall): string {
+  if (!tc?.arguments) return '';
+  const pathArg = typeof tc.arguments.path === 'string' ? tc.arguments.path : '';
+  const titleArg = typeof tc.arguments.title === 'string' ? tc.arguments.title : '';
+  const queryArg = typeof tc.arguments.query === 'string' ? tc.arguments.query : '';
+  return pathArg || titleArg || queryArg || '';
+}
 
 export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   wsState,
@@ -45,6 +79,8 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   messages,
   streamingText,
   isRunning,
+  activeModelId = '',
+  todaySpendUsd = 0,
   onSendMessage,
   onAbortRun,
   artifacts,
@@ -52,7 +88,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   onSelectArtifact,
   onCaptureSnapshot,
 }) => {
-  const { locale, t } = useI18n();
+  const { locale, toggleLocale, t } = useI18n();
   const pendingApprovals = approvals.filter((a) => a.status === 'pending');
   const [tab, setTab] = useState<MobileTab>(
     pendingApprovals.length > 0 ? 'approvals' : 'progress',
@@ -60,12 +96,83 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [prompt, setPrompt] = useState('');
   const [sending, setSending] = useState(false);
+  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
 
-  const visibleMessages = messages.filter((m) => {
-    if (m.role === 'tool') return false;
-    if (m.role === 'assistant' && !(m.content || '').trim()) return false;
-    return true;
-  });
+  const toolCallIndex = useMemo(() => {
+    const map = new Map<string, ToolCall>();
+    for (const m of messages) {
+      if (m.role !== 'assistant' || !m.tool_calls_json) continue;
+      try {
+        const parsed = JSON.parse(m.tool_calls_json);
+        if (Array.isArray(parsed)) {
+          for (const tc of parsed as ToolCall[]) {
+            if (tc && tc.id) map.set(tc.id, tc);
+          }
+        }
+      } catch {
+        // ignore parse failure
+      }
+    }
+    return map;
+  }, [messages]);
+
+  const visibleMessages = useMemo(
+    () =>
+      messages.filter((m) => {
+        if (m.role === 'tool') return true;
+        if (m.role === 'assistant' && !(m.content || '').trim()) return false;
+        return true;
+      }),
+    [messages],
+  );
+
+  const liveHelpMarkdown =
+    locale === 'en'
+      ? [
+          '### Available Commands',
+          `- \`/plan <goal>\` — ${t.composer.slashPlanDesc}`,
+          `- \`/fork [name]\` — ${t.composer.slashForkDesc}`,
+          `- \`/review\` — ${t.composer.slashReviewDesc}`,
+          `- \`/compact\` — ${t.composer.slashCompactDesc}`,
+          `- \`/clear\` — ${t.composer.slashClearDesc}`,
+          `- \`/reload\` — ${t.composer.slashReloadDesc}`,
+        ].join('\n')
+      : [
+          '### 可用快捷命令',
+          `- \`/plan <目标>\` — ${t.composer.slashPlanDesc}`,
+          `- \`/fork [分支名]\` — ${t.composer.slashForkDesc}`,
+          `- \`/review\` — ${t.composer.slashReviewDesc}`,
+          `- \`/compact\` — ${t.composer.slashCompactDesc}`,
+          `- \`/clear\` — ${t.composer.slashClearDesc}`,
+          `- \`/reload\` — ${t.composer.slashReloadDesc}`,
+        ].join('\n');
+
+  const getToolHumanLabel = (toolName: string): string => {
+    switch (toolName) {
+      case 'read_file':
+        return t.chat.toolActionRead;
+      case 'write_file':
+        return t.chat.toolActionWrite;
+      case 'edit_file':
+        return t.chat.toolActionEdit;
+      case 'create_artifact':
+        return t.chat.toolActionArtifact;
+      case 'capture_screenshot':
+        return t.chat.toolActionScreenshot;
+      case 'tool_search':
+        return t.chat.toolActionSearch;
+      case 'run_shell':
+        return t.chat.toolActionShell;
+      default:
+        if (toolName.startsWith('mcp__')) {
+          const parts = toolName.split('__');
+          return `${t.chat.toolActionMcp} (${parts.slice(2).join('__') || toolName})`;
+        }
+        return toolName ? `${t.chat.toolActionGeneric} (${toolName})` : t.chat.toolActionGeneric;
+    }
+  };
+
+  const shortModelName = activeModelId ? activeModelId.split('/').pop() || activeModelId : '';
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,6 +205,9 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
         return <MemoMarkdown content={m.content} />;
       }
     }
+    if (m.role === 'system_note' && m.branch_label === 'help') {
+      return <MemoMarkdown content={liveHelpMarkdown} />;
+    }
     return <MemoMarkdown content={m.content} />;
   };
 
@@ -114,27 +224,49 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                 : 'bg-[var(--status-warn)]'
             }`}
           />
-          <span className="text-xs font-semibold truncate">{t.mobile.title}</span>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold truncate">{t.mobile.title}</div>
+            {(shortModelName || todaySpendUsd > 0) && (
+              <div className="text-[10px] omni-mono text-[var(--fg-muted)] truncate tabular-nums">
+                {shortModelName}
+                {shortModelName && todaySpendUsd > 0 ? ' · ' : ''}
+                {todaySpendUsd > 0 ? `$${todaySpendUsd.toFixed(3)}` : ''}
+              </div>
+            )}
+          </div>
         </div>
 
-        <select
-          value={activeSessionId}
-          onChange={(e) => onSelectSession(e.target.value)}
-          aria-label={t.mobile.selectChat}
-          className="max-w-[170px] min-h-[40px] px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs truncate"
-        >
-          {sessions.map((s) => (
-            <option key={s.id} value={s.id}>
-              {localizeDefaultName(s.title, locale)}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <select
+            value={activeSessionId}
+            onChange={(e) => onSelectSession(e.target.value)}
+            aria-label={t.mobile.selectChat}
+            className="max-w-[130px] min-h-[40px] px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs truncate"
+          >
+            {sessions.map((s) => (
+              <option key={s.id} value={s.id}>
+                {localizeDefaultName(s.title, locale)}
+              </option>
+            ))}
+          </select>
 
-        {pendingApprovals.length > 0 && (
-          <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--status-danger)] text-[var(--bg-canvas)] tabular-nums shrink-0">
-            {pendingApprovals.length} {t.mobile.pendingBadge}
-          </span>
-        )}
+          <button
+            type="button"
+            data-testid="mobile-locale-toggle"
+            onClick={toggleLocale}
+            aria-label={t.topbar.langToggleTitle}
+            className="min-h-[40px] min-w-[44px] px-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <Languages className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
+            <span>{locale === 'en' ? 'EN' : '中'}</span>
+          </button>
+
+          {pendingApprovals.length > 0 && (
+            <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--status-danger)] text-[var(--accent-fg)] tabular-nums shrink-0">
+              {pendingApprovals.length}
+            </span>
+          )}
+        </div>
       </header>
 
       {/* Main Content Area */}
@@ -199,8 +331,64 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
 
         {tab === 'progress' && (
           <div className="flex flex-col h-full">
-            <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
               {visibleMessages.map((m) => {
+                if (m.role === 'tool') {
+                  const paired = m.tool_call_id ? toolCallIndex.get(m.tool_call_id) : undefined;
+                  const label = paired ? getToolHumanLabel(paired.name) : t.chat.toolActionGeneric;
+                  const target = summarizeCallTarget(paired);
+                  const ok = isToolOutputOk(m.content);
+                  const isOpen = Boolean(expandedTools[m.id]);
+
+                  return (
+                    <div
+                      key={m.id}
+                      data-testid="mobile-tool-step"
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedTools((prev) => ({ ...prev, [m.id]: !isOpen }))
+                        }
+                        className="w-full min-h-[44px] px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer"
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {isOpen ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-[var(--fg-muted)] shrink-0" strokeWidth={1.5} />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-muted)] shrink-0" strokeWidth={1.5} />
+                          )}
+                          <Wrench className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+                          <span className="font-medium truncate">{label}</span>
+                          {target && (
+                            <span className="omni-mono text-[11px] text-[var(--fg-muted)] truncate">
+                              {target}
+                            </span>
+                          )}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 text-[11px] shrink-0 ${
+                            ok ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'
+                          }`}
+                        >
+                          {ok ? (
+                            <Check className="w-3 h-3" strokeWidth={1.5} />
+                          ) : (
+                            <AlertCircle className="w-3 h-3" strokeWidth={1.5} />
+                          )}
+                          <span>{ok ? t.chat.toolDone : t.chat.toolBlocked}</span>
+                        </span>
+                      </button>
+                      {isOpen && m.content && (
+                        <pre className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono whitespace-pre-wrap break-words max-h-48 overflow-y-auto m-0">
+                          {m.content}
+                        </pre>
+                      )}
+                    </div>
+                  );
+                }
+
                 const isUser = m.role === 'user';
                 const isSystem = m.role === 'system_note';
                 const roleLabel = isUser
@@ -271,7 +459,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                 type="submit"
                 disabled={!prompt.trim() || sending}
                 aria-label={t.composer.send}
-                className="min-h-[44px] min-w-[44px] px-3 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] px-3 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] flex items-center justify-center disabled:opacity-40 cursor-pointer"
               >
                 <Send className="w-4 h-4" strokeWidth={1.5} />
               </button>
@@ -309,7 +497,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
           <ShieldAlert className="w-4 h-4" strokeWidth={1.5} />
           <span>{t.mobile.tabApprovals}</span>
           {pendingApprovals.length > 0 && (
-            <span className="absolute top-1.5 right-6 min-w-4 h-4 px-1 rounded-full text-[10px] leading-4 bg-[var(--status-danger)] text-[var(--bg-canvas)] tabular-nums">
+            <span className="absolute top-1.5 right-6 min-w-4 h-4 px-1 rounded-full text-[10px] leading-4 bg-[var(--status-danger)] text-[var(--accent-fg)] tabular-nums">
               {pendingApprovals.length}
             </span>
           )}

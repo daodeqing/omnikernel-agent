@@ -102,8 +102,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const diffBadgeCount = (stream.gitDiff?.files.length ?? 0) + stream.checkpoints.length;
   const inspectorBadgeCount = stream.artifacts.length + stream.plans.length + diffBadgeCount;
   const turnCount = useMemo(
-    () =>
-      stream.ancestryChain.filter((m) => m.role === 'user' || m.role === 'assistant').length,
+    () => stream.ancestryChain.filter((m) => m.role === 'user').length,
     [stream.ancestryChain],
   );
 
@@ -370,7 +369,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           <div className="flex justify-end gap-2">
             <button
               type="submit"
-              className="px-4 py-1.5 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--bg-canvas)] text-xs font-medium cursor-pointer"
+              className="px-4 py-1.5 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium cursor-pointer"
             >
               {t.auth.submitBtn}
             </button>
@@ -395,6 +394,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           messages={stream.ancestryChain}
           streamingText={stream.sessionLive.text}
           isRunning={stream.isRunning}
+          activeModelId={boot.activeSession?.model_id || boot.settings.modelRouting.chat?.modelId || ''}
+          todaySpendUsd={boot.budget.todaySpendUsd}
           onSendMessage={async (text) => {
             await stream.handleSend(stream.isRunning ? 'inject' : 'normal', text);
           }}
@@ -476,6 +477,22 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     stream.setFilesRefreshSignal((n) => n + 1);
   };
 
+  const handleCiteFile = (filePath: string) => {
+    const citation = `@${filePath} `;
+    const cur = stream.composerText;
+    const next = cur ? (cur.endsWith(' ') || cur.endsWith('\n') ? `${cur}${citation}` : `${cur} ${citation}`) : citation;
+    stream.handleComposerChange(next);
+  };
+
+  const fullWorkspacePath = boot.activeSession?.worktree_path || boot.activeSpace?.workspace_path || '';
+  const workspaceBasename =
+    fullWorkspacePath
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '')
+      .split('/')
+      .filter(Boolean)
+      .pop() || '';
+
   const activePermissionMode =
     boot.activeSession?.permission_mode ?? boot.settings.defaultPermissionMode;
   const activeModelId =
@@ -556,6 +573,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     onTogglePlanStepStatus: handlePlanStepStatus,
     onApprovePlan: handlePlanApprove,
     onUnbindWorktree: handleUnbindWorktree,
+    onCiteFile: handleCiteFile,
     filesRefreshSignal: stream.filesRefreshSignal,
   };
 
@@ -607,6 +625,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
       {uiMode === 'visual' ? (
         <VisualCanvasView
+          sessionId={boot.activeSessionId}
           visualRailOpen={visualRailOpen}
           onCloseRail={() => setVisualRailOpen(false)}
           sessionApprovals={sessionApprovals}
@@ -793,9 +812,14 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                     <span className="font-medium text-[var(--fg-primary)] truncate">
                       {localizeDefaultName(boot.activeSession?.title ?? 'Main Session', locale)}
                     </span>
-                    <span className="text-[11px] omni-mono text-[var(--fg-muted)] hidden min-[760px]:inline truncate">
-                      {boot.activeSession?.worktree_path || boot.activeSpace?.workspace_path}
-                    </span>
+                    {workspaceBasename && (
+                      <span
+                        title={fullWorkspacePath}
+                        className="text-[11px] omni-mono text-[var(--fg-muted)] hidden min-[760px]:inline truncate px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+                      >
+                        {workspaceBasename}
+                      </span>
+                    )}
                   </div>
                   <span className="text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
                     {turnCount} {t.chat.turnsUnit}
@@ -816,6 +840,11 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   coldStart={boot.coldStart}
                   errorBanner={boot.errorBanner}
                   hasRetryAction={Boolean(stream.lastRetryPayload)}
+                  inspectorShowingPlan={rightInspectorOpen && rightTab === 'plan'}
+                  onJumpToInspectorPlan={() => {
+                    setRightTab('plan');
+                    setRightInspectorOpen(true);
+                  }}
                   onDismissError={() => boot.setErrorBanner(null)}
                   onRetryLast={stream.handleRetryLast}
                   onDismissOnboarding={() => boot.setOnboardingDismissed(true)}
@@ -835,6 +864,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                 />
 
                 <DualComposer
+                  sessionId={boot.activeSessionId}
                   value={stream.composerText}
                   onChange={stream.handleComposerChange}
                   attachments={stream.composerAttachments}

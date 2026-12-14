@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
+  Copy,
   FlaskConical,
   GitFork,
   Plus,
@@ -7,6 +9,7 @@ import {
   RefreshCw,
   Save,
   ScrollText,
+  Search,
   Server,
   Settings,
   ShieldCheck,
@@ -48,6 +51,7 @@ export interface GatewaySettingsProps {
 }
 
 type SettingsTab = 'providers' | 'routing' | 'safety' | 'diagnostics';
+type LogLevelFilter = 'ALL' | 'INFO' | 'WARN' | 'ERROR';
 
 export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   open,
@@ -79,6 +83,9 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [logsLoading, setLogsLoading] = useState(false);
   const [daemonLogPath, setDaemonLogPath] = useState('');
   const [daemonLogs, setDaemonLogs] = useState<string[]>([]);
+  const [logLevelFilter, setLogLevelFilter] = useState<LogLevelFilter>('ALL');
+  const [logQuery, setLogQuery] = useState('');
+  const [logsCopied, setLogsCopied] = useState(false);
 
   const prevOpenRef = useRef(false);
 
@@ -712,70 +719,163 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             )}
 
             {/* Tab 4: Logs */}
-            {activeTab === 'diagnostics' && (
-              <section className="space-y-3" data-settings-panel="diagnostics">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-xs font-semibold text-[var(--fg-primary)] flex items-center gap-1.5">
-                      <ScrollText className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-                      <span>{t.settings.logsHeading}</span>
-                    </h3>
-                    {daemonLogPath && (
-                      <p className="text-[11px] omni-mono text-[var(--fg-muted)] mt-0.5 truncate">
-                        {daemonLogPath}
-                      </p>
-                    )}
-                  </div>
+            {activeTab === 'diagnostics' &&
+              (() => {
+                const filteredLogs = daemonLogs.filter((line) => {
+                  if (
+                    logLevelFilter !== 'ALL' &&
+                    !line.toUpperCase().includes(logLevelFilter)
+                  ) {
+                    return false;
+                  }
+                  const q = logQuery.trim().toLowerCase();
+                  if (q && !line.toLowerCase().includes(q)) {
+                    return false;
+                  }
+                  return true;
+                });
+                const logBasename = daemonLogPath
+                  ? daemonLogPath.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'daemon.log'
+                  : 'daemon.log';
 
-                  <button
-                    type="button"
-                    disabled={logsLoading}
-                    onClick={() => void loadLogs()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${logsLoading ? 'animate-spin' : ''}`}
-                      strokeWidth={1.5}
-                    />
-                    <span>{t.settings.logsRefresh}</span>
-                  </button>
-                </div>
+                const handleCopyLogs = async () => {
+                  try {
+                    await navigator.clipboard.writeText(filteredLogs.join('\n'));
+                    setLogsCopied(true);
+                    window.setTimeout(() => setLogsCopied(false), 1600);
+                  } catch {
+                    // ignore clipboard restrictions
+                  }
+                };
 
-                <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[11px] omni-mono">
-                  {logsLoading && daemonLogs.length === 0 ? (
-                    <div className="text-[var(--fg-muted)] py-6 text-center">
-                      {t.settings.logsLoading}
+                return (
+                  <section className="space-y-3" data-settings-panel="diagnostics">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <ScrollText className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+                        <h3 className="text-xs font-semibold text-[var(--fg-primary)]">
+                          {t.settings.logsHeading}
+                        </h3>
+                        {daemonLogPath && (
+                          <span
+                            title={daemonLogPath}
+                            className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10px] omni-mono text-[var(--fg-muted)] truncate"
+                          >
+                            {logBasename}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={filteredLogs.length === 0}
+                          onClick={() => void handleCopyLogs()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-45 cursor-pointer"
+                        >
+                          {logsCopied ? (
+                            <Check className="w-3.5 h-3.5 text-[var(--status-ok)]" strokeWidth={1.5} />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          )}
+                          <span>{logsCopied ? t.settings.logsCopiedBtn : t.settings.logsCopyBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={logsLoading}
+                          onClick={() => void loadLogs()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${logsLoading ? 'animate-spin' : ''}`}
+                            strokeWidth={1.5}
+                          />
+                          <span>{t.settings.logsRefresh}</span>
+                        </button>
+                      </div>
                     </div>
-                  ) : daemonLogs.length === 0 ? (
-                    <div className="text-[var(--fg-muted)] py-6 text-center">
-                      {t.settings.logsEmpty}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1 p-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px]">
+                        {(['ALL', 'INFO', 'WARN', 'ERROR'] as const).map((lvl) => (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() => setLogLevelFilter(lvl)}
+                            className={`px-2 py-0.5 rounded-[4px] cursor-pointer transition-colors ${
+                              logLevelFilter === lvl
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-medium'
+                                : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                            }`}
+                          >
+                            {lvl === 'ALL' ? t.settings.logsFilterAll : lvl}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="relative flex-1 min-w-[180px]">
+                        <Search
+                          className="w-3.5 h-3.5 text-[var(--fg-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                          strokeWidth={1.5}
+                        />
+                        <input
+                          type="text"
+                          value={logQuery}
+                          onChange={(e) => setLogQuery(e.target.value)}
+                          placeholder={t.settings.logsSearchPlaceholder}
+                          className="w-full h-7 pl-7 pr-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </div>
                     </div>
-                  ) : (
-                    <pre className="max-h-72 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--fg-primary)] m-0">
-                      {daemonLogs.join('\n')}
-                    </pre>
-                  )}
-                </div>
-              </section>
-            )}
+
+                    <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[11px] omni-mono">
+                      {logsLoading && daemonLogs.length === 0 ? (
+                        <div className="text-[var(--fg-muted)] py-6 text-center">
+                          {t.settings.logsLoading}
+                        </div>
+                      ) : filteredLogs.length === 0 ? (
+                        <div className="text-[var(--fg-muted)] py-6 text-center">
+                          {t.settings.logsEmpty}
+                        </div>
+                      ) : (
+                        <pre className="max-h-72 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--fg-primary)] m-0">
+                          {filteredLogs.join('\n')}
+                        </pre>
+                      )}
+                    </div>
+                  </section>
+                );
+              })()}
           </div>
 
           <div className="px-5 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-end gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-            >
-              {t.common.cancel}
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--bg-canvas)] hover:opacity-95 disabled:opacity-50 cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" strokeWidth={1.5} />
-              <span>{saving ? t.settings.saving : t.settings.saveAndApply}</span>
-            </button>
+            {activeTab === 'diagnostics' ? (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] hover:border-[var(--accent)] cursor-pointer"
+              >
+                {t.common.close}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-3.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                >
+                  {t.common.cancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>{saving ? t.settings.saving : t.settings.saveAndApply}</span>
+                </button>
+              </>
+            )}
           </div>
         </form>
       </div>

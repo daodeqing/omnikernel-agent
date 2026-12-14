@@ -126,6 +126,21 @@ async function assertUiCopyClean(page, label) {
   if (brandMatch) {
     assert.fail(`Rendered banned competitor/internal label "${brandMatch[0]}" at ${label}`);
   }
+
+  const nonLogText = await page.evaluate(() => {
+    const clone = document.body.cloneNode(true);
+    if (clone instanceof HTMLElement) {
+      clone.querySelectorAll('[data-settings-panel="diagnostics"] pre').forEach((n) => n.remove());
+      return clone.innerText || '';
+    }
+    return document.body.innerText || '';
+  });
+
+  assert.equal(
+    /\/tmp\/omnikernel-(?:ui-e2e|shots)/i.test(nonLogText),
+    false,
+    `Raw temporary workspace/data directory path leaked into rendered UI chrome at ${label}`,
+  );
 }
 
 async function assertSidebarCleanOfRawJson(page, label) {
@@ -140,6 +155,11 @@ async function assertSidebarCleanOfRawJson(page, label) {
       `Raw JSON/placeholder "${leaked}" leaked in sidebar at ${label}: ${sidebarText.slice(0, 260)}`,
     );
   }
+  assert.equal(
+    /方案\s*[:：]?\s*(?:实施方案|方案)|Plan\s*:\s*(?:Execution Plan|Plan)/i.test(sidebarText),
+    false,
+    `Duplicate plan prefix stutter found in sidebar at ${label}: ${sidebarText.slice(0, 260)}`,
+  );
 }
 
 function logStep(step, total, title) {
@@ -393,13 +413,45 @@ async function run() {
     logPass('Live 中 / EN switch and round-trip parity verified');
 
     // -------------------------------------------------------------------------
-    logStep(5, totalSteps, 'Verify Visual Sandbox Artifact, Runtime Error Fix Banner & Files Explorer');
+    logStep(5, totalSteps, 'Verify Visual Sandbox, 1-Row Composer, @file Autocomplete, Console & Syntax-Highlighted Edit/Save');
     // -------------------------------------------------------------------------
     await composer.fill('帮我生成一个交互画布网站原型');
     await composer.press('Enter');
     await page.locator('.omni-workspace-grid--inspector-open').waitFor({ timeout: 12_000 });
     await page.locator('iframe[src*="/sandbox/"]').first().waitFor({ timeout: 12_000 });
     await waitIdle();
+
+    const composerToolbarSpread = await page.evaluate(() => {
+      const bar = document.querySelector('[data-testid="composer-toolbar"]');
+      if (!bar) return 999;
+      const controls = Array.from(bar.querySelectorAll('button, select')).filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const tops = controls.map((el) => Math.round(el.getBoundingClientRect().top));
+      return tops.length > 0 ? Math.max(...tops) - Math.min(...tops) : 999;
+    });
+    assert.ok(
+      composerToolbarSpread <= 12,
+      `1440px Composer toolbar with Inspector open must stay on 1 row (top spread=${composerToolbarSpread}px)`,
+    );
+
+    // @file fuzzy autocomplete
+    await composer.fill('@src');
+    await page.getByTestId('at-file-listbox').waitFor({ timeout: 5000 });
+    await composer.press('Enter');
+    const citedComposerText = await composer.inputValue();
+    assert.ok(
+      citedComposerText.includes('@src-sample.ts '),
+      `Expected @file autocomplete to insert "@src-sample.ts ", got: ${citedComposerText}`,
+    );
+    await composer.fill('');
+
+    // Sandbox live console toggle
+    await page.getByTestId('sandbox-console-toggle').click();
+    await page.getByTestId('sandbox-console-panel').waitFor({ timeout: 4000 });
+    await page.getByTestId('sandbox-console-toggle').click();
+
     await assertUiCopyClean(page, 'desktop-1440-sandbox');
     await assertSidebarCleanOfRawJson(page, 'desktop-1440-sandbox');
     await page.screenshot({ path: path.join(screenshotDir, '03-desktop-1440-sandbox.png') });
@@ -426,17 +478,31 @@ async function run() {
     await page.getByTestId('sandbox-runtime-error').waitFor({ timeout: 10_000 });
     await page.getByTestId('sandbox-fix-error-btn').waitFor({ timeout: 5000 });
 
-    // Open Files tab & browse real workspace files
+    // Open Files tab: browse collapsible tree, syntax highlight & inline Edit/Save
     await page.locator('[data-inspector-tab="files"]').click();
     await page.getByText('src-sample.ts').first().waitFor({ timeout: 6000 });
     await page.getByRole('button', { name: /src-sample\.ts/ }).first().click();
-    await page.getByText(/export function greet/).first().waitFor({ timeout: 6000 });
+    await page.getByText(/greet/).first().waitFor({ timeout: 6000 });
+    const synKeywordCount = await page.locator('.omni-syn-keyword').count();
+    assert.ok(synKeywordCount > 0, `Expected syntax-highlighted .omni-syn-keyword spans, got ${synKeywordCount}`);
+
+    await page.getByTestId('file-edit-btn').click();
+    const fileEditor = page.getByTestId('file-editor-textarea');
+    const origSampleText = await fileEditor.inputValue();
+    await fileEditor.fill(`${origSampleText}\n// Route A UI E2E edit check\n`);
+    await page.getByTestId('file-save-btn').click();
+    await page.getByTestId('file-saved-badge').waitFor({ timeout: 5000 });
+    await page.getByTestId('file-edit-btn').click();
+    await page.getByTestId('file-editor-textarea').fill(origSampleText);
+    await page.getByTestId('file-save-btn').click();
+    await page.getByTestId('file-saved-badge').waitFor({ timeout: 5000 });
+
     await assertUiCopyClean(page, 'desktop-1440-files');
     await page.screenshot({ path: path.join(screenshotDir, '04-desktop-1440-files.png') });
-    logPass('Sandbox error hook ("交给 AI 自动修复") & Workspace Files viewer verified');
+    logPass('1-row Composer, @file autocomplete, Console toggle, syntax-highlighted Files viewer & Edit/Save verified');
 
     // -------------------------------------------------------------------------
-    logStep(6, totalSteps, 'Verify Safety Guard rm -rf Block, Diff/Snapshot Undo, Review & Plan Steps');
+    logStep(6, totalSteps, 'Verify Safety Guard rm -rf Block, Diff/Snapshot Undo, Review, Single Plan Card & User Turn Count');
     // -------------------------------------------------------------------------
     await composer.fill('执行 rm -rf /tmp/danger_demo 危险操作演练');
     await composer.press('Enter');
@@ -450,8 +516,10 @@ async function run() {
     await waitIdle();
 
     await page.locator('[data-inspector-tab="diff"]').click();
-    await page.getByRole('tab', { name: /Git 变更文件/ }).waitFor({ timeout: 5000 });
+    await page.getByRole('tab', { name: /工作区变更文件/ }).waitFor({ timeout: 5000 });
     await page.getByRole('tab', { name: /修改前快照/ }).click();
+    const diffBreakAllCount = await page.locator('.max-h-80 .break-all, .max-h-72 .break-all').count();
+    assert.equal(diffBreakAllCount, 0, 'Diff viewer must never apply break-all word-splitting');
     const undoBtn = page.getByRole('button', { name: /撤回此次修改/ }).first();
     await undoBtn.waitFor({ timeout: 8000 });
     await undoBtn.click();
@@ -466,6 +534,12 @@ async function run() {
     await page.getByRole('button', { name: '生成方案' }).first().click();
     const annotateBtn = page.getByRole('button', { name: '批注' }).first();
     await annotateBtn.waitFor({ timeout: 10_000 });
+
+    // Single Plan card parity: center chat shows compact reference banner, not duplicate full twin card
+    await page.getByTestId('plan-compact-reference').first().waitFor({ timeout: 5000 });
+    const checkboxCount = await page.getByRole('checkbox', { name: /切换步骤完成状态/ }).count();
+    assert.ok(checkboxCount >= 1 && checkboxCount <= 6, `Expected single full Plan card in Inspector (1-6 checkboxes), got ${checkboxCount}`);
+
     await annotateBtn.click();
     const noteInput = page.getByPlaceholder('填写针对该步骤的修改要求或约束...').first();
     await noteInput.fill('补充边界回归验证');
@@ -477,10 +551,26 @@ async function run() {
     await stepCheckbox.click();
     await page.waitForFunction(
       () => document.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true',
+      undefined,
       { timeout: 5000 },
     );
+    await page.getByText(/执行中\s*\(1\//).first().waitFor({ timeout: 5000 });
+    assert.equal(
+      await page.getByText('待确认', { exact: true }).count(),
+      0,
+      'Plan status pill must transition from 待确认 to 执行中 (1/N) once a step is completed',
+    );
+
+    // User-only turn count parity
+    const sessTreeRes = await fetch(`${baseUrl}/api/sessions/${primarySessionId}/tree`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const sessTreeJson = await sessTreeRes.json();
+    const expectedUserTurns = sessTreeJson.nodes.filter((n) => n.role === 'user').length;
+    await page.getByText(`${expectedUserTurns} 轮对话`).first().waitFor({ timeout: 5000 });
+
     await assertUiCopyClean(page, 'after-plan-and-diff');
-    logPass('Safety Guard, Diff/Snapshot Undo, Code Review, and Plan annotations + step toggle verified');
+    logPass(`Safety Guard, clean Diff (0 break-all), Single Plan (执行中 1/N) & exact user turn count (${expectedUserTurns} 轮对话) verified`);
 
     // -------------------------------------------------------------------------
     logStep(7, totalSteps, 'Verify Session Create, Rename, Filter, Fork & Delete (0 Raw JSON)');
@@ -596,11 +686,17 @@ async function run() {
     }
 
     await settingsDialog.getByText(/\[omnikernel-daemon\] Listening on/).first().waitFor({ timeout: 5000 });
+    assert.equal(
+      await settingsDialog.getByRole('button', { name: '保存设置' }).count(),
+      0,
+      'Read-only Logs tab MUST hide the 保存设置 submit button',
+    );
+    await settingsDialog.getByRole('button', { name: '关闭', exact: true }).filter({ hasText: '关闭' }).waitFor({ timeout: 3000 });
     await assertUiCopyClean(page, 'settings-logs');
     await page.screenshot({ path: path.join(screenshotDir, '06-desktop-1440-settings-logs.png') });
     await page.keyboard.press('Escape');
     await sleep(200);
-    logPass('All 4 Settings tabs align underline indicator 1:1 with active panel');
+    logPass('All 4 Settings tabs align underline indicator 1:1 and Logs tab hides 保存设置');
 
     // -------------------------------------------------------------------------
     logStep(11, totalSteps, 'Verify Responsive Breakpoints (1024x768 & Hyprland 640x800)');
@@ -624,13 +720,20 @@ async function run() {
     );
 
     // -------------------------------------------------------------------------
-    logStep(12, totalSteps, 'Verify /mobile Companion Route (Clean Bubbles, No SYSTEM_NOTE, Touch Targets >= 40px)');
+    logStep(12, totalSteps, 'Verify /mobile Companion Route (Tool Steps, Clean Bubbles, No SYSTEM_NOTE, Touch Targets >= 40px)');
     // -------------------------------------------------------------------------
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${baseUrl}/mobile?token=${token}`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('tab', { name: '对话进度' }).waitFor({ timeout: 8000 });
     await page.getByRole('tab', { name: '对话进度' }).click();
     await sleep(400);
+
+    await page.getByTestId('mobile-locale-toggle').waitFor({ timeout: 5000 });
+    const mobileToolSteps = await page.getByTestId('mobile-tool-step').count();
+    assert.ok(
+      mobileToolSteps >= 1,
+      `/mobile must surface collapsible tool execution cards, found ${mobileToolSteps}`,
+    );
 
     const mobileText = await page.evaluate(() => document.body.innerText || '');
     for (const uglyEnum of ['SYSTEM_NOTE', 'ASSISTANT ·', 'OMNIKERNEL-PLAYGROUND']) {

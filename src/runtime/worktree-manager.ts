@@ -576,20 +576,64 @@ export class WorktreeManager {
       }
     }
 
+    const baseDirtyStatus = await runGit(baseRepoDir, ['status', '--porcelain']);
+    if (baseDirtyStatus.length > 0) {
+      throw new Error(
+        'Main repository has uncommitted changes; commit or stash them before merging worktree.',
+      );
+    }
+
     const dirtyStatus = await runGit(target.worktreePath, ['status', '--porcelain']);
     let committedWorktreeChanges = false;
     if (dirtyStatus.length > 0) {
-      await runGit(target.worktreePath, ['add', '-A']);
-      await runGit(target.worktreePath, [
-        '-c',
-        'user.name=OmniKernel Agent',
-        '-c',
-        'user.email=agent@omnikernel.local',
-        'commit',
-        '-m',
-        commitMessage?.trim() || `Worktree changes (${target.branchName})`,
+      const candidateFilesRaw = await runGit(target.worktreePath, [
+        'ls-files',
+        '--modified',
+        '--deleted',
+        '--others',
+        '--exclude-standard',
       ]);
-      committedWorktreeChanges = true;
+      const safePaths = candidateFilesRaw
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((relPath) => {
+          if (!relPath) return false;
+          const norm = relPath.replace(/\\/g, '/');
+          const base = path.posix.basename(norm);
+          if (base === '.env' || base.startsWith('.env.') || base.endsWith('.secret')) {
+            return false;
+          }
+          if (norm === 'node_modules' || norm.startsWith('node_modules/') || norm.includes('/node_modules/')) {
+            return false;
+          }
+          return true;
+        });
+
+      if (safePaths.length > 0) {
+        await runGit(target.worktreePath, ['add', '-A', '--', ...safePaths]);
+      }
+      const afterExcludeDirty = await runGit(target.worktreePath, [
+        'diff',
+        '--cached',
+        '--name-only',
+      ]);
+      if (afterExcludeDirty.length > 0) {
+        const existingName = await runGit(target.worktreePath, ['config', 'user.name']).catch(
+          () => '',
+        );
+        const existingEmail = await runGit(target.worktreePath, ['config', 'user.email']).catch(
+          () => '',
+        );
+        const commitArgs = [
+          ...(existingName ? [] : ['-c', 'user.name=OmniKernel Agent']),
+          ...(existingEmail ? [] : ['-c', 'user.email=agent@omnikernel.local']),
+          'commit',
+          '-m',
+          commitMessage?.trim() || `Worktree changes (${target.branchName})`,
+        ];
+        await runGit(target.worktreePath, commitArgs);
+        committedWorktreeChanges = true;
+      }
     }
 
     const aheadCountRaw = await runGit(baseRepoDir, [
@@ -609,17 +653,19 @@ export class WorktreeManager {
       };
     }
 
-    const currentBaseBranch = await runGit(baseRepoDir, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    if (currentBaseBranch !== target.baseBranch && target.baseBranch && target.baseBranch !== 'HEAD') {
+    const originalBaseBranch = await runGit(baseRepoDir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    let switchedBranch = false;
+    if (originalBaseBranch !== target.baseBranch && target.baseBranch && target.baseBranch !== 'HEAD') {
       await runGit(baseRepoDir, ['checkout', target.baseBranch]);
+      switchedBranch = true;
     }
 
     try {
+      const existingName = await runGit(baseRepoDir, ['config', 'user.name']).catch(() => '');
+      const existingEmail = await runGit(baseRepoDir, ['config', 'user.email']).catch(() => '');
       await runGit(baseRepoDir, [
-        '-c',
-        'user.name=OmniKernel Agent',
-        '-c',
-        'user.email=agent@omnikernel.local',
+        ...(existingName ? [] : ['-c', 'user.name=OmniKernel Agent']),
+        ...(existingEmail ? [] : ['-c', 'user.email=agent@omnikernel.local']),
         'merge',
         '--no-ff',
         target.branchName,
@@ -628,6 +674,9 @@ export class WorktreeManager {
       ]);
     } catch (err) {
       await runGit(baseRepoDir, ['merge', '--abort']).catch(() => '');
+      if (switchedBranch && originalBaseBranch && originalBaseBranch !== 'HEAD') {
+        await runGit(baseRepoDir, ['checkout', originalBaseBranch]).catch(() => '');
+      }
       throw new Error(
         `Git merge conflict merging ${target.branchName} into ${target.baseBranch}: ${
           err instanceof Error ? err.message : String(err)

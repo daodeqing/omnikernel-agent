@@ -57,13 +57,21 @@ function isMeaningfulTreeNode(node: MessageRecord): boolean {
   return node.role === 'user' || node.role === 'assistant';
 }
 
+function stripPlanPrefix(raw: string): string {
+  return raw
+    .replace(/^(?:实施方案|执行方案|方案|Execution Plan|Plan)\s*[:：]\s*/i, '')
+    .replace(/^(?:实施方案|执行方案|方案|Execution Plan|Plan)\s*[:：]\s*/i, '')
+    .trim();
+}
+
 function formatTreeNodeLabel(node: MessageRecord, locale: AppLocale, planPrefix: string): string {
   const trimmed = (node.content || '').trim();
   if (node.role === 'plan') {
     try {
       const parsed = JSON.parse(trimmed) as { title?: unknown };
       if (typeof parsed?.title === 'string' && parsed.title.trim()) {
-        return `${planPrefix}：${parsed.title.trim()}`;
+        const cleaned = stripPlanPrefix(parsed.title);
+        return cleaned || planPrefix;
       }
     } catch {
       // ignore parse failure
@@ -90,8 +98,10 @@ function localizePreview(preview: string | undefined, locale: AppLocale, planWor
   if (trimmed.startsWith('{') && (trimmed.includes('"id"') || trimmed.includes('"artifactId"') || trimmed.includes('"activated"'))) {
     return undefined;
   }
-  if (trimmed.startsWith('方案：') && locale === 'en') {
-    return `${planWord}: ${trimmed.slice(3)}`;
+  if (/^(?:方案|实施方案|Plan|Execution Plan)\s*[:：]/i.test(trimmed)) {
+    const cleaned = stripPlanPrefix(trimmed);
+    const sep = locale === 'en' ? ': ' : '：';
+    return cleaned ? `${planWord}${sep}${cleaned}` : planWord;
   }
   return trimmed;
 }

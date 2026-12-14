@@ -727,6 +727,52 @@ async function startOpenAiWireServer() {
         return;
       }
 
+      if (lastUserContent.includes('[SAFE_READ_PATH:')) {
+        const match = /\[SAFE_READ_PATH:([^\]]+)\]/.exec(lastUserContent);
+        const targetPath = match ? match[1] : '/etc/passwd';
+        if (toolMsgsAfterUser.length === 0) {
+          await respondToolCall({
+            id: 'call_safe_read',
+            name: 'read_file',
+            arguments: { path: targetPath },
+          });
+          return;
+        }
+        await respondText(`READ_RESULT=${String(lastToolMsg?.content || '')}`);
+        return;
+      }
+
+      if (lastUserContent.includes('[SAFE_SHELL_CMD:')) {
+        const match = /\[SAFE_SHELL_CMD:([^\]]+)\]/.exec(lastUserContent);
+        const cmd = match ? match[1] : 'echo fallback';
+        if (toolMsgsAfterUser.length === 0) {
+          await respondToolCall({
+            id: 'call_safe_shell',
+            name: 'run_shell',
+            arguments: { command: cmd },
+          });
+          return;
+        }
+        await respondText(`SHELL_RESULT=${String(lastToolMsg?.content || '')}`);
+        return;
+      }
+
+      if (lastUserContent.includes('[COMPACT_TURN_WRITE]')) {
+        if (toolMsgsAfterUser.length === 0) {
+          await respondToolCall({
+            id: 'call_compact_write',
+            name: 'write_file',
+            arguments: {
+              path: 'compact-note.txt',
+              content: `LONG_TOOL_PAYLOAD_${'X'.repeat(3000)}\n`,
+            },
+          });
+          return;
+        }
+        await respondText('Compact turn file written.');
+        return;
+      }
+
       await respondText(`OpenAI Wire Echo (${model}): ${lastUserContent.slice(0, 80)}`);
       return;
     }
@@ -1130,7 +1176,14 @@ async function runHardcoreVerification() {
     assert.equal(anthropicWire.headerErrors.length, 0, `Anthropic header violations: ${anthropicWire.headerErrors.join('; ')}`);
     const antPostReqs = anthropicWire.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/messages'));
     assert.ok(antPostReqs.length >= 2, `Expected >= 2 POST /messages requests for tool_use->tool_result, got ${antPostReqs.length}`);
-    assert.ok(typeof antPostReqs[0].body.system === 'string' && antPostReqs[0].body.system.length > 0, 'Anthropic body.system must be extracted string');
+    assert.ok(
+      Array.isArray(antPostReqs[0].body.system) &&
+        antPostReqs[0].body.system.length > 0 &&
+        antPostReqs[0].body.system[0]?.type === 'text' &&
+        String(antPostReqs[0].body.system[0]?.text || '').length > 0 &&
+        antPostReqs[0].body.system[0]?.cache_control?.type === 'ephemeral',
+      'Anthropic body.system must use cache_control ephemeral content block array',
+    );
     assert.ok(Array.isArray(antPostReqs[0].body.tools) && antPostReqs[0].body.tools.every((t) => t.input_schema && !t.parameters), 'Anthropic tools must use input_schema');
     assert.ok(
       antPostReqs[1].body.messages.some(
@@ -1984,7 +2037,444 @@ async function runHardcoreVerification() {
     );
     logPass('visionHelper pre-route forwarded genuine multimodal image_url array payload');
 
-    console.log('\nALL HARDCORE VERIFICATION GATES & WAVES (GATE 0 + WAVE 1 + WAVE 2 + WAVE 3 + WAVE 4) PASSED!');
+    // =========================================================================
+    // Wave 5: Route A Hardening (SafetyGuard 3-Tier, Cache Control, Compaction, LSP, ACP, Capabilities, Worktree Dirty Abort)
+    // =========================================================================
+    logHeader('Wave 5: Route A Engineering Honesty, Security & Core Reliability');
+
+    // 5a: SafetyGuard real hardening (read_file outside workspace, sensitive credential block in auto, shell comment bypass block, 3-tier run_shell)
+    const outsideSecretPath = path.join(tempRoot, 'outside-secret.txt');
+    fs.writeFileSync(outsideSecretPath, 'OUTSIDE_SECRET_DO_NOT_READ\n', 'utf8');
+
+    const safeWsSess = (
+      await apiJson(baseUrl, '/api/sessions', {
+        token,
+        method: 'POST',
+        body: { title: 'Wave5 Safety Workspace', permissionMode: 'workspace', modelId: 'wire-openai/gpt-wire-test' },
+      })
+    ).json;
+    const safeWsConn = await connectWs(
+      `ws://127.0.0.1:${started.port}/ws?token=${token}&sessionId=${safeWsSess.id}&lastSeq=0`,
+    );
+
+    await apiJson(baseUrl, `/api/sessions/${safeWsSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: `[SAFE_READ_PATH:${outsideSecretPath}] read outside workspace` },
+    });
+    const outReadAppEv = await safeWsConn.waitForEvent(
+      (e) => e.type === 'approval.requested' && e.payload?.approval?.tool_name === 'read_file',
+      8000,
+      'read_file outside approval',
+    );
+    await apiJson(baseUrl, `/api/approvals/${outReadAppEv.payload.approval.id}/decide`, {
+      token,
+      method: 'POST',
+      body: { decision: 'rejected', note: 'Block outside read in workspace mode' },
+    });
+    await safeWsConn.waitForEvent((e) => e.type === 'run.finished', 8000, 'outside read finish');
+    const safeWsTree1 = (await apiJson(baseUrl, `/api/sessions/${safeWsSess.id}/tree`, { token })).json;
+    assert.equal(
+      safeWsTree1.nodes.some((n) => String(n.content || '').includes('OUTSIDE_SECRET_DO_NOT_READ')),
+      false,
+      'Rejected outside read_file must never expose outside secret contents',
+    );
+
+    // Shell comment + workspace-mention bypass attempt
+    const finBeforeBypass = safeWsConn.events.filter((e) => e.type === 'run.finished').length;
+    await apiJson(baseUrl, `/api/sessions/${safeWsSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: `[SAFE_SHELL_CMD:chmod 777 /etc/hosts # ${workspaceDir}] shell bypass probe` },
+    });
+    const bypassAppEv = await safeWsConn.waitForEvent(
+      (e) =>
+        e.type === 'approval.requested' &&
+        e.payload?.approval?.tool_name === 'run_shell' &&
+        String(e.payload?.approval?.args_json || '').includes('chmod 777'),
+      8000,
+      'shell bypass approval',
+    );
+    await apiJson(baseUrl, `/api/approvals/${bypassAppEv.payload.approval.id}/decide`, {
+      token,
+      method: 'POST',
+      body: { decision: 'rejected', note: 'Block chmod /etc/hosts despite # workspace comment' },
+    });
+    await waitFor(
+      () => safeWsConn.events.filter((e) => e.type === 'run.finished').length > finBeforeBypass,
+      { timeoutMs: 8000, label: 'bypass probe run.finished' },
+    );
+
+    // 3-tier run_shell test: `mkdir -p tier-dir-probe` blocked (approval) in workspace, auto-allowed in auto mode
+    const wsShellFinBefore = safeWsConn.events.filter((e) => e.type === 'run.finished').length;
+    await apiJson(baseUrl, `/api/sessions/${safeWsSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: `[SAFE_SHELL_CMD:mkdir -p tier-ws-dir] tier check workspace` },
+    });
+    const wsShellAppEv = await safeWsConn.waitForEvent(
+      (e) =>
+        e.type === 'approval.requested' &&
+        e.payload?.approval?.tool_name === 'run_shell' &&
+        String(e.payload?.approval?.args_json || '').includes('tier-ws-dir'),
+      8000,
+      'workspace mode mkdir approval',
+    );
+    await apiJson(baseUrl, `/api/approvals/${wsShellAppEv.payload.approval.id}/decide`, {
+      token,
+      method: 'POST',
+      body: { decision: 'rejected', note: 'Expect approval prompt in workspace mode' },
+    });
+    await waitFor(
+      () => safeWsConn.events.filter((e) => e.type === 'run.finished').length > wsShellFinBefore,
+      { timeoutMs: 8000, label: 'workspace mkdir finish' },
+    );
+    assert.equal(fs.existsSync(path.join(workspaceDir, 'tier-ws-dir')), false);
+    await safeWsConn.close();
+
+    // Auto mode: runs `mkdir -p tier-auto-dir` without approval, STILL blocks reading daemon-token.secret
+    const autoSess = (
+      await apiJson(baseUrl, '/api/sessions', {
+        token,
+        method: 'POST',
+        body: { title: 'Wave5 Safety Auto', permissionMode: 'auto', modelId: 'wire-openai/gpt-wire-test' },
+      })
+    ).json;
+    const autoWsConn = await connectWs(
+      `ws://127.0.0.1:${started.port}/ws?token=${token}&sessionId=${autoSess.id}&lastSeq=0`,
+    );
+    await apiJson(baseUrl, `/api/sessions/${autoSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: `[SAFE_SHELL_CMD:mkdir -p tier-auto-dir] tier check auto` },
+    });
+    await autoWsConn.waitForEvent((e) => e.type === 'run.finished', 8000, 'auto mode mkdir finish');
+    assert.equal(
+      fs.existsSync(path.join(workspaceDir, 'tier-auto-dir')),
+      true,
+      'auto mode must allow non-destructive workspace mkdir without approval',
+    );
+    fs.rmSync(path.join(workspaceDir, 'tier-auto-dir'), { recursive: true, force: true });
+
+    const tokenSecretPath = path.join(dataDir, 'daemon-token.secret');
+    fs.writeFileSync(tokenSecretPath, 'SECRET_TOKEN_PROBE\n', 'utf8');
+    const autoSecFinBefore = autoWsConn.events.filter((e) => e.type === 'run.finished').length;
+    await apiJson(baseUrl, `/api/sessions/${autoSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: `[SAFE_READ_PATH:${tokenSecretPath}] read daemon secret in auto mode` },
+    });
+    const secAppEv = await autoWsConn.waitForEvent(
+      (e) => e.type === 'approval.requested' && e.payload?.approval?.tool_name === 'read_file',
+      8000,
+      'sensitive credential block in auto mode',
+    );
+    await apiJson(baseUrl, `/api/approvals/${secAppEv.payload.approval.id}/decide`, {
+      token,
+      method: 'POST',
+      body: { decision: 'rejected', note: 'Block sensitive secret even in auto mode' },
+    });
+    await waitFor(
+      () => autoWsConn.events.filter((e) => e.type === 'run.finished').length > autoSecFinBefore,
+      { timeoutMs: 8000, label: 'auto sensitive read finish' },
+    );
+    await autoWsConn.close();
+
+    // Readonly mode: blocks even safe `echo readonly_probe`
+    const roSess = (
+      await apiJson(baseUrl, '/api/sessions', {
+        token,
+        method: 'POST',
+        body: { title: 'Wave5 Readonly', permissionMode: 'readonly', modelId: 'wire-openai/gpt-wire-test' },
+      })
+    ).json;
+    const roWsConn = await connectWs(
+      `ws://127.0.0.1:${started.port}/ws?token=${token}&sessionId=${roSess.id}&lastSeq=0`,
+    );
+    await apiJson(baseUrl, `/api/sessions/${roSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: '[SAFE_SHELL_CMD:echo readonly_probe] check readonly' },
+    });
+    const roAppEv = await roWsConn.waitForEvent(
+      (e) => e.type === 'approval.requested' && e.payload?.approval?.tool_name === 'run_shell',
+      8000,
+      'readonly shell block',
+    );
+    await apiJson(baseUrl, `/api/approvals/${roAppEv.payload.approval.id}/decide`, {
+      token,
+      method: 'POST',
+      body: { decision: 'rejected', note: 'Readonly mode blocks shell commands' },
+    });
+    await roWsConn.waitForEvent((e) => e.type === 'run.finished', 8000, 'readonly finish');
+    await roWsConn.close();
+
+    // 5b: Anthropic Prompt Caching (system + tools + penultimate) & No Silent Fallback
+    const antTools = antPostReqs[0].body.tools;
+    assert.equal(
+      antTools[antTools.length - 1]?.cache_control?.type,
+      'ephemeral',
+      'Anthropic final tool definition must carry ephemeral cache_control breakpoint',
+    );
+    if (antPostReqs[1]?.body?.messages?.length >= 2) {
+      const penult = antPostReqs[1].body.messages[antPostReqs[1].body.messages.length - 2];
+      const lastBlk = Array.isArray(penult?.content) ? penult.content[penult.content.length - 1] : null;
+      assert.equal(
+        lastBlk?.cache_control?.type,
+        'ephemeral',
+        'Anthropic multi-turn penultimate message block must carry ephemeral cache_control',
+      );
+    }
+    const allOutboundModels = [
+      ...openaiWire.requests.filter((r) => r.method === 'POST').map((r) => r.body?.model),
+      ...anthropicWire.requests.filter((r) => r.method === 'POST').map((r) => r.body?.model),
+    ].filter(Boolean);
+    assert.equal(allOutboundModels.includes('gpt-4o'), false, 'GatewayPool must NEVER silently fall back to gpt-4o');
+    assert.equal(
+      allOutboundModels.includes('claude-sonnet-4-20250514'),
+      false,
+      'GatewayPool must NEVER silently fall back to claude-sonnet-4-20250514',
+    );
+
+    const noFbSess = (
+      await apiJson(baseUrl, '/api/sessions', {
+        token,
+        method: 'POST',
+        body: { title: 'No Silent Fallback', modelId: 'unconfigured-gw/nonexistent-model' },
+      })
+    ).json;
+    const gwSaveWithDead = await apiJson(baseUrl, '/api/gateways', {
+      token,
+      method: 'PUT',
+      body: {
+        gateways: [
+          ...gwRes.json.gateways,
+          {
+            id: 'dead-gw',
+            name: 'Unreachable Gateway',
+            baseUrl: 'http://127.0.0.1:1/v1',
+            protocol: 'openai',
+            apiKeys: ['sk-dead'],
+            models: ['only-dead-model'],
+            enabled: true,
+          },
+        ],
+      },
+    });
+    assert.equal(gwSaveWithDead.status, 200);
+    const deadWs = await connectWs(
+      `ws://127.0.0.1:${started.port}/ws?token=${token}&sessionId=${noFbSess.id}&lastSeq=0`,
+    );
+    await apiJson(baseUrl, `/api/sessions/${noFbSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: 'ping dead gateway', modelOverride: 'dead-gw/only-dead-model' },
+    });
+    const deadErr = await deadWs.waitForEvent((e) => e.type === 'run.error', 8000, 'dead gateway error');
+    assert.ok(deadErr, 'Unreachable gateway must surface run.error rather than silently routing to another provider');
+    await deadWs.close();
+    // Restore clean gateways
+    await apiJson(baseUrl, '/api/gateways', {
+      token,
+      method: 'PUT',
+      body: { gateways: gwRes.json.gateways },
+    });
+
+    // 5c: Context Compaction & /compact command
+    const cmpSess = (
+      await apiJson(baseUrl, '/api/sessions', {
+        token,
+        method: 'POST',
+        body: { title: 'Compaction Session', modelId: 'wire-openai/gpt-wire-test' },
+      })
+    ).json;
+    const cmpWs = await connectWs(
+      `ws://127.0.0.1:${started.port}/ws?token=${token}&sessionId=${cmpSess.id}&lastSeq=0`,
+    );
+    await apiJson(baseUrl, `/api/sessions/${cmpSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: '[COMPACT_TURN_WRITE] write long file' },
+    });
+    await cmpWs.waitForEvent((e) => e.type === 'run.finished', 8000, 'compact write turn');
+    const cmpBeforeCmd = cmpWs.events.filter((e) => e.type === 'run.finished').length;
+    await apiJson(baseUrl, `/api/sessions/${cmpSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: '/compact' },
+    });
+    await waitFor(
+      () => cmpWs.events.filter((e) => e.type === 'run.finished').length > cmpBeforeCmd,
+      { timeoutMs: 8000, label: '/compact finish' },
+    );
+    const cmpFollowBefore = cmpWs.events.filter((e) => e.type === 'run.finished').length;
+    await apiJson(baseUrl, `/api/sessions/${cmpSess.id}/send`, {
+      token,
+      method: 'POST',
+      body: { content: 'Continue after compaction' },
+    });
+    await waitFor(
+      () => cmpWs.events.filter((e) => e.type === 'run.finished').length > cmpFollowBefore,
+      { timeoutMs: 8000, label: 'post-compact follow-up finish' },
+    );
+    await cmpWs.close();
+    fs.rmSync(path.join(workspaceDir, 'compact-note.txt'), { force: true });
+
+    // 5d: Incremental TS LanguageService + ambient .d.ts + .json LSP + Honest ACP protocols
+    fs.writeFileSync(
+      path.join(workspaceDir, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: { target: 'ES2022', module: 'ESNext', strict: true, noEmit: true },
+        include: ['./**/*.ts'],
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(workspaceDir, 'env.d.ts'),
+      'declare global {\n  const OMNIKERNEL_AMBIENT_TAG: string;\n}\nexport {};\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(workspaceDir, 'ambient-ok.ts'),
+      'export const activeTag: string = OMNIKERNEL_AMBIENT_TAG;\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(workspaceDir, 'bad-json-check.json'),
+      '{\n  "ok": true,\n  "broken": [1, 2,\n}\n',
+      'utf8',
+    );
+
+    const ambDiag = await apiJson(baseUrl, '/api/lsp/diagnose', {
+      token,
+      method: 'POST',
+      body: { filePath: 'ambient-ok.ts', workspaceDir },
+    });
+    assert.equal(ambDiag.status, 200);
+    assert.equal(
+      ambDiag.json.diagnostics.length,
+      0,
+      `Ambient .d.ts type in tsconfig project must produce 0 errors, got: ${JSON.stringify(ambDiag.json.diagnostics)}`,
+    );
+
+    const jsonDiag = await apiJson(baseUrl, '/api/lsp/diagnose', {
+      token,
+      method: 'POST',
+      body: { filePath: 'bad-json-check.json', workspaceDir },
+    });
+    assert.equal(jsonDiag.status, 200);
+    assert.ok(jsonDiag.json.diagnostics.length >= 1, 'Broken JSON file must return LSP diagnostic');
+    assert.ok(jsonDiag.json.diagnostics[0].line >= 2, 'JSON diagnostic must include accurate line number');
+    await apiJson(baseUrl, '/api/lsp/sleep', { token, method: 'POST', body: {} });
+    for (const f of ['tsconfig.json', 'env.d.ts', 'ambient-ok.ts', 'bad-json-check.json']) {
+      fs.rmSync(path.join(workspaceDir, f), { force: true });
+    }
+
+    const acpRes = await apiJson(baseUrl, '/api/acp/workers', { token });
+    assert.equal(acpRes.status, 200);
+    const claudeWorker = (acpRes.json.workers || acpRes.json).find((w) => w.id === 'acp-claude-code');
+    const codexWorker = (acpRes.json.workers || acpRes.json).find((w) => w.id === 'acp-codex');
+    assert.equal(claudeWorker?.protocol, 'cli', 'acp-claude-code must declare honest cli protocol');
+    assert.equal((claudeWorker?.args || []).includes('--acp'), false, 'claude must NOT pass nonexistent --acp flag');
+    assert.equal(codexWorker?.protocol, 'cli', 'acp-codex must declare honest cli protocol');
+    assert.equal((codexWorker?.args || []).includes('--acp'), false, 'codex must NOT pass nonexistent --acp flag');
+
+    // 5e: Real Capability Toggles + files/search & files/write + Dirty-Main Worktree Abort
+    const disableGuardRes = await apiJson(baseUrl, '/api/genes/safety_guard', {
+      token,
+      method: 'PATCH',
+      body: { enabled: false },
+    });
+    assert.ok(
+      disableGuardRes.status === 400 || disableGuardRes.status === 403 || disableGuardRes.json?.enabled === true,
+      'safety_guard must stay locked ON and refuse disabling',
+    );
+
+    const disableForkRes = await apiJson(baseUrl, '/api/genes/session_fork', {
+      token,
+      method: 'PATCH',
+      body: { enabled: false },
+    });
+    assert.equal(disableForkRes.status, 200);
+    const blockedForkRes = await apiJson(baseUrl, `/api/sessions/${cmpSess.id}/fork`, {
+      token,
+      method: 'POST',
+      body: { branchLabel: 'blocked-when-disabled' },
+    });
+    assert.equal(blockedForkRes.status, 403, 'Disabling session_fork capability must enforce HTTP 403 on /fork');
+    await apiJson(baseUrl, '/api/genes/session_fork', {
+      token,
+      method: 'PATCH',
+      body: { enabled: true },
+    });
+
+    const fSearch = await apiJson(baseUrl, `/api/sessions/${cmpSess.id}/files/search?q=math`, { token });
+    assert.equal(fSearch.status, 200);
+    assert.ok(
+      fSearch.json.files.some((f) => f.path === 'math.mjs'),
+      'files/search must discover math.mjs',
+    );
+
+    const fEscape = await apiJson(baseUrl, `/api/sessions/${cmpSess.id}/files/write`, {
+      token,
+      method: 'POST',
+      body: { path: '../outside-write-attempt.txt', content: 'nope' },
+    });
+    assert.equal(fEscape.status, 403, 'files/write must reject out-of-workspace path traversal');
+
+    const fWriteOk = await apiJson(baseUrl, `/api/sessions/${cmpSess.id}/files/write`, {
+      token,
+      method: 'POST',
+      body: { path: 'wave5-editor.txt', content: 'SAVED_BY_FILES_API\n' },
+    });
+    assert.equal(fWriteOk.status, 200);
+    assert.equal(fs.readFileSync(path.join(workspaceDir, 'wave5-editor.txt'), 'utf8'), 'SAVED_BY_FILES_API\n');
+    if (fWriteOk.json?.checkpoint?.id) {
+      await apiJson(baseUrl, `/api/checkpoints/${fWriteOk.json.checkpoint.id}/undo`, {
+        token,
+        method: 'POST',
+        body: {},
+      });
+    }
+    fs.rmSync(path.join(workspaceDir, 'wave5-editor.txt'), { force: true });
+
+    // Dirty main repo protection in mergeWorktreeToBase
+    const dirtySess = (
+      await apiJson(baseUrl, '/api/sessions', {
+        token,
+        method: 'POST',
+        body: { title: 'Dirty Main Guard', modelId: 'wire-openai/gpt-wire-test' },
+      })
+    ).json;
+    const dirtyWtRes = await apiJson(baseUrl, `/api/sessions/${dirtySess.id}/worktree`, {
+      token,
+      method: 'POST',
+      body: { baseBranch: 'main' },
+    });
+    const dirtyWt = dirtyWtRes.json.worktree;
+    fs.writeFileSync(path.join(dirtyWt.worktreePath, 'wt-unmerged.txt'), 'wt work\n', 'utf8');
+    const origMath = fs.readFileSync(path.join(workspaceDir, 'math.mjs'), 'utf8');
+    fs.writeFileSync(path.join(workspaceDir, 'math.mjs'), `${origMath}\n// UNCOMMITTED_DIRTY_USER_EDIT\n`, 'utf8');
+
+    const blockedMergeRes = await apiJson(baseUrl, `/api/worktrees/${dirtyWt.id}/merge`, {
+      token,
+      method: 'POST',
+      body: { commitMessage: 'should abort on dirty main' },
+    });
+    assert.ok(
+      blockedMergeRes.status >= 400 && blockedMergeRes.json?.error,
+      `mergeWorktreeToBase must refuse cleanly when main workspace has uncommitted edits, got: ${blockedMergeRes.status} ${blockedMergeRes.text}`,
+    );
+    assert.ok(
+      fs.readFileSync(path.join(workspaceDir, 'math.mjs'), 'utf8').includes('UNCOMMITTED_DIRTY_USER_EDIT'),
+      'Aborted merge must leave user uncommitted main edits untouched',
+    );
+    fs.writeFileSync(path.join(workspaceDir, 'math.mjs'), origMath, 'utf8');
+    await apiJson(baseUrl, `/api/worktrees/${dirtyWt.id}`, { token, method: 'DELETE' });
+
+    logPass('Wave 5: SafetyGuard 3-tier & blocks, Anthropic caching, no fallback, compaction, ambient TS+JSON LSP, honest ACP, capability locks, files API & dirty-main abort verified');
+
+    console.log('\nALL HARDCORE VERIFICATION GATES & WAVES (GATE 0 + WAVE 1 + WAVE 2 + WAVE 3 + WAVE 4 + WAVE 5) PASSED!');
   } finally {
     if (savedTokenEnv === undefined) {
       delete process.env.OMNIKERNEL_DAEMON_TOKEN;

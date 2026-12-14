@@ -10,6 +10,7 @@ import {
   Search,
   Sparkles,
   Wrench,
+  WrapText,
 } from 'lucide-react';
 import type {
   CheckpointRecord,
@@ -19,6 +20,11 @@ import type {
   GitDiffResult,
 } from '../../../src/types';
 import { useI18n } from '../lib/i18n';
+import {
+  detectLanguage,
+  SYNTAX_TOKEN_CLASS,
+  tokenizeLine,
+} from '../lib/syntax-highlight';
 
 export interface DiffReviewPaneProps {
   checkpoints: CheckpointRecord[];
@@ -135,6 +141,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
   const [revertingPath, setRevertingPath] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [expandedGitPaths, setExpandedGitPaths] = useState<Record<string, boolean>>({});
+  const [wrapLines, setWrapLines] = useState(false);
 
   const gitFiles = gitDiff?.files ?? [];
   const activeSubTab: DiffSubTab = manualTab ?? (gitFiles.length > 0 ? 'git' : 'checkpoints');
@@ -169,6 +176,25 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
     return t.diff.verdictComment;
   };
 
+  const severityLabel = (sev: CrossReviewFinding['severity']) => {
+    if (sev === 'critical') return t.diff.severityCritical;
+    if (sev === 'warning') return t.diff.severityWarning;
+    return t.diff.severityInfo;
+  };
+
+  const renderHighlightedDiffText = (text: string, lang: ReturnType<typeof detectLanguage>) => {
+    const tokens = tokenizeLine(text, lang);
+    if (tokens.length === 0) return ' ';
+    return tokens.map((tok, ti) => (
+      <span
+        key={ti}
+        className={`omni-syn-${tok.kind} ${SYNTAX_TOKEN_CLASS[tok.kind]}`}
+      >
+        {tok.text}
+      </span>
+    ));
+  };
+
   return (
     <div className="h-full flex flex-col min-w-0 bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden">
       {/* Header Toolbar */}
@@ -180,6 +206,20 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setWrapLines((v) => !v)}
+              aria-pressed={wrapLines}
+              title={t.files.wrapToggle}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border text-[11px] cursor-pointer ${
+                wrapLines
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+              }`}
+            >
+              <WrapText className="w-3 h-3" strokeWidth={1.5} />
+              <span className="hidden min-[440px]:inline">{t.files.wrapToggle}</span>
+            </button>
             {onRefreshGitDiff && (
               <button
                 type="button"
@@ -296,7 +336,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
-                            className={`px-1.5 py-0.5 rounded-[4px] text-[10px] uppercase font-semibold ${
+                            className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold ${
                               f.severity === 'critical'
                                 ? 'bg-[color-mix(in_srgb,var(--status-danger)_16%,transparent)] text-[var(--status-danger)]'
                                 : f.severity === 'warning'
@@ -304,7 +344,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                                   : 'bg-[var(--accent-soft)] text-[var(--accent)]'
                             }`}
                           >
-                            {f.severity}
+                            {severityLabel(f.severity)}
                           </span>
                           {f.filePath && (
                             <span className="omni-mono text-[11px] text-[var(--fg-muted)] truncate">
@@ -353,7 +393,9 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                     ? 'Workspace is not a Git repository'
                     : '当前工作区未初始化 Git 仓库'}
                 </p>
-                <p className="omni-mono text-[11px] truncate">{gitDiff.workspacePath}</p>
+                <p className="omni-mono text-[11px] truncate" title={gitDiff.workspacePath}>
+                  {gitDiff.workspacePath.replace(/\\/g, '/').split('/').filter(Boolean).pop() || ''}
+                </p>
               </div>
             ) : (
               <>
@@ -393,6 +435,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                     const isExpanded = expandedGitPaths[file.filePath] ?? idx === 0;
                     const statusStyle = GIT_STATUS_STYLE[file.status] ?? GIT_STATUS_STYLE.modified;
                     const isReverting = revertingPath === file.filePath;
+                    const fileLang = detectLanguage(file.filePath);
                     return (
                       <div
                         key={file.filePath}
@@ -428,7 +471,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                             </span>
                             {file.staged && (
                               <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
-                                staged
+                                {locale === 'en' ? 'staged' : '已暂存'}
                               </span>
                             )}
                             <span className="omni-mono font-medium truncate text-[var(--fg-primary)]">
@@ -464,43 +507,57 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                                 {t.common.empty}
                               </div>
                             ) : (
-                              file.hunks.map((hunk, hi) => (
-                                <div key={hi} className="border-b border-[var(--border-subtle)] last:border-b-0">
-                                  <div className="px-3 py-1 bg-[color-mix(in_srgb,var(--accent)_8%,var(--bg-surface))] text-[11px] text-[var(--fg-muted)] border-b border-[var(--border-subtle)]">
-                                    {hunk.header ||
-                                      `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`}
-                                  </div>
-                                  {hunk.lines.map((line, li) => (
-                                    <div
-                                      key={li}
-                                      className={`flex items-stretch leading-5 ${
-                                        line.kind === 'add'
-                                          ? 'bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]'
-                                          : line.kind === 'del'
-                                            ? 'bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-[var(--status-danger)]'
-                                            : 'text-[var(--fg-muted)]'
-                                      }`}
-                                    >
-                                      <span className="w-9 px-1.5 text-right select-none opacity-55 tabular-nums shrink-0 border-r border-[var(--border-subtle)]">
-                                        {line.oldLine ?? ''}
-                                      </span>
-                                      <span className="w-9 px-1.5 text-right select-none opacity-55 tabular-nums shrink-0 border-r border-[var(--border-subtle)]">
-                                        {line.newLine ?? ''}
-                                      </span>
-                                      <span className="px-2 whitespace-pre-wrap break-all flex-1 min-w-0">
-                                        <span className="inline-block w-3.5 select-none opacity-75">
-                                          {line.kind === 'add'
-                                            ? '+'
-                                            : line.kind === 'del'
-                                              ? '-'
-                                              : ' '}
-                                        </span>
-                                        {line.text}
-                                      </span>
+                              <div className="min-w-full inline-block align-top">
+                                {file.hunks.map((hunk, hi) => (
+                                  <div key={hi} className="border-b border-[var(--border-subtle)] last:border-b-0">
+                                    <div className="px-3 py-1 bg-[color-mix(in_srgb,var(--accent)_8%,var(--bg-surface))] text-[11px] text-[var(--fg-muted)] border-b border-[var(--border-subtle)]">
+                                      {hunk.header ||
+                                        `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`}
                                     </div>
-                                  ))}
-                                </div>
-                              ))
+                                    {hunk.lines.map((line, li) => (
+                                      <div
+                                        key={li}
+                                        className={`flex items-stretch leading-5 ${
+                                          line.kind === 'add'
+                                            ? 'bg-[color-mix(in_srgb,var(--status-ok)_11%,transparent)]'
+                                            : line.kind === 'del'
+                                              ? 'bg-[color-mix(in_srgb,var(--status-danger)_11%,transparent)]'
+                                              : ''
+                                        }`}
+                                      >
+                                        <span className="w-9 px-1.5 text-right select-none opacity-55 tabular-nums shrink-0 border-r border-[var(--border-subtle)] text-[var(--fg-muted)]">
+                                          {line.oldLine ?? ''}
+                                        </span>
+                                        <span className="w-9 px-1.5 text-right select-none opacity-55 tabular-nums shrink-0 border-r border-[var(--border-subtle)] text-[var(--fg-muted)]">
+                                          {line.newLine ?? ''}
+                                        </span>
+                                        <span
+                                          className={`px-2 flex-1 min-w-0 ${
+                                            wrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+                                          } ${
+                                            line.kind === 'context'
+                                              ? 'text-[var(--fg-muted)]'
+                                              : 'text-[var(--fg-primary)]'
+                                          }`}
+                                        >
+                                          <span
+                                            className={`inline-block w-3.5 select-none font-semibold ${
+                                              line.kind === 'add'
+                                                ? 'text-[var(--status-ok)]'
+                                                : line.kind === 'del'
+                                                  ? 'text-[var(--status-danger)]'
+                                                  : 'opacity-40'
+                                            }`}
+                                          >
+                                            {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
+                                          </span>
+                                          {renderHighlightedDiffText(line.text, fileLang)}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ))}
+                              </div>
                             )}
                           </div>
                         )}
@@ -527,6 +584,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                 const adds = diffLines.filter((l) => l.kind === 'add').length;
                 const dels = diffLines.filter((l) => l.kind === 'del').length;
                 const isExpanded = expandedIds[cp.id] ?? index === 0;
+                const cpLang = detectLanguage(cp.file_path);
 
                 return (
                   <div
@@ -576,31 +634,49 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
 
                     {isExpanded && (
                       <div className="max-h-72 overflow-auto bg-[var(--bg-canvas)] text-xs omni-mono">
-                        {diffLines.map((line, li) => (
-                          <div
-                            key={li}
-                            className={`flex items-stretch leading-5 ${
-                              line.kind === 'add'
-                                ? 'bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]'
-                                : line.kind === 'del'
-                                  ? 'bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-[var(--status-danger)]'
-                                  : 'text-[var(--fg-muted)]'
-                            }`}
-                          >
-                            <span className="w-9 px-1.5 text-right select-none opacity-55 tabular-nums shrink-0 border-r border-[var(--border-subtle)]">
-                              {line.oldLine ?? ''}
-                            </span>
-                            <span className="w-9 px-1.5 text-right select-none opacity-55 tabular-nums shrink-0 border-r border-[var(--border-subtle)]">
-                              {line.newLine ?? ''}
-                            </span>
-                            <span className="px-2 whitespace-pre-wrap break-all flex-1 min-w-0">
-                              <span className="inline-block w-3.5 select-none opacity-75">
-                                {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
+                        <div className="min-w-full inline-block align-top">
+                          {diffLines.map((line, li) => (
+                            <div
+                              key={li}
+                              className={`flex items-stretch leading-5 ${
+                                line.kind === 'add'
+                                  ? 'bg-[color-mix(in_srgb,var(--status-ok)_11%,transparent)]'
+                                  : line.kind === 'del'
+                                    ? 'bg-[color-mix(in_srgb,var(--status-danger)_11%,transparent)]'
+                                    : ''
+                              }`}
+                            >
+                              <span className="w-9 px-1.5 text-right select-none opacity-55 tabular-nums shrink-0 border-r border-[var(--border-subtle)] text-[var(--fg-muted)]">
+                                {line.oldLine ?? ''}
                               </span>
-                              {line.text}
-                            </span>
-                          </div>
-                        ))}
+                              <span className="w-9 px-1.5 text-right select-none opacity-55 tabular-nums shrink-0 border-r border-[var(--border-subtle)] text-[var(--fg-muted)]">
+                                {line.newLine ?? ''}
+                              </span>
+                              <span
+                                className={`px-2 flex-1 min-w-0 ${
+                                  wrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+                                } ${
+                                  line.kind === 'context'
+                                    ? 'text-[var(--fg-muted)]'
+                                    : 'text-[var(--fg-primary)]'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block w-3.5 select-none font-semibold ${
+                                    line.kind === 'add'
+                                      ? 'text-[var(--status-ok)]'
+                                      : line.kind === 'del'
+                                        ? 'text-[var(--status-danger)]'
+                                        : 'opacity-40'
+                                  }`}
+                                >
+                                  {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
+                                </span>
+                                {renderHighlightedDiffText(line.text, cpLang)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>

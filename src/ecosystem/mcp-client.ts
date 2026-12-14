@@ -580,17 +580,19 @@ export class McpClientManager {
 
       for (const tool of rawTools) {
         const registeredName = `mcp__${prefix}__${sanitizeSlug(tool.name)}`;
+        const inputSchema = normalizeInputSchema(tool.inputSchema);
         summaries.push({
           name: tool.name,
           ...(tool.description ? { description: tool.description } : {}),
           registeredName,
+          inputSchema,
         });
 
         this.toolRegistry.registerLazyTool(
           {
             name: registeredName,
             description: `[MCP:${server.name}] ${tool.description || tool.name}`,
-            parameters: normalizeInputSchema(tool.inputSchema),
+            parameters: inputSchema,
             category: 'mcp',
             keywords: [
               'mcp',
