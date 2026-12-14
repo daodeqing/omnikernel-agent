@@ -14,6 +14,7 @@ import type { HookManager } from '../../runtime/hook-manager.js';
 import type { OmarchyThemeWatcher } from '../../runtime/omarchy-theme.js';
 import type { PiiRedactor } from '../../runtime/pii-redactor.js';
 import type { SafetyGuard } from '../../runtime/safety-guard.js';
+import type { WorkspaceConsoleManager } from '../../runtime/workspace-console.js';
 import type { WorktreeManager } from '../../runtime/worktree-manager.js';
 import type { OmniDatabase } from '../../storage/database.js';
 import type { SessionTree } from '../../storage/session-tree.js';
@@ -69,6 +70,7 @@ export interface DaemonRouteContext {
   worktreeManager: WorktreeManager;
   extensionManager: ExtensionManager;
   mcpClient: McpClientManager;
+  workspaceConsole: WorkspaceConsoleManager;
   emitEvent: (sessionId: string, type: StreamEventType, payload: Record<string, unknown>) => void;
   resolveWorkspaceDir: (sessionId?: string) => string;
   getAppSettings: () => AppSettings;

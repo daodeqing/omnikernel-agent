@@ -16,6 +16,7 @@ import { HookManager } from '../runtime/hook-manager.js';
 import { OmarchyThemeWatcher } from '../runtime/omarchy-theme.js';
 import { PiiRedactor } from '../runtime/pii-redactor.js';
 import { SafetyGuard } from '../runtime/safety-guard.js';
+import { WorkspaceConsoleManager } from '../runtime/workspace-console.js';
 import { WorktreeManager } from '../runtime/worktree-manager.js';
 import { OmniDatabase } from '../storage/database.js';
 import { SessionTree } from '../storage/session-tree.js';
@@ -27,6 +28,7 @@ import type {
   StreamEventType,
 } from '../types.js';
 import { handleAutomationRoutes } from './routes/automation.js';
+import { handleConsoleRoutes, isLoopbackClient } from './routes/console.js';
 import {
   createPairingToken,
   type DaemonRouteContext,
@@ -246,6 +248,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     emitEvent,
   });
   const mcpClient = new McpClientManager({ db, toolRegistry });
+  const workspaceConsole = new WorkspaceConsoleManager();
 
   toolRegistry.setWorktreeManager(worktreeManager);
   toolRegistry.setExtensionManager(extensionManager);
@@ -407,6 +410,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     worktreeManager,
     extensionManager,
     mcpClient,
+    workspaceConsole,
     emitEvent,
     resolveWorkspaceDir,
     getAppSettings,
@@ -440,6 +444,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (await handleGatewayRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleAutomationRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleEcosystemRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleConsoleRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
 
     throw new HttpRequestError(404, `API endpoint not found: ${method} ${pathname}`);
   }
@@ -567,7 +572,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       return;
     }
 
-    if (url.pathname !== '/ws') {
+    const isConsoleWs = url.pathname.startsWith('/ws/console/');
+    if (url.pathname !== '/ws' && !isConsoleWs) {
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
       socket.destroy();
       return;
@@ -587,6 +593,78 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (!isValidAuthToken(candidate)) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
+      return;
+    }
+
+    if (isConsoleWs) {
+      if (!isLoopbackClient(req)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const consoleId = decodeSegment(url.pathname.slice('/ws/console/'.length));
+      const ownerSessionId = workspaceConsole.getOwnerSessionId(consoleId);
+      if (!ownerSessionId) {
+        socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const ownerSess = db.getSession(ownerSessionId);
+      if (ownerSess?.permission_mode === 'readonly') {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        const sendJsonFrame = (payload: Record<string, unknown>) => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          try {
+            ws.send(JSON.stringify(payload));
+          } catch {
+            // ignore closing socket
+          }
+        };
+
+        const info = workspaceConsole.getInfo(consoleId);
+        const replay = workspaceConsole.getReplayBuffer(consoleId);
+        sendJsonFrame({
+          type: 'replay',
+          consoleId,
+          info,
+          data: replay,
+        });
+
+        const unsub = workspaceConsole.subscribe(consoleId, (packet) => {
+          sendJsonFrame(packet as unknown as Record<string, unknown>);
+        });
+
+        ws.on('message', (raw) => {
+          let parsed: Record<string, unknown>;
+          try {
+            parsed = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+          const latestSess = db.getSession(ownerSessionId);
+          if (latestSess?.permission_mode === 'readonly') {
+            sendJsonFrame({
+              type: 'error',
+              message: 'Workspace Console input blocked while permission mode is readonly.',
+            });
+            return;
+          }
+          if (parsed.type === 'input' && typeof parsed.data === 'string') {
+            workspaceConsole.write(consoleId, parsed.data);
+          } else if (parsed.type === 'kill') {
+            workspaceConsole.kill(consoleId, false);
+          }
+        });
+
+        ws.on('close', () => {
+          unsub();
+        });
+      });
       return;
     }
 
@@ -711,6 +789,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     isStopped = true;
 
     omarchyWatcher.stop();
+    workspaceConsole.shutdownAll();
     await mcpClient.shutdownAll().catch(() => {});
 
     try {
@@ -774,6 +853,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     hookManager,
     extensionManager,
     mcpClient,
+    workspaceConsole,
     start,
     stop,
   };

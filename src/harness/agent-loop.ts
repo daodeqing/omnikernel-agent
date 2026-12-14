@@ -71,6 +71,7 @@ interface SendMessageInput {
   modelOverride?: string;
   piiRedaction?: boolean;
   attachments?: AttachmentInput[];
+  metaJson?: string | null;
 }
 
 interface SendMessageResponse {
@@ -360,6 +361,7 @@ export class AgentLoop {
       sessionId: input.sessionId,
       role: 'user',
       content: storedContent,
+      metaJson: input.metaJson ?? null,
     });
 
     const runId = `run_${crypto.randomUUID().slice(0, 10)}`;

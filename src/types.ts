@@ -613,3 +613,32 @@ export interface WorkspaceFileContent {
   binary?: boolean;
 }
 
+export interface FileMentionAttachment {
+  path: string;
+  bytes: number;
+  estimatedTokens: number;
+  truncated: boolean;
+}
+
+export interface SkippedFileMention {
+  path: string;
+  reason: string;
+}
+
+export interface UserMessageMeta {
+  displayContent?: string;
+  fileMentions?: FileMentionAttachment[];
+  skippedMentions?: SkippedFileMention[];
+}
+
+export interface WorkspaceConsoleSessionInfo {
+  id: string;
+  cwd: string;
+  shell: string;
+  running: boolean;
+  exitCode: number | null;
+  createdAt: number;
+  detectedUrls: string[];
+  mode: 'streaming-shell' | 'tauri-pty';
+}
+

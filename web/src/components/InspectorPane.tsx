@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   ClipboardList,
   Eye,
   FileDiff,
   FolderTree,
   GitBranch,
+  Terminal,
   Unlink,
   X,
 } from 'lucide-react';
@@ -14,6 +15,7 @@ import type {
   CrossReviewFinding,
   CrossReviewResult,
   GitDiffResult,
+  PermissionMode,
   PlanProposal,
   PlanStep,
   SendMode,
@@ -26,10 +28,15 @@ import { FileExplorerPane } from './FileExplorerPane';
 import { PlanReviewCard } from './PlanReviewCard';
 import { VisualSandboxPane } from './VisualSandboxPane';
 
+const LazyWorkspaceConsolePane = lazy(() =>
+  import('./WorkspaceConsolePane').then((m) => ({ default: m.WorkspaceConsolePane })),
+);
+
 export interface InspectorPaneProps {
   variant: 'desktop' | 'drawer';
   activeSessionId: string;
   activeSession?: SessionInboxItem;
+  permissionMode: PermissionMode;
   rightTab: InspectorTab;
   onSelectTab: (tab: InspectorTab) => void;
   onClose: () => void;
@@ -40,6 +47,8 @@ export interface InspectorPaneProps {
   onCaptureSnapshot: (artifactId: string) => Promise<void>;
   onQuickCreatePreview: () => void;
   onFixSandboxError: (summaryPrompt: string) => Promise<void>;
+  devServerUrl: string;
+  onChangeDevServerUrl: (url: string) => void;
   checkpoints: CheckpointRecord[];
   latestReview: CrossReviewResult | null;
   reviewing: boolean;
@@ -69,6 +78,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   variant,
   activeSessionId,
   activeSession,
+  permissionMode,
   rightTab,
   onSelectTab,
   onClose,
@@ -79,6 +89,8 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onCaptureSnapshot,
   onQuickCreatePreview,
   onFixSandboxError,
+  devServerUrl,
+  onChangeDevServerUrl,
   checkpoints,
   latestReview,
   reviewing,
@@ -107,29 +119,34 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
     {
       id: 'files',
       label: t.inspector.tabFiles,
-      icon: <FolderTree className="w-3.5 h-3.5" strokeWidth={1.5} />,
+      icon: <FolderTree className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
     },
     {
       id: 'canvas',
       label: t.inspector.tabCanvas,
-      icon: <Eye className="w-3.5 h-3.5" strokeWidth={1.5} />,
+      icon: <Eye className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
     },
     {
       id: 'diff',
       label: `${t.inspector.tabDiff}${diffBadgeCount > 0 ? ` (${diffBadgeCount})` : ''}`,
-      icon: <FileDiff className="w-3.5 h-3.5" strokeWidth={1.5} />,
+      icon: <FileDiff className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
     },
     {
       id: 'plan',
       label: `${t.inspector.tabPlan}${plans.length > 0 ? ` (${plans.length})` : ''}`,
-      icon: <ClipboardList className="w-3.5 h-3.5" strokeWidth={1.5} />,
+      icon: <ClipboardList className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
+    },
+    {
+      id: 'console',
+      label: locale === 'en' ? 'Console' : '控制台',
+      icon: <Terminal className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
     },
   ];
 
   const innerContent = (
     <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
       <div className="h-10 px-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-1.5 text-xs shrink-0">
-        <div role="tablist" className="flex-1 grid grid-cols-4 gap-1 min-w-0">
+        <div role="tablist" className="flex-1 grid grid-cols-5 gap-1 min-w-0">
           {tabs.map((item) => {
             const active = rightTab === item.id;
             return (
@@ -206,7 +223,29 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             onCaptureSnapshot={onCaptureSnapshot}
             onQuickCreatePreview={onQuickCreatePreview}
             onFixRuntimeError={onFixSandboxError}
+            devServerUrl={devServerUrl}
+            onChangeDevServerUrl={onChangeDevServerUrl}
           />
+        )}
+
+        {rightTab === 'console' && (
+          <Suspense
+            fallback={
+              <div className="h-full flex items-center justify-center text-xs text-[var(--fg-muted)]">
+                {locale === 'en' ? 'Loading Workspace Console...' : '正在加载工作区命令控制台...'}
+              </div>
+            }
+          >
+            <LazyWorkspaceConsolePane
+              sessionId={activeSessionId}
+              permissionMode={permissionMode}
+              onOpenDevServerUrl={(url) => {
+                onChangeDevServerUrl(url);
+                onSelectTab('canvas');
+              }}
+              onFixConsoleError={onFixSandboxError}
+            />
+          </Suspense>
         )}
 
         {rightTab === 'diff' && (

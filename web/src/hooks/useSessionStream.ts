@@ -49,7 +49,7 @@ export interface LiveStreamState {
   tools: LiveToolItem[];
 }
 
-export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan';
+export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan' | 'console';
 
 export function computeAncestryChain(
   nodes: MessageRecord[],
@@ -133,6 +133,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const [wsState, setWsState] = useState<WsConnectionState>('disconnected');
   const [composerText, setComposerText] = useState('');
   const [composerAttachments, setComposerAttachments] = useState<AttachmentInput[]>([]);
+  const [composerMentions, setComposerMentions] = useState<string[]>([]);
   const [automationRefreshSignal, setAutomationRefreshSignal] = useState(0);
   const [filesRefreshSignal, setFilesRefreshSignal] = useState(0);
   const [lastRetryPayload, setLastRetryPayload] = useState<{
@@ -757,42 +758,15 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const handleSend = useCallback(
     async (mode: SendMode, explicitText?: string) => {
       const rawContent = (explicitText ?? composerText).trim();
-      let outgoingAttachments = !explicitText && mode === 'normal' ? [...composerAttachments] : [];
-      if (rawContent && activeSessionId) {
-        const mentionMatches = Array.from(rawContent.matchAll(/(?:^|\s)@([a-zA-Z0-9_./-]{2,})/g))
-          .map((m) => m[1])
-          .filter((p) => p.includes('/') || /\.[a-zA-Z0-9]{1,10}$/.test(p));
-        const uniqueMentions = Array.from(new Set(mentionMatches)).slice(0, 4);
-        const alreadyAttached = new Set(outgoingAttachments.map((a) => a.name));
-        const resolvedAtts = await Promise.all(
-          uniqueMentions
-            .filter((relPath) => !alreadyAttached.has(relPath))
-            .map(async (relPath) => {
-              try {
-                const fc = await api.readWorkspaceFileContent(activeSessionId, relPath);
-                if (!fc.binary && fc.content) {
-                  return {
-                    name: fc.path,
-                    mimeType: 'text/plain',
-                    size: fc.size,
-                    textContent: fc.content.slice(0, 24_000),
-                  };
-                }
-              } catch {
-                // ignore missing or unresolvable @token
-              }
-              return null;
-            }),
-        );
-        for (const att of resolvedAtts) {
-          if (att) outgoingAttachments.push(att);
-        }
-      }
+      const outgoingAttachments = !explicitText && mode === 'normal' ? [...composerAttachments] : [];
+      const outgoingMentions = !explicitText && mode === 'normal' ? [...composerMentions] : [];
       const fallbackAttachPrompt =
         localeRef.current === 'en'
           ? 'Please analyze the attached file(s).'
           : '请分析随附的文件与图片内容。';
-      const content = rawContent || (outgoingAttachments.length > 0 ? fallbackAttachPrompt : '');
+      const content =
+        rawContent ||
+        (outgoingAttachments.length > 0 || outgoingMentions.length > 0 ? fallbackAttachPrompt : '');
       if (!content || !activeSessionId) return;
 
       if (!explicitText) {
@@ -800,6 +774,9 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         void setCachedDraft(activeSessionId, '');
         if (mode === 'normal' && composerAttachments.length > 0) {
           setComposerAttachments([]);
+        }
+        if (mode === 'normal' && composerMentions.length > 0) {
+          setComposerMentions([]);
         }
       }
       onSetError(null);
@@ -822,6 +799,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           piiRedaction: settings.piiRedaction,
           locale: localeRef.current,
           attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
+          mentions: outgoingMentions.length > 0 ? outgoingMentions : undefined,
         });
         if (!res.accepted && res.error) {
           setLastRetryPayload({ kind: 'chat', text: content });
@@ -841,6 +819,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     [
       composerText,
       composerAttachments,
+      composerMentions,
       activeSessionId,
       activeSession?.model_id,
       settings.piiRedaction,
@@ -884,6 +863,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     composerText,
     composerAttachments,
     setComposerAttachments,
+    composerMentions,
+    setComposerMentions,
     automationRefreshSignal,
     filesRefreshSignal,
     setFilesRefreshSignal,

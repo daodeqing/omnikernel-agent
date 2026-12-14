@@ -31,6 +31,8 @@ export interface DualComposerProps {
   onChange: (next: string) => void;
   attachments: AttachmentInput[];
   onChangeAttachments: (next: AttachmentInput[]) => void;
+  mentionedFiles?: string[];
+  onChangeMentionedFiles?: (next: string[]) => void;
   isRunning: boolean;
   permissionMode: PermissionMode;
   onChangePermissionMode: (next: PermissionMode) => void;
@@ -105,6 +107,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   onChange,
   attachments,
   onChangeAttachments,
+  mentionedFiles = [],
+  onChangeMentionedFiles,
   isRunning,
   permissionMode,
   onChangePermissionMode,
@@ -212,6 +216,25 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     if (!activeAtMention) return;
     const prefix = value.slice(0, activeAtMention.start);
     const suffix = value.slice(activeAtMention.end);
+    if (onChangeMentionedFiles) {
+      if (!mentionedFiles.includes(filePath)) {
+        onChangeMentionedFiles([...mentionedFiles, filePath]);
+      }
+      const nextValue = `${prefix}${suffix.replace(/^\s+/, '')}`;
+      const nextCursor = prefix.length;
+      onChange(nextValue);
+      setAtResults([]);
+      setAtDismissed(true);
+      window.setTimeout(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+        setCursorPos(nextCursor);
+      }, 0);
+      return;
+    }
     const insertion = `@${filePath} `;
     const nextValue = `${prefix}${insertion}${suffix}`;
     const nextCursor = prefix.length + insertion.length;
@@ -228,7 +251,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     }, 0);
   };
 
-  const canSend = (value.trim().length > 0 || attachments.length > 0) && !disabled;
+  const canSend =
+    (value.trim().length > 0 || attachments.length > 0 || mentionedFiles.length > 0) && !disabled;
 
   const handleAttachFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -391,9 +415,30 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         </div>
       )}
 
-      {/* Attachments Strip */}
-      {attachments.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-1.5">
+      {/* Context File Chips & Attachments Strip */}
+      {(mentionedFiles.length > 0 || attachments.length > 0) && (
+        <div className="mb-2 flex flex-wrap gap-1.5" data-testid="composer-context-chips">
+          {mentionedFiles.map((filePath) => (
+            <span
+              key={`mention-${filePath}`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-md)] text-[11px] border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--fg-primary)] max-w-full"
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+              <span className="truncate max-w-[200px] omni-mono">@{filePath}</span>
+              {onChangeMentionedFiles && (
+                <button
+                  type="button"
+                  aria-label={`${t.common.delete} ${filePath}`}
+                  onClick={() =>
+                    onChangeMentionedFiles(mentionedFiles.filter((item) => item !== filePath))
+                  }
+                  className="text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                >
+                  <X className="w-3 h-3" strokeWidth={1.5} />
+                </button>
+              )}
+            </span>
+          ))}
           {attachments.map((att, idx) => (
             <span
               key={`${att.name}-${idx}`}

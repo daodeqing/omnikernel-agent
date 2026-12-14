@@ -39,6 +39,45 @@ export function formatAnthropicTool(tool: unknown): Record<string, unknown> | nu
   return null;
 }
 
+/**
+ * Resolve safe default & ceiling `max_tokens` per Anthropic model family to avoid HTTP 400
+ * rejections on Claude 3.0 (max 4096) and Claude 3.5 (max 8192), while giving Claude 3.7 / 4.x
+ * a generous 16,384 token default for full-file code generation.
+ */
+export function resolveAnthropicMaxTokens(model: string, requestedMaxTokens?: number): number {
+  const normalized = model.trim().toLowerCase().replace(/^anthropic\//, '');
+  let defaultTokens = 8192;
+  let ceilingTokens = 8192;
+
+  if (/claude-(?:3[-.]7|4|sonnet-4|opus-4|haiku-4)/i.test(normalized)) {
+    defaultTokens = 16384;
+    ceilingTokens = 32768;
+  } else if (/claude-3[-.]5/i.test(normalized)) {
+    defaultTokens = 8192;
+    ceilingTokens = 8192;
+  } else if (/claude-3-(?:opus|sonnet|haiku)/i.test(normalized)) {
+    defaultTokens = 4096;
+    ceilingTokens = 4096;
+  }
+
+  if (typeof requestedMaxTokens === 'number' && Number.isFinite(requestedMaxTokens) && requestedMaxTokens > 0) {
+    return Math.max(1, Math.min(Math.floor(requestedMaxTokens), ceilingTokens));
+  }
+  return defaultTokens;
+}
+
+function isCacheableAnthropicBlock(block: Record<string, unknown> | undefined): boolean {
+  if (!block || typeof block !== 'object') return false;
+  if (block.type === 'text') {
+    return typeof block.text === 'string' && block.text.trim().length > 0;
+  }
+  if (block.type === 'tool_result') {
+    if (typeof block.content === 'string') return block.content.trim().length > 0;
+    return Array.isArray(block.content) && block.content.length > 0;
+  }
+  return block.type === 'tool_use' || block.type === 'image';
+}
+
 export function buildAnthropicPayload(
   req: CompleteChatRequest,
   model: string,
@@ -161,15 +200,19 @@ export function buildAnthropicPayload(
     });
   }
 
-  // Prompt Caching breakpoint: cache stable prior conversation prefix on penultimate turn
+  // Prompt Caching breakpoint: attach ephemeral cache_control ONLY to a verified non-empty block
   if (anthropicMessages.length >= 2) {
     const penultimate = anthropicMessages[anthropicMessages.length - 2];
     if (penultimate && penultimate.content.length > 0) {
-      const lastBlockIdx = penultimate.content.length - 1;
-      penultimate.content[lastBlockIdx] = {
-        ...penultimate.content[lastBlockIdx],
-        cache_control: { type: 'ephemeral' },
-      };
+      for (let i = penultimate.content.length - 1; i >= 0; i -= 1) {
+        if (isCacheableAnthropicBlock(penultimate.content[i])) {
+          penultimate.content[i] = {
+            ...penultimate.content[i],
+            cache_control: { type: 'ephemeral' },
+          };
+          break;
+        }
+      }
     }
   }
 
@@ -190,7 +233,7 @@ export function buildAnthropicPayload(
 
   const payload: Record<string, unknown> = {
     model,
-    max_tokens: typeof req.maxTokens === 'number' ? req.maxTokens : 4096,
+    max_tokens: resolveAnthropicMaxTokens(model, req.maxTokens),
     messages: anthropicMessages,
     stream: wantStream,
   };
@@ -199,8 +242,8 @@ export function buildAnthropicPayload(
     payload.temperature = req.temperature;
   }
 
-  const systemPrompt = systemParts.join('\n\n');
-  if (systemPrompt) {
+  const systemPrompt = systemParts.join('\n\n').trim();
+  if (systemPrompt.length > 0) {
     payload.system = [
       {
         type: 'text',

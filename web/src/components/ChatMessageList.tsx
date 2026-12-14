@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  FileCode2,
   FlaskConical,
   GitFork,
   KeyRound,
@@ -23,6 +24,7 @@ import type {
   PlanStep,
   SendMode,
   ToolCall,
+  UserMessageMeta,
 } from '../../../src/types';
 import type { LiveStreamState } from '../hooks/useSessionStream';
 import { useI18n } from '../lib/i18n';
@@ -380,10 +382,57 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     }
 
     if (msg.role === 'user') {
+      let userMeta: UserMessageMeta | null = null;
+      if (msg.meta_json) {
+        try {
+          userMeta = JSON.parse(msg.meta_json) as UserMessageMeta;
+        } catch {
+          userMeta = null;
+        }
+      }
+      const bubbleContent =
+        typeof userMeta?.displayContent === 'string' ? userMeta.displayContent : msg.content;
+      const fileMentions = Array.isArray(userMeta?.fileMentions) ? userMeta.fileMentions : [];
+      const skippedMentions = Array.isArray(userMeta?.skippedMentions)
+        ? userMeta.skippedMentions
+        : [];
+
       return (
         <div key={msg.id} className="group flex flex-col items-end">
-          <div className="max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-sm)]">
-            {msg.content && <MemoMarkdown content={msg.content} />}
+          <div className="max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-sm)] space-y-2">
+            {fileMentions.length > 0 && (
+              <div className="flex flex-wrap gap-1.5" data-testid="user-message-file-chips">
+                {fileMentions.map((fm) => (
+                  <span
+                    key={fm.path}
+                    title={`${fm.path} (${fm.bytes} B${fm.truncated ? ', truncated' : ''})`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[10px] border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--fg-primary)] omni-mono"
+                  >
+                    <FileCode2 className="w-3 h-3 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+                    <span className="truncate max-w-[200px]">@{fm.path}</span>
+                    <span className="text-[var(--fg-muted)] tabular-nums">
+                      ~{fm.estimatedTokens}t
+                    </span>
+                  </span>
+                ))}
+              </div>
+            )}
+            {skippedMentions.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {skippedMentions.map((sk) => (
+                  <span
+                    key={`${sk.path}-${sk.reason}`}
+                    title={sk.reason}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[10px] border border-[var(--status-warn)]/40 bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[var(--status-warn)] omni-mono"
+                  >
+                    <span>
+                      @{sk.path}: {sk.reason}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            )}
+            {bubbleContent && <MemoMarkdown content={bubbleContent} />}
           </div>
           <div className="mt-1 px-1 flex items-center gap-2 text-[11px] text-[var(--fg-muted)]">
             {msg.branch_label && (

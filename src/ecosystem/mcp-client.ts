@@ -663,4 +663,65 @@ export class McpClientManager {
       arguments: args,
     });
   }
+
+  async testCallTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<{
+    ok: boolean;
+    serverId: string;
+    toolName: string;
+    latencyMs: number;
+    output: string;
+    raw?: Record<string, unknown>;
+    error?: string;
+  }> {
+    const started = Date.now();
+    try {
+      const raw = await this.callTool(serverId, toolName, args);
+      const output = formatToolCallOutput(raw);
+      const isError = raw.isError === true;
+      return {
+        ok: !isError,
+        serverId,
+        toolName,
+        latencyMs: Date.now() - started,
+        output,
+        raw,
+        ...(isError ? { error: output } : {}),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        serverId,
+        toolName,
+        latencyMs: Date.now() - started,
+        output: '',
+        error: message,
+      };
+    }
+  }
+
+  exportMcpJson(): { mcpServers: Record<string, Record<string, unknown>> } {
+    const servers = this.loadPersistedConfigs();
+    const mcpServers: Record<string, Record<string, unknown>> = {};
+    for (const srv of servers) {
+      const key = srv.name.trim() || srv.id;
+      if (srv.transport === 'http') {
+        mcpServers[key] = {
+          url: srv.url || '',
+          ...(srv.headers && Object.keys(srv.headers).length > 0 ? { headers: srv.headers } : {}),
+        };
+      } else {
+        mcpServers[key] = {
+          command: srv.command || '',
+          args: Array.isArray(srv.args) ? srv.args : [],
+          ...(srv.env && Object.keys(srv.env).length > 0 ? { env: srv.env } : {}),
+        };
+      }
+    }
+    return { mcpServers };
+  }
 }

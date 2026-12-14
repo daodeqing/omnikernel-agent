@@ -64,6 +64,82 @@ export async function handleEcosystemRoutes(
     return true;
   }
 
+  // GET /api/mcp/export
+  if (method === 'GET' && pathname === '/api/mcp/export') {
+    sendJson(res, 200, ctx.mcpClient.exportMcpJson());
+    return true;
+  }
+
+  // PUT /api/mcp/servers/:id
+  if (
+    method === 'PUT' &&
+    segments.length === 4 &&
+    segments[1] === 'mcp' &&
+    segments[2] === 'servers'
+  ) {
+    const serverId = segments[3];
+    const existing = ctx.mcpClient.getServer(serverId);
+    if (!existing) {
+      throw new HttpRequestError(404, `MCP server not found: ${serverId}`);
+    }
+    const body = await readJsonBody(req);
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : existing.name;
+    const transport: McpTransport =
+      body.transport === 'http' || body.transport === 'stdio' ? body.transport : existing.transport;
+    const envObj =
+      body.env && typeof body.env === 'object' && !Array.isArray(body.env)
+        ? Object.fromEntries(
+            Object.entries(body.env as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+          )
+        : undefined;
+    const headersObj =
+      body.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)
+        ? Object.fromEntries(
+            Object.entries(body.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+          )
+        : undefined;
+
+    let updated = await ctx.mcpClient.upsertServer({
+      id: serverId,
+      name,
+      transport,
+      ...(typeof body.command === 'string' ? { command: body.command } : {}),
+      ...(Array.isArray(body.args) ? { args: body.args.map(String) } : {}),
+      ...(envObj ? { env: envObj } : {}),
+      ...(typeof body.url === 'string' ? { url: body.url } : {}),
+      ...(headersObj ? { headers: headersObj } : {}),
+      ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : { enabled: existing.enabled }),
+    });
+    if (body.connect === true) {
+      updated = await ctx.mcpClient.connectServer(updated.id);
+    }
+    sendJson(res, 200, updated);
+    return true;
+  }
+
+  // POST /api/mcp/servers/:id/call
+  if (
+    method === 'POST' &&
+    segments.length === 5 &&
+    segments[1] === 'mcp' &&
+    segments[2] === 'servers' &&
+    segments[4] === 'call'
+  ) {
+    const serverId = segments[3];
+    const body = await readJsonBody(req);
+    const toolName = typeof body.toolName === 'string' ? body.toolName.trim() : '';
+    if (!toolName) {
+      throw new HttpRequestError(400, 'toolName is required');
+    }
+    const rawArgs =
+      body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+        ? (body.arguments as Record<string, unknown>)
+        : {};
+    const callRes = await ctx.mcpClient.testCallTool(serverId, toolName, rawArgs);
+    sendJson(res, callRes.ok ? 200 : 400, callRes);
+    return true;
+  }
+
   // POST /api/mcp/servers/:id/connect
   if (
     method === 'POST' &&

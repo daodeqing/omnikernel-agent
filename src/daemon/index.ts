@@ -7,6 +7,10 @@ import {
   compactChatMessages,
   normalizeRoleAlternation,
 } from '../harness/context-compactor.js';
+import {
+  buildAnthropicPayload,
+  resolveAnthropicMaxTokens,
+} from '../providers/anthropic-adapter.js';
 import { HookManager } from '../runtime/hook-manager.js';
 import { attachDaemonLogFile } from '../runtime/logger.js';
 import { getBuiltinPalette, parseOmarchyColorsToml } from '../runtime/omarchy-theme.js';
@@ -28,6 +32,8 @@ export {
   ExtensionManager,
   compactChatMessages,
   normalizeRoleAlternation,
+  resolveAnthropicMaxTokens,
+  buildAnthropicPayload,
 };
 
 function isCliEntrypoint(): boolean {

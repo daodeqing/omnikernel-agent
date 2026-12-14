@@ -32,6 +32,7 @@ import type {
   SessionRecord,
   SpaceRecord,
   UiMode,
+  WorkspaceConsoleSessionInfo,
   WorkspaceFileContent,
   WorkspaceFileEntry,
   WorktreeInfo,
@@ -108,6 +109,22 @@ export function resolveDaemonUrl(path: string): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;
   const base = getApiBaseUrl();
   return base ? `${base}${normalized}` : normalized;
+}
+
+export function buildConsoleWsUrl(consoleId: string): string {
+  const token = getAuthToken();
+  const base = getApiBaseUrl();
+  let wsBase: string;
+  if (base) {
+    wsBase = base.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+  } else if (typeof window !== 'undefined') {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    wsBase = `${proto}//${window.location.host}`;
+  } else {
+    wsBase = 'ws://127.0.0.1:18700';
+  }
+  const q = token ? `?token=${encodeURIComponent(token)}` : '';
+  return `${wsBase}/ws/console/${encodeURIComponent(consoleId)}${q}`;
 }
 
 export async function openTauriSandboxWindow(url: string, title: string): Promise<boolean> {
@@ -465,6 +482,7 @@ export const api = {
       modelOverride?: string;
       piiRedaction?: boolean;
       attachments?: AttachmentInput[];
+      mentions?: string[];
       locale?: AppLocale;
     },
   ): Promise<{
@@ -476,6 +494,8 @@ export const api = {
     command?: string;
     plan?: PlanProposal;
     review?: CrossReviewResult;
+    fileMentions?: Array<{ path: string; bytes: number; estimatedTokens: number; truncated: boolean }>;
+    skippedMentions?: Array<{ path: string; reason: string }>;
     error?: string;
   }> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/send`, {
@@ -902,6 +922,94 @@ export const api = {
 
   removeMcpServer(serverId: string): Promise<{ removed: boolean }> {
     return requestJson(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  updateMcpServer(
+    serverId: string,
+    input: {
+      name: string;
+      transport: McpTransport;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      url?: string;
+      headers?: Record<string, string>;
+      enabled?: boolean;
+      connect?: boolean;
+    },
+  ): Promise<McpServerRecord> {
+    return requestJson(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  exportMcpJson(): Promise<{ mcpServers: Record<string, Record<string, unknown>> }> {
+    return requestJson('/api/mcp/export');
+  },
+
+  callMcpTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<{
+    ok: boolean;
+    serverId: string;
+    toolName: string;
+    latencyMs: number;
+    output: string;
+    raw?: Record<string, unknown>;
+    error?: string;
+  }> {
+    return requestJson(`/api/mcp/servers/${encodeURIComponent(serverId)}/call`, {
+      method: 'POST',
+      body: JSON.stringify({ toolName, arguments: args }),
+    });
+  },
+
+  // --- Honest Workspace Command Console (127.0.0.1 only, disabled in readonly) ---
+
+  listWorkspaceConsoles(sessionId?: string): Promise<{
+    sessions: WorkspaceConsoleSessionInfo[];
+    loopbackOnly: boolean;
+    mode: string;
+  }> {
+    const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    return requestJson(`/api/console/sessions${qs}`);
+  },
+
+  createWorkspaceConsole(
+    sessionId: string,
+    initialCommand?: string,
+  ): Promise<WorkspaceConsoleSessionInfo> {
+    return requestJson('/api/console/sessions', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionId,
+        ...(initialCommand ? { initialCommand } : {}),
+      }),
+    });
+  },
+
+  writeWorkspaceConsole(consoleId: string, data: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/console/sessions/${encodeURIComponent(consoleId)}/write`, {
+      method: 'POST',
+      body: JSON.stringify({ data }),
+    });
+  },
+
+  getWorkspaceConsoleErrors(consoleId: string): Promise<{
+    consoleId: string;
+    errorSnippet: string;
+    detectedUrls: string[];
+  }> {
+    return requestJson(`/api/console/sessions/${encodeURIComponent(consoleId)}/errors`);
+  },
+
+  deleteWorkspaceConsole(consoleId: string): Promise<{ removed: boolean }> {
+    return requestJson(`/api/console/sessions/${encodeURIComponent(consoleId)}`, {
       method: 'DELETE',
     });
   },

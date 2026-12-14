@@ -9,6 +9,7 @@ import {
   revertWorkspaceGitFile,
 } from '../../runtime/git-diff.js';
 import { captureScreenshot } from '../../runtime/screenshot.js';
+import { resolveFileMentions } from '../../harness/file-mentions.js';
 import type {
   AppLocale,
   ApprovalStatus,
@@ -624,8 +625,17 @@ export async function handleSessionRoutes(
             (a) => a && typeof a.name === 'string' && typeof a.mimeType === 'string',
           )
         : undefined;
-      if (!content.trim() && (!attachments || attachments.length === 0)) {
-        throw new HttpRequestError(400, 'content or attachments is required');
+      const mentions = Array.isArray(body.mentions)
+        ? body.mentions
+            .filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+            .map((m) => m.trim())
+        : undefined;
+      if (
+        !content.trim() &&
+        (!attachments || attachments.length === 0) &&
+        (!mentions || mentions.length === 0)
+      ) {
+        throw new HttpRequestError(400, 'content, mentions, or attachments is required');
       }
 
       const settings = ctx.getAppSettings();
@@ -635,9 +645,13 @@ export async function handleSessionRoutes(
 
       const effectiveContent = content.trim()
         ? content
-        : activeLocale === 'en'
-          ? `Please analyze the attached file(s): ${attachments!.map((a) => a.name).join(', ')}`
-          : `请结合附件进行分析：${attachments!.map((a) => a.name).join('、')}`;
+        : attachments && attachments.length > 0
+          ? activeLocale === 'en'
+            ? `Please analyze the attached file(s): ${attachments.map((a) => a.name).join(', ')}`
+            : `请结合附件进行分析：${attachments.map((a) => a.name).join('、')}`
+          : activeLocale === 'en'
+            ? `Please review the referenced file(s): ${(mentions ?? []).join(', ')}`
+            : `请结合以下引用文件进行分析：${(mentions ?? []).join('、')}`;
       const trimmedContent = effectiveContent.trim();
 
       if (trimmedContent === '/reload' || trimmedContent.startsWith('/reload ')) {
@@ -855,14 +869,40 @@ export async function handleSessionRoutes(
       const piiRedaction =
         typeof body.piiRedaction === 'boolean' ? body.piiRedaction : undefined;
 
+      const sessForMentions = ctx.db.getSession(sessionId);
+      const mentionResolution = sessForMentions
+        ? resolveFileMentions({
+            content: effectiveContent,
+            explicitMentions: mentions,
+            workspaceDir: ctx.resolveWorkspaceDir(sessionId),
+            permissionMode: sessForMentions.permission_mode,
+            safetyGuard: ctx.safetyGuard,
+            sessionId,
+          })
+        : null;
+
+      const hasMentionMeta =
+        Boolean(mentionResolution) &&
+        (mentionResolution!.attachments.length > 0 || mentionResolution!.skipped.length > 0);
+      const metaJson = hasMentionMeta
+        ? JSON.stringify({
+            displayContent: mentionResolution!.displayContent,
+            fileMentions: mentionResolution!.attachments,
+            ...(mentionResolution!.skipped.length > 0
+              ? { skippedMentions: mentionResolution!.skipped }
+              : {}),
+          })
+        : null;
+
       const result = await ctx.agentLoop.sendMessage({
         sessionId,
-        content: effectiveContent,
+        content: mentionResolution ? mentionResolution.modelContent : effectiveContent,
         mode,
         roleOverride,
         modelOverride,
         piiRedaction,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        ...(metaJson ? { metaJson } : {}),
       });
 
       if (!result.accepted) {
@@ -876,7 +916,15 @@ export async function handleSessionRoutes(
         return true;
       }
 
-      sendJson(res, 200, result);
+      sendJson(res, 200, {
+        ...result,
+        ...(mentionResolution && mentionResolution.attachments.length > 0
+          ? { fileMentions: mentionResolution.attachments }
+          : {}),
+        ...(mentionResolution && mentionResolution.skipped.length > 0
+          ? { skippedMentions: mentionResolution.skipped }
+          : {}),
+      });
       return true;
     }
 

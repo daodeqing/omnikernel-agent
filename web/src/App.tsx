@@ -38,6 +38,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
   const [uiMode, setUiMode] = useState<UiMode>('control');
   const [rightTab, setRightTab] = useState<InspectorTab>('files');
+  const [devServerUrl, setDevServerUrl] = useState<string>('');
   const [rightInspectorOpen, setRightInspectorOpen] = useState(false);
   const [arenaOpen, setArenaOpen] = useState(false);
   const [ecosystemOpen, setEcosystemOpen] = useState(false);
@@ -457,10 +458,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   };
 
   const handleCiteFile = (filePath: string) => {
-    const citation = `@${filePath} `;
-    const cur = stream.composerText;
-    const next = cur ? (cur.endsWith(' ') || cur.endsWith('\n') ? `${cur}${citation}` : `${cur} ${citation}`) : citation;
-    stream.handleComposerChange(next);
+    stream.setComposerMentions((prev) => (prev.includes(filePath) ? prev : [...prev, filePath]));
   };
 
   const fullWorkspacePath = boot.activeSession?.worktree_path || boot.activeSpace?.workspace_path || '';
@@ -504,8 +502,11 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const inspectorSharedProps = {
     activeSessionId: boot.activeSessionId,
     activeSession: boot.activeSession,
+    permissionMode: activePermissionMode,
     rightTab,
     onSelectTab: setRightTab,
+    devServerUrl,
+    onChangeDevServerUrl: setDevServerUrl,
     artifacts: stream.artifacts,
     activeArtifactId: stream.activeArtifactId,
     onSelectArtifact: stream.setActiveArtifactId,
@@ -843,6 +844,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   onChange={stream.handleComposerChange}
                   attachments={stream.composerAttachments}
                   onChangeAttachments={stream.setComposerAttachments}
+                  mentionedFiles={stream.composerMentions}
+                  onChangeMentionedFiles={stream.setComposerMentions}
                   isRunning={stream.isRunning}
                   permissionMode={activePermissionMode}
                   onChangePermissionMode={onChangePermission}
