@@ -723,31 +723,24 @@ export async function handleSessionRoutes(
         }
 
         if (cmdName === 'compact') {
-          const summaryRes = ctx.agentLoop.compactSessionContext(sessionId);
-          const noteText =
-            activeLocale === 'en'
-              ? `Context compacted: ${summaryRes.beforeTokens} -> ${summaryRes.afterTokens} tokens (folded ${summaryRes.foldedToolCount} tool outputs, summarized ${summaryRes.droppedTurnsCount} earlier messages).`
-              : `已完成上下文压缩：${summaryRes.beforeTokens} -> ${summaryRes.afterTokens} tokens（折叠 ${summaryRes.foldedToolCount} 条工具输出，合并摘要 ${summaryRes.droppedTurnsCount} 条早期消息）。`;
-          const compactMsg = ctx.sessionTree.appendMessage({
-            sessionId,
-            role: 'system_note',
-            branchLabel: 'compact',
-            content: noteText,
-          });
+          const summaryRes = await ctx.agentLoop.compactSessionContext(sessionId);
           ctx.emitEvent(sessionId, 'run.finished', {
             sessionId,
             status: 'idle',
-            compacted: true,
+            compacted: summaryRes.compacted,
           });
           sendJson(res, 200, {
             accepted: true,
             mode: 'normal',
             command: 'compact',
+            compacted: summaryRes.compacted,
+            compactionMode: summaryRes.mode,
             beforeTokens: summaryRes.beforeTokens,
             afterTokens: summaryRes.afterTokens,
             foldedToolCount: summaryRes.foldedToolCount,
-            droppedTurnsCount: summaryRes.droppedTurnsCount,
-            message: compactMsg,
+            droppedTurnsCount: summaryRes.droppedCount,
+            firstKeptMessageId: summaryRes.firstKeptMessageId,
+            ...(summaryRes.message ? { message: summaryRes.message } : {}),
           });
           return true;
         }

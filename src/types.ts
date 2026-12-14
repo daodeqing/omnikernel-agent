@@ -16,7 +16,19 @@ export type MessageRole =
   | 'assistant'
   | 'tool'
   | 'system_note'
-  | 'plan';
+  | 'plan'
+  | 'compaction';
+
+export interface CompactionMeta {
+  firstKeptMessageId: string | null;
+  tokensBefore: number;
+  tokensAfter: number;
+  droppedCount: number;
+  foldedToolCount: number;
+  readFiles: string[];
+  modifiedFiles: string[];
+  mode: 'llm' | 'fallback';
+}
 
 export type ModelRole =
   | 'chat'
@@ -85,6 +97,7 @@ export interface MessageRecord {
   content: string;
   tool_calls_json: string | null;
   tool_call_id: string | null;
+  meta_json: string | null;
   model_used: string | null;
   prompt_tokens: number;
   completion_tokens: number;
@@ -440,7 +453,6 @@ export interface AppSettings {
   piiRedaction: boolean;
   telemetry: false;
   allowLanRemote: boolean;
-  localPlaygroundEnabled?: boolean;
   gateways: GatewayEndpoint[];
   modelRouting: ModelRoutingConfig;
 }
@@ -456,7 +468,7 @@ export interface BootstrapPayload {
   approvals: ApprovalRecord[];
 }
 
-// --- Phase 2: Hooks, Worktrees, In-Process Extensions, Recipes, Script Mode ---
+// --- Phase 2: Hooks, Worktrees, In-Process Extensions ---
 
 export type HookLayer = 'PreToolUse' | 'PostToolUse' | 'TurnEnd';
 
@@ -465,7 +477,7 @@ export interface HookDefinition {
   name: string;
   layer: HookLayer;
   matcher?: string;
-  type: 'shell' | 'http' | 'builtin' | 'script';
+  type: 'shell' | 'http' | 'builtin';
   target: string;
   enabled: boolean;
   timeoutMs?: number;
@@ -517,129 +529,6 @@ export interface ExtensionSummary {
   toolsRegistered: string[];
   hooksRegistered: string[];
   error?: string;
-}
-
-export interface RecipeStep {
-  id: string;
-  title: string;
-  prompt?: string;
-  shell?: string;
-  modelRole?: ModelRole;
-  parallel?: boolean;
-  dependsOn?: string[];
-}
-
-export interface RecipeSummary {
-  id: string;
-  name: string;
-  description?: string;
-  filePath: string;
-  version?: string;
-  parameters?: Record<
-    string,
-    { description?: string; default?: string; required?: boolean }
-  >;
-  steps: RecipeStep[];
-}
-
-export interface RecipeStepResult {
-  stepId: string;
-  ok: boolean;
-  output: string;
-  durationMs: number;
-  error?: string;
-}
-
-export interface RecipeRunResult {
-  recipeId: string;
-  runId: string;
-  ok: boolean;
-  steps: RecipeStepResult[];
-  startedAt: number;
-  finishedAt: number;
-}
-
-export interface ScriptRunResult {
-  ok: boolean;
-  result: unknown;
-  logs: string[];
-  toolCallsCount: number;
-  durationMs: number;
-  error?: string;
-}
-
-// --- Phase 3: ACP External Workers, On-Demand LSP, Transparent Local RAG ---
-
-export interface AcpWorkerInfo {
-  id: string;
-  name: string;
-  provider: 'claude-code' | 'codex' | 'opencode' | 'custom' | (string & {});
-  protocol?: 'acp' | 'cli';
-  command: string;
-  args?: string[];
-  available: boolean;
-  version?: string;
-  status: 'idle' | 'running' | 'unavailable' | 'error';
-  activeSessionId?: string;
-  lastCheckedAt?: number;
-}
-
-export interface LspDiagnostic {
-  filePath: string;
-  line: number;
-  column: number;
-  endLine?: number;
-  endColumn?: number;
-  severity: 'error' | 'warning' | 'info' | 'hint';
-  message: string;
-  source?: string;
-  code?: string | number;
-}
-
-export interface LspStatus {
-  active: boolean;
-  state: 'sleeping' | 'starting' | 'ready' | 'error';
-  servers: Array<{
-    language: string;
-    command: string;
-    pid?: number;
-    memoryMb?: number;
-    lastUsedAt: number;
-    idleSleepMs: number;
-  }>;
-  totalMemoryMb: number;
-}
-
-export interface RagChunk {
-  id: string;
-  documentPath: string;
-  documentTitle?: string;
-  chunkIndex: number;
-  content: string;
-  score: number;
-  rerankScore?: number;
-  startOffset?: number;
-  endOffset?: number;
-  metadata?: Record<string, unknown>;
-}
-
-export interface RagQueryResult {
-  query: string;
-  chunks: RagChunk[];
-  totalChunksSearched: number;
-  latencyMs: number;
-  mode?: 'bm25' | 'hybrid';
-  embeddingModel?: string;
-}
-
-export interface RagStatus {
-  state: 'dormant' | 'indexing' | 'ready' | 'error';
-  documentsCount: number;
-  chunksCount: number;
-  memoryMb: number;
-  lastIndexedAt?: number;
-  mode?: 'bm25' | 'hybrid';
-  embeddingModel?: string;
 }
 
 // --- Workspace Git Diff & Revert ---

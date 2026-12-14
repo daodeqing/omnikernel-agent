@@ -29,7 +29,7 @@ const WEB_COMPONENTS_DIR = path.join(REPO_ROOT, 'web', 'src', 'components');
 const WEB_APP_PATH = path.join(REPO_ROOT, 'web', 'src', 'App.tsx');
 
 function logStep(index, title) {
-  console.log(`\n[${index}/7] ${title}...`);
+  console.log(`\n[${index}/5] ${title}...`);
 }
 
 function logPass(detail) {
@@ -720,167 +720,10 @@ export function activate(api: any) {
     logPass('PreToolUse blocked write_file (hook.blocked), and PostToolUse + TurnEnd fired on allowed turn');
 
     // -------------------------------------------------------------------------
-    // [5/7] Goose YAML Recipes Engine (Params + Parallel + SafetyGuard)
+    // [5/5] Web UI bundle & 100% CSS Variable Purity
     // -------------------------------------------------------------------------
-    logStep(5, 'Goose Git-versioned YAML Recipes (interpolation, parallel wave, SafetyGuard)');
-    const recipesDir = path.join(workspaceDir, '.omnikernel', 'recipes');
-    fs.mkdirSync(recipesDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(recipesDir, 'ci-pipeline.yaml'),
-      `id: ci-pipeline
-name: Verify CI Pipeline
-version: "1.0"
-parameters:
-  tag:
-    description: Release tag
-    required: true
-steps:
-  - id: prep
-    title: Prepare build
-    shell: node -e "console.log('PREP:{{tag}}')"
-  - id: lint
-    title: Parallel Lint
-    parallel: true
-    shell: node -e "console.log('LINT:{{tag}}')"
-  - id: unit
-    title: Parallel Unit
-    parallel: true
-    shell: node -e "console.log('UNIT:{{tag}}')"
-`,
-      'utf8',
-    );
-
-    fs.writeFileSync(
-      path.join(recipesDir, 'danger-recipe.yaml'),
-      `id: danger-recipe
-name: Dangerous Cleanup
-steps:
-  - id: wipe
-    title: Dangerous Delete
-    shell: rm -rf /tmp/evil
-`,
-      'utf8',
-    );
-
-    const recipesRes = await apiJson(baseUrl, '/api/recipes', { token });
-    assert.equal(recipesRes.status, 200);
-    const recipeList = recipesRes.json.recipes || recipesRes.json;
-    assert.ok(recipeList.some((r) => r.id === 'ci-pipeline'));
-
-    const recipeRunRes = await apiJson(baseUrl, '/api/recipes/run', {
-      token,
-      method: 'POST',
-      body: { recipeId: 'ci-pipeline', params: { tag: 'v2-rc1' } },
-    });
-    assert.equal(recipeRunRes.status, 200);
-    const runOut = recipeRunRes.json.result ?? recipeRunRes.json;
-    assert.equal(runOut.ok, true);
-    assert.equal(runOut.steps.length, 3);
-    assert.ok(runOut.steps.every((s) => s.ok));
-    assert.ok(runOut.steps[0].output.includes('PREP:v2-rc1'));
-    assert.ok(runOut.steps[1].output.includes('LINT:v2-rc1'));
-    assert.ok(runOut.steps[2].output.includes('UNIT:v2-rc1'));
-
-    const dangerRunRes = await apiJson(baseUrl, '/api/recipes/run', {
-      token,
-      method: 'POST',
-      body: { recipeId: 'danger-recipe' },
-    });
-    const dangerOut = dangerRunRes.json.result ?? dangerRunRes.json;
-    assert.equal(dangerOut.ok, false);
-    assert.match(JSON.stringify(dangerOut), /rm -rf|deletion|SafetyGuard/i);
-    logPass('YAML Recipe interpolated {{tag}}, ran parallel wave, and SafetyGuard blocked rm -rf');
-
-    // -------------------------------------------------------------------------
-    // [6/7] Factory / Pi Script Mode Isolated node:vm Sandbox
-    // -------------------------------------------------------------------------
-    logStep(6, 'Script Mode isolated node:vm sandbox (tools bridge, escape block, timeout)');
-    const scriptOkRes = await apiJson(baseUrl, '/api/script-mode/run', {
-      token,
-      method: 'POST',
-      body: {
-        sessionId: hookSessionId,
-        code: `
-          const text = await tools.read_file({ path: 'hook-allowed.txt' });
-          console.log('Script read length:', text.length);
-          return { text: text.trim(), upper: text.trim().toLowerCase() };
-        `,
-      },
-    });
-    assert.equal(scriptOkRes.status, 200);
-    const scriptOk = scriptOkRes.json;
-    assert.equal(scriptOk.ok, true);
-    assert.equal(scriptOk.toolCallsCount, 1);
-    assert.ok(scriptOk.logs.some((l) => l.includes('Script read length:')));
-    assert.equal(scriptOk.result.text, 'ALLOWED_BY_HOOK_V1');
-
-    // Escape & forbidden-globals probe
-    const escapeProbeRes = await apiJson(baseUrl, '/api/script-mode/run', {
-      token,
-      method: 'POST',
-      body: {
-        sessionId: hookSessionId,
-        code: `
-          let ctorBlocked = false;
-          try {
-            ({}).constructor.constructor('return process')();
-          } catch (err) {
-            ctorBlocked = true;
-          }
-          return {
-            typeofFetch: typeof fetch,
-            typeofProcess: typeof process,
-            typeofRequire: typeof require,
-            typeofFs: typeof fs,
-            typeofHttp: typeof http,
-            ctorBlocked,
-          };
-        `,
-      },
-    });
-    assert.equal(escapeProbeRes.status, 200);
-    const escapeProbe = escapeProbeRes.json;
-    assert.equal(escapeProbe.ok, true);
-    assert.equal(escapeProbe.result.typeofFetch, 'undefined');
-    assert.equal(escapeProbe.result.typeofProcess, 'undefined');
-    assert.equal(escapeProbe.result.typeofRequire, 'undefined');
-    assert.equal(escapeProbe.result.typeofFs, 'undefined');
-    assert.equal(escapeProbe.result.typeofHttp, 'undefined');
-    assert.equal(escapeProbe.result.ctorBlocked, true, 'Prototype constructor code-gen escape must be blocked');
-
-    // Timeout enforcement
-    const timeoutRes = await apiJson(baseUrl, '/api/script-mode/run', {
-      token,
-      method: 'POST',
-      body: {
-        sessionId: hookSessionId,
-        timeoutMs: 120,
-        code: 'while (true) {}',
-      },
-    });
-    assert.equal(timeoutRes.status, 200);
-    const timeoutOut = timeoutRes.json;
-    assert.equal(timeoutOut.ok, false);
-    assert.match(String(timeoutOut.error || ''), /timed out|execution/i);
-    logPass('Script Mode executed tools.read_file, blocked fetch/process/require/ctor escapes, and enforced timeout');
-
-    // -------------------------------------------------------------------------
-    // [7/7] Web UI bundle & AutomationDrawer CSS Variable Purity & API Alignment
-    // -------------------------------------------------------------------------
-    logStep(7, 'Web UI bundle, Phase 2 API alignment & AutomationDrawer CSS variable purity');
+    logStep(5, 'Web UI bundle & 100% CSS variable purity across all components');
     assert.ok(fs.existsSync(WEB_DIST_INDEX), `Missing ${WEB_DIST_INDEX}`);
-    assert.ok(
-      fs.existsSync(path.join(WEB_COMPONENTS_DIR, 'AutomationDrawer.tsx')),
-      'AutomationDrawer.tsx must exist',
-    );
-    const webApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'web', 'src', 'lib', 'api.ts'), 'utf8');
-    const runScriptBlockMatch = webApiSrc.match(/runScriptMode\([\s\S]*?\n  \},/);
-    assert.ok(runScriptBlockMatch, 'runScriptMode must exist in web/src/lib/api.ts');
-    assert.equal(
-      /unwrapField<ScriptRunResult>\s*\(\s*res\s*,\s*['"]result['"]\s*\)/.test(runScriptBlockMatch[0]),
-      false,
-      'web/src/lib/api.ts runScriptMode MUST NOT call unwrapField(res, "result") because ScriptRunResult itself has a .result field',
-    );
     const uiFiles = [...walkFiles(WEB_COMPONENTS_DIR, ['.tsx', '.ts'])];
     if (fs.existsSync(WEB_APP_PATH)) uiFiles.push(WEB_APP_PATH);
 
@@ -900,9 +743,9 @@ steps:
         `Forbidden hex color in ${path.relative(REPO_ROOT, filePath)}`,
       );
     }
-    logPass('web/dist/index.html built and AutomationDrawer + all UI components are 100% CSS-var bound');
+    logPass('web/dist/index.html built and all UI components are 100% CSS-var bound');
 
-    console.log('\nALL 7 PHASE 2 VERIFICATION GATES PASSED!');
+    console.log('\nALL 5 PHASE 2 VERIFICATION GATES PASSED!');
   } finally {
     if (savedTokenEnv === undefined) {
       delete process.env.OMNIKERNEL_DAEMON_TOKEN;

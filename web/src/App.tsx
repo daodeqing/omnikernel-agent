@@ -13,13 +13,11 @@ import { applyThemeState } from './lib/ws-client';
 import { useBootstrap } from './hooks/useBootstrap';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useSessionStream, type InspectorTab } from './hooks/useSessionStream';
-import { AutomationDrawer } from './components/AutomationDrawer';
 import { ChatMessageList } from './components/ChatMessageList';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { DualComposer } from './components/DualComposer';
 import { EcosystemPanel } from './components/EcosystemPanel';
 import { GatewaySettings } from './components/GatewaySettings';
-import { GeneMatrixDrawer } from './components/GeneMatrixDrawer';
 import { HandoffModal } from './components/HandoffModal';
 import { InboxTreeSidebar } from './components/InboxTreeSidebar';
 import { InspectorPane } from './components/InspectorPane';
@@ -42,8 +40,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const [rightTab, setRightTab] = useState<InspectorTab>('files');
   const [rightInspectorOpen, setRightInspectorOpen] = useState(false);
   const [arenaOpen, setArenaOpen] = useState(false);
-  const [genesOpen, setGenesOpen] = useState(false);
-  const [automationOpen, setAutomationOpen] = useState(false);
   const [ecosystemOpen, setEcosystemOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -178,8 +174,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       paletteOpen,
       handoffOpen,
       settingsOpen,
-      genesOpen,
-      automationOpen,
       ecosystemOpen,
       mobileQrOpen,
       leftDrawerOpen,
@@ -189,8 +183,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       if (paletteOpen) setPaletteOpen(false);
       else if (handoffOpen) setHandoffOpen(false);
       else if (settingsOpen) setSettingsOpen(false);
-      else if (genesOpen) setGenesOpen(false);
-      else if (automationOpen) setAutomationOpen(false);
       else if (ecosystemOpen) setEcosystemOpen(false);
       else if (mobileQrOpen) setMobileQrOpen(false);
       else if (leftDrawerOpen) setLeftDrawerOpen(false);
@@ -274,18 +266,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         group: t.palette.groupTools,
         label: arenaOpen ? t.palette.closeArena : t.palette.openArena,
         run: () => setArenaOpen((v) => !v),
-      },
-      {
-        id: 'open-genes',
-        group: t.palette.groupTools,
-        label: t.palette.openCapabilities,
-        run: () => setGenesOpen(true),
-      },
-      {
-        id: 'open-automation',
-        group: t.palette.groupTools,
-        label: t.palette.openAutomation,
-        run: () => setAutomationOpen(true),
       },
       {
         id: 'open-ecosystem',
@@ -415,11 +395,10 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     );
   }
 
-  const realGateways = boot.settings.gateways.filter(
-    (g) => g.enabled && g.baseUrl !== 'omnikernel://playground',
-  );
-  const hasRealModel = realGateways.some((g) => (g.models?.length ?? 0) > 0) ||
-    Boolean(boot.settings.modelRouting.chat?.modelId && !boot.settings.localPlaygroundEnabled);
+  const realGateways = boot.settings.gateways.filter((g) => g.enabled);
+  const hasRealModel =
+    realGateways.some((g) => (g.models?.length ?? 0) > 0) ||
+    Boolean(boot.settings.modelRouting.chat?.modelId);
   const gatewayLabel = (() => {
     const first = realGateways[0];
     if (!first) return '';
@@ -597,9 +576,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         onToggleUiMode={handleToggleUiMode}
         arenaOpen={arenaOpen}
         onToggleArena={() => setArenaOpen((v) => !v)}
-        genes={boot.genes}
-        onOpenGenes={() => setGenesOpen(true)}
-        onOpenAutomation={() => setAutomationOpen(true)}
         onOpenEcosystem={() => setEcosystemOpen(true)}
         onOpenMobileQr={() => void handleOpenMobileQr()}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -612,7 +588,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         hasRealModel={hasRealModel}
         gatewayLabel={gatewayLabel}
         wsState={stream.wsState}
-        localPlaygroundEnabled={Boolean(boot.settings.localPlaygroundEnabled)}
         onToggleLeftDrawer={() => {
           if (uiMode === 'visual') setVisualRailOpen((v) => !v);
           else setLeftDrawerOpen((v) => !v);
@@ -822,7 +797,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                     )}
                   </div>
                   <span className="text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
-                    {turnCount} {t.chat.turnsUnit}
+                    {turnCount}{' '}
+                    {locale === 'en' ? (turnCount === 1 ? 'turn' : 'turns') : t.chat.turnsUnit}
                   </span>
                 </div>
 
@@ -834,7 +810,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   isRunning={stream.isRunning}
                   bootstrapReady={boot.bootstrapReady}
                   availableModels={boot.availableModels}
-                  localPlaygroundEnabled={Boolean(boot.settings.localPlaygroundEnabled)}
                   onboardingBusy={boot.onboardingBusy}
                   onboardingDismissed={boot.onboardingDismissed}
                   coldStart={boot.coldStart}
@@ -850,7 +825,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   onDismissOnboarding={() => boot.setOnboardingDismissed(true)}
                   onDiscoverGateways={() => boot.handleDiscoverGateways(false)}
                   onOpenSettings={() => setSettingsOpen(true)}
-                  onTogglePlayground={boot.handleTogglePlayground}
                   onDecideApproval={async (id, decision, note) => {
                     await api.decideApproval(id, decision, note);
                     await boot.refreshBootstrap();
@@ -920,18 +894,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       )}
 
       {/* Drawers & Modals */}
-      <GeneMatrixDrawer
-        open={genesOpen}
-        genes={boot.genes}
-        onToggleGene={async (id, enabled) => {
-          const updated = await api.patchGene(id, { enabled });
-          boot.setGenes((prev) => prev.map((g) => (g.id === id ? updated : g)));
-          const cs = await api.getColdStartMetrics().catch(() => null);
-          if (cs) boot.setColdStart(cs);
-        }}
-        onClose={() => setGenesOpen(false)}
-      />
-
       <GatewaySettings
         open={settingsOpen}
         settings={boot.settings}
@@ -960,7 +922,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           await boot.refreshBootstrap();
         }}
         onDiscoverGateways={() => boot.handleDiscoverGateways(false)}
-        onTogglePlayground={boot.handleTogglePlayground}
         onClose={() => setSettingsOpen(false)}
       />
 
@@ -998,28 +959,12 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         onClose={() => setPaletteOpen(false)}
       />
 
-      <AutomationDrawer
-        open={automationOpen}
-        activeSessionId={boot.activeSessionId}
-        activeSession={boot.activeSession}
-        onSessionWorktreeChanged={async () => {
-          await boot.refreshBootstrap();
-          await stream.refreshGitDiff(boot.activeSessionId);
-          stream.setFilesRefreshSignal((n) => n + 1);
-        }}
-        onClose={() => setAutomationOpen(false)}
-        refreshSignal={stream.automationRefreshSignal}
-      />
-
       <EcosystemPanel
         open={ecosystemOpen}
-        activeSpacePath={boot.activeSession?.worktree_path || boot.activeSpace?.workspace_path}
-        onInsertPrompt={(text) => {
-          stream.handleComposerChange(
-            stream.composerText ? `${stream.composerText}\n${text}` : text,
-          );
-          setEcosystemOpen(false);
-        }}
+        activeSessionId={boot.activeSessionId}
+        activeSpacePath={
+          boot.activeSession?.worktree_path || boot.activeSpace?.workspace_path || ''
+        }
         onClose={() => setEcosystemOpen(false)}
       />
 

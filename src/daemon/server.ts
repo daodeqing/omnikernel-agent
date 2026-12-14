@@ -3,9 +3,6 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import { WebSocket, WebSocketServer } from 'ws';
 import { type AppConfig, ensureDaemonToken, loadConfig } from '../config.js';
-import { AcpManager } from '../ecosystem/acp-adapter.js';
-import { LocalRagEngine } from '../ecosystem/local-rag.js';
-import { LspManager } from '../ecosystem/lsp-manager.js';
 import { McpClientManager } from '../ecosystem/mcp-client.js';
 import { ExtensionManager } from '../extensions/extension-manager.js';
 import { GeneCatalog } from '../genes/gene-catalog.js';
@@ -14,13 +11,11 @@ import { AgentLoop } from '../harness/agent-loop.js';
 import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
 import { ToolRegistry } from '../harness/tool-registry.js';
-import { GatewayPool, PLAYGROUND_BASE_URL } from '../providers/gateway-pool.js';
-import { RecipeEngine } from '../recipes/recipe-engine.js';
+import { GatewayPool } from '../providers/gateway-pool.js';
 import { HookManager } from '../runtime/hook-manager.js';
 import { OmarchyThemeWatcher } from '../runtime/omarchy-theme.js';
 import { PiiRedactor } from '../runtime/pii-redactor.js';
 import { SafetyGuard } from '../runtime/safety-guard.js';
-import { ScriptSandbox } from '../runtime/script-sandbox.js';
 import { WorktreeManager } from '../runtime/worktree-manager.js';
 import { OmniDatabase } from '../storage/database.js';
 import { SessionTree } from '../storage/session-tree.js';
@@ -238,18 +233,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     emitEvent,
   });
 
-  const scriptSandbox = new ScriptSandbox();
-  const hookManager = new HookManager(db, config.workspaceDir, { scriptSandbox });
+  const hookManager = new HookManager(db, config.workspaceDir);
   const worktreeManager = new WorktreeManager(db, config.dataDir, {
     onEvent: (sessionId, worktree) => {
       emitEvent(sessionId, 'worktree.updated', { worktree });
     },
-  });
-  const recipeEngine = new RecipeEngine({
-    dataDir: config.dataDir,
-    workspaceDir: config.workspaceDir,
-    safetyGuard,
-    gatewayPool,
   });
   const extensionManager = new ExtensionManager({
     dataDir: config.dataDir,
@@ -257,47 +245,10 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     toolRegistry,
     emitEvent,
   });
-
-  const lspIdleRaw = process.env.OMNIKERNEL_LSP_IDLE_MS?.trim();
-  const lspIdleMs =
-    lspIdleRaw && Number.isFinite(Number(lspIdleRaw)) && Number(lspIdleRaw) > 0
-      ? Number(lspIdleRaw)
-      : undefined;
-  const acpManager = new AcpManager(db);
-  const lspManager = new LspManager({
-    workspaceDir: config.workspaceDir,
-    ...(lspIdleMs !== undefined ? { idleSleepMs: lspIdleMs } : {}),
-  });
-  const ragEngine = new LocalRagEngine(config.dataDir);
   const mcpClient = new McpClientManager({ db, toolRegistry });
 
-  // Automatic silent post-write/edit diagnostics self-correction loop (zero noise when clean)
-  coreExecutor.setAutoDiagnose(async (filePath, workspaceDir) => {
-    if (!geneCatalog.isEnabled('lsp_ondemand')) {
-      return null;
-    }
-    const diagRes = await lspManager.diagnose(filePath, workspaceDir);
-    const errors = (diagRes.diagnostics || []).filter((d) => d.severity === 'error');
-    if (errors.length === 0) {
-      return null;
-    }
-    const details = errors
-      .slice(0, 8)
-      .map(
-        (d) =>
-          `- L${d.line}:${d.column} [${d.code ?? d.source ?? 'typecheck'}] ${d.message}`,
-      )
-      .join('\n');
-    return `[Auto-Diagnostics (${errors.length} error(s) in ${filePath})]\n${details}`;
-  });
-
-  toolRegistry.setRecipeEngine(recipeEngine);
-  toolRegistry.setScriptSandbox(scriptSandbox);
   toolRegistry.setWorktreeManager(worktreeManager);
   toolRegistry.setExtensionManager(extensionManager);
-  toolRegistry.setAcpManager(acpManager);
-  toolRegistry.setLspManager(lspManager);
-  toolRegistry.setRagEngine(ragEngine);
 
   agentLoop.setHookManager(hookManager);
   agentLoop.setExtensionHooks(extensionManager);
@@ -360,9 +311,6 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   function getAppSettings(): AppSettings {
     const stored = db.getSetting<Partial<AppSettings>>('settings', {});
     const gateways = gatewayPool.getGateways();
-    const hasPlaygroundGw = gateways.some(
-      (g) => g.enabled && g.baseUrl === PLAYGROUND_BASE_URL,
-    );
     return {
       locale: isValidLocale(stored.locale) ? stored.locale : 'zh-CN',
       themeMode: isValidThemeMode(stored.themeMode) ? stored.themeMode : 'omarchy',
@@ -383,10 +331,6 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         typeof stored.allowLanRemote === 'boolean'
           ? stored.allowLanRemote
           : config.allowLanRemote,
-      localPlaygroundEnabled:
-        typeof stored.localPlaygroundEnabled === 'boolean'
-          ? stored.localPlaygroundEnabled && hasPlaygroundGw
-          : hasPlaygroundGw,
       gateways,
       modelRouting: orchestrator.getModelRouting(),
     };
@@ -424,9 +368,6 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (typeof patch.allowLanRemote === 'boolean') {
       nextStored.allowLanRemote = patch.allowLanRemote;
     }
-    if (typeof patch.localPlaygroundEnabled === 'boolean') {
-      nextStored.localPlaygroundEnabled = patch.localPlaygroundEnabled;
-    }
 
     db.setSetting('settings', nextStored);
 
@@ -462,14 +403,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     handoff,
     agentLoop,
     coreExecutor,
-    scriptSandbox,
     hookManager,
     worktreeManager,
-    recipeEngine,
     extensionManager,
-    acpManager,
-    lspManager,
-    ragEngine,
     mcpClient,
     emitEvent,
     resolveWorkspaceDir,
@@ -776,13 +712,6 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
     omarchyWatcher.stop();
     await mcpClient.shutdownAll().catch(() => {});
-    await acpManager.stopAll().catch(() => {});
-    await lspManager.sleep().catch(() => {});
-    try {
-      ragEngine.sleep();
-    } catch {
-      // ignore
-    }
 
     try {
       safetyGuard.rejectAllPending('Daemon stopping');
@@ -843,12 +772,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     streamBuffer,
     worktreeManager,
     hookManager,
-    scriptSandbox,
     extensionManager,
-    recipeEngine,
-    acpManager,
-    lspManager,
-    ragEngine,
     mcpClient,
     start,
     stop,

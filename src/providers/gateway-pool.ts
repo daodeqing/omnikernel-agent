@@ -12,11 +12,6 @@ import {
   parseOpenAiJsonCompletion,
   parseOpenAiSseOrJsonStream,
 } from './openai-adapter.js';
-import {
-  PLAYGROUND_BASE_URL,
-  PLAYGROUND_MODELS,
-  completePlaygroundChat,
-} from './playground-provider.js';
 import type {
   ChatContentPart,
   ChatMessagePayload,
@@ -24,7 +19,6 @@ import type {
   CompleteChatResponse,
 } from './provider-types.js';
 
-export { PLAYGROUND_BASE_URL, PLAYGROUND_MODELS };
 export type { ChatContentPart, ChatMessagePayload, CompleteChatRequest, CompleteChatResponse };
 
 export interface ProbedModelInfo {
@@ -56,7 +50,6 @@ export function estimateUsageUsd(
   let outputPerMillion = 6.0;
 
   if (
-    lower.includes('playground') ||
     lower.includes('ollama') ||
     lower.includes('local') ||
     lower.includes('llama')
@@ -217,28 +210,6 @@ export class GatewayPool {
       gateways.map(async (ep) => {
         if (!ep.enabled || !ep.baseUrl) {
           return ep;
-        }
-        if (ep.baseUrl === PLAYGROUND_BASE_URL) {
-          const modelIds = ep.models && ep.models.length > 0 ? ep.models : [...PLAYGROUND_MODELS];
-          for (const modelId of modelIds) {
-            const dedupeKey = `${ep.id}::${modelId}`;
-            if (!seen.has(dedupeKey)) {
-              seen.add(dedupeKey);
-              allModels.push({
-                id: modelId,
-                gatewayId: ep.id,
-                gatewayName: ep.name,
-                latencyMs: 1,
-              });
-            }
-          }
-          const nextEp: GatewayEndpoint = {
-            ...ep,
-            models: modelIds,
-            latencyMs: 1,
-          };
-          delete nextEp.lastError;
-          return nextEp;
         }
 
         const keys = ep.apiKeys.length > 0 ? ep.apiKeys : [''];
@@ -423,14 +394,6 @@ export class GatewayPool {
       }
     }
 
-    if (effectiveModel.startsWith('omnikernel-playground')) {
-      const pgGw = enabledGateways.find((g) => g.baseUrl === PLAYGROUND_BASE_URL);
-      if (pgGw) {
-        requestedGatewayId = pgGw.id;
-        hasExplicitPrefixGateway = true;
-      }
-    }
-
     if (!hasExplicitPrefixGateway && effectiveModel) {
       const currentTarget = requestedGatewayId
         ? enabledGateways.find((g) => g.id === requestedGatewayId)
@@ -467,20 +430,6 @@ export class GatewayPool {
         : undefined;
 
     for (const ep of orderedGateways) {
-      if (ep.baseUrl === PLAYGROUND_BASE_URL) {
-        // Never allow silent fallback to playground when caller explicitly asks for a real model
-        if (effectiveModel && !effectiveModel.startsWith('omnikernel-playground')) {
-          attemptErrors.push(
-            `Skipped offline demo gateway "${ep.id}" for explicit model "${effectiveModel}"`,
-          );
-          continue;
-        }
-        const modelToUse = effectiveModel || ep.models?.[0] || PLAYGROUND_MODELS[0];
-        const parsed = await completePlaygroundChat(req, ep.id, modelToUse, formattedTools);
-        this.recordEndpointStatus(ep.id, 18, undefined);
-        return parsed;
-      }
-
       const isFallbackGateway = Boolean(requestedGatewayId && ep.id !== requestedGatewayId);
       if (
         isFallbackGateway &&

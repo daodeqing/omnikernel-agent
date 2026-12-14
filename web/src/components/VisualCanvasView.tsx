@@ -58,20 +58,17 @@ export interface VisualCanvasViewProps {
 }
 
 function isReadableCanvasMessage(msg: MessageRecord): boolean {
-  if (msg.role === 'tool' || msg.role === 'plan' || msg.role === 'system_note') {
+  if (
+    msg.role === 'tool' ||
+    msg.role === 'plan' ||
+    msg.role === 'system_note' ||
+    msg.role === 'compaction'
+  ) {
     return false;
   }
   const trimmed = (msg.content || '').trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) return false;
-  if (trimmed.includes('omnikernel://playground')) return false;
-  if (
-    trimmed.includes('本地离线演练回复') ||
-    trimmed.includes('Offline Demo Reply') ||
-    trimmed.includes('omnikernel-playground')
-  ) {
-    return false;
-  }
   return true;
 }
 

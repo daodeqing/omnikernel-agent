@@ -8,8 +8,6 @@ export interface KeyboardShortcutsOptions {
     paletteOpen: boolean;
     handoffOpen: boolean;
     settingsOpen: boolean;
-    genesOpen: boolean;
-    automationOpen: boolean;
     ecosystemOpen: boolean;
     mobileQrOpen: boolean;
     leftDrawerOpen: boolean;

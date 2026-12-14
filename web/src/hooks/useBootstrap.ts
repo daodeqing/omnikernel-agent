@@ -143,7 +143,6 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
       setBootstrapReady(true);
       if (
         !autoDiscoveryRef.current &&
-        !boot.settings?.localPlaygroundEnabled &&
         !boot.settings?.modelRouting?.chat?.modelId
       ) {
         autoDiscoveryRef.current = true;
@@ -253,22 +252,6 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
     [refreshBootstrap, settings.modelRouting],
   );
 
-  const handleTogglePlayground = useCallback(
-    async (enabled: boolean): Promise<void> => {
-      setOnboardingBusy(true);
-      try {
-        await api.togglePlayground(enabled);
-        setOnboardingDismissed(enabled);
-        await refreshBootstrap();
-      } catch (err) {
-        setErrorBanner(err instanceof Error ? err.message : String(err));
-      } finally {
-        setOnboardingBusy(false);
-      }
-    },
-    [refreshBootstrap],
-  );
-
   const persistLocaleSetting = useCallback((nextLocale: AppLocale) => {
     setSettings((prev) => ({ ...prev, locale: nextLocale }));
     if (typeof window !== 'undefined' && api) {
@@ -317,7 +300,6 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
     handleDeleteSession,
     handleDeleteSpace,
     handleDiscoverGateways,
-    handleTogglePlayground,
     persistLocaleSetting,
   };
 }

@@ -1,1383 +1,665 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Activity,
-  BookOpen,
-  Bot,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Cpu,
-  Database,
-  FileCode,
-  FileJson,
-  Globe,
-  Moon,
-  PlugZap,
+  Check,
+  GitBranch,
+  Link2,
+  Plug,
   Plus,
   RefreshCw,
-  Search,
-  Send,
+  Shield,
   Trash2,
-  Unplug,
+  Upload,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
-  AcpWorkerInfo,
-  LspDiagnostic,
-  LspStatus,
+  ExtensionSummary,
+  HookDefinition,
   McpServerRecord,
-  McpToolSummary,
   McpTransport,
-  RagChunk,
-  RagQueryResult,
-  RagStatus,
+  WorktreeInfo,
 } from '../../../src/types';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
 export interface EcosystemPanelProps {
   open: boolean;
-  activeSpacePath?: string;
-  onInsertPrompt: (text: string) => void;
   onClose: () => void;
+  activeSessionId?: string;
+  activeSpacePath: string;
 }
 
-type EcoTab = 'mcp' | 'acp' | 'lsp' | 'rag';
+type PanelTab = 'mcp' | 'workspace';
 
-interface McpPresetTemplate {
-  id: string;
-  label: string;
-  name: string;
-  transport: McpTransport;
-  command: string;
-  args: string;
-  envText: string;
-}
-
-const MCP_PRESETS: McpPresetTemplate[] = [
-  {
-    id: 'filesystem',
-    label: 'Filesystem',
-    name: 'filesystem',
-    transport: 'stdio',
-    command: 'npx',
-    args: '-y @modelcontextprotocol/server-filesystem .',
-    envText: '',
-  },
-  {
-    id: 'github',
-    label: 'GitHub',
-    name: 'github',
-    transport: 'stdio',
-    command: 'npx',
-    args: '-y @modelcontextprotocol/server-github',
-    envText: 'GITHUB_PERSONAL_ACCESS_TOKEN=',
-  },
-  {
-    id: 'fetch',
-    label: 'Fetch',
-    name: 'fetch',
-    transport: 'stdio',
-    command: 'uvx',
-    args: 'mcp-server-fetch',
-    envText: '',
-  },
-];
-
-function parseKvLines(raw: string, separator: '=' | ':'): Record<string, string> | undefined {
+function parseKvLines(raw: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    const idx = trimmed.indexOf(separator);
+    const eq = trimmed.indexOf('=');
+    const colon = trimmed.indexOf(':');
+    const idx = eq > 0 ? eq : colon > 0 ? colon : -1;
     if (idx <= 0) continue;
-    const key = trimmed.slice(0, idx).trim();
-    const val = trimmed.slice(idx + 1).trim();
-    if (key) out[key] = val;
+    const k = trimmed.slice(0, idx).trim();
+    const v = trimmed.slice(idx + 1).trim();
+    if (k) out[k] = v;
   }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function getChunkCitation(chunk: RagChunk): string {
-  const startLine =
-    typeof chunk.metadata?.startLine === 'number' ? (chunk.metadata.startLine as number) : undefined;
-  const endLine =
-    typeof chunk.metadata?.endLine === 'number' ? (chunk.metadata.endLine as number) : undefined;
-  return startLine
-    ? `${chunk.documentPath}:${startLine}${endLine && endLine !== startLine ? `-${endLine}` : ''}`
-    : `${chunk.documentPath}#${chunk.chunkIndex + 1}`;
+  return out;
 }
 
 export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
   open,
-  activeSpacePath = '',
-  onInsertPrompt,
   onClose,
+  activeSessionId,
+  activeSpacePath,
 }) => {
   const { locale, t } = useI18n();
-  const [tab, setTab] = useState<EcoTab>('mcp');
+  const isEn = locale === 'en';
+  const [tab, setTab] = useState<PanelTab>('mcp');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // External MCP Servers
-  const [mcpServers, setMcpServers] = useState<McpServerRecord[]>([]);
+  // MCP state
+  const [servers, setServers] = useState<McpServerRecord[]>([]);
   const [mcpName, setMcpName] = useState('');
   const [mcpTransport, setMcpTransport] = useState<McpTransport>('stdio');
-  const [mcpCommand, setMcpCommand] = useState('');
+  const [mcpCommand, setMcpCommand] = useState('npx');
   const [mcpArgs, setMcpArgs] = useState('');
-  const [mcpUrl, setMcpUrl] = useState('');
   const [mcpEnvText, setMcpEnvText] = useState('');
+  const [mcpUrl, setMcpUrl] = useState('');
   const [mcpHeadersText, setMcpHeadersText] = useState('');
-  const [mcpImportOpen, setMcpImportOpen] = useState(false);
-  const [mcpImportJson, setMcpImportJson] = useState('');
-  const [expandedTool, setExpandedTool] = useState<{
-    serverId: string;
-    tool: McpToolSummary;
-  } | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importJson, setImportJson] = useState('');
 
-  // External CLI Agents
-  const [workers, setWorkers] = useState<AcpWorkerInfo[]>([]);
-  const [workerPrompts, setWorkerPrompts] = useState<Record<string, string>>({});
-  const [workerResponses, setWorkerResponses] = useState<
-    Record<string, { ok: boolean; output: string; error?: string }>
-  >({});
-  const [showAddWorker, setShowAddWorker] = useState(false);
-  const [workerName, setWorkerName] = useState('');
-  const [workerProtocol, setWorkerProtocol] = useState<'cli' | 'acp'>('cli');
-  const [workerCommand, setWorkerCommand] = useState('');
-  const [workerArgs, setWorkerArgs] = useState('');
+  // Workspace Phase 2 state (Worktrees + Extensions + Hooks)
+  const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
+  const [extensions, setExtensions] = useState<ExtensionSummary[]>([]);
+  const [hooks, setHooks] = useState<HookDefinition[]>([]);
 
-  // Diagnostics (LSP)
-  const [lspStatus, setLspStatus] = useState<LspStatus>({
-    active: false,
-    state: 'sleeping',
-    servers: [],
-    totalMemoryMb: 0,
-  });
-  const [diagPath, setDiagPath] = useState('src/types.ts');
-  const [diagnostics, setDiagnostics] = useState<LspDiagnostic[]>([]);
-  const [diagFormatted, setDiagFormatted] = useState<string | null>(null);
-
-  // Local Docs (RAG)
-  const [ragStatus, setRagStatus] = useState<RagStatus>({
-    state: 'dormant',
-    documentsCount: 0,
-    chunksCount: 0,
-    memoryMb: 0,
-  });
-  const [ragDir, setRagDir] = useState(activeSpacePath);
-  const [ragQueryText, setRagQueryText] = useState('');
-  const [ragResult, setRagResult] = useState<RagQueryResult | null>(null);
-  const [ragChunks, setRagChunks] = useState<RagChunk[]>([]);
-  const [showAllChunks, setShowAllChunks] = useState(false);
-
-  useEffect(() => {
-    setRagDir(activeSpacePath);
-  }, [activeSpacePath]);
-
-  const loadAll = useCallback(async () => {
-    setError(null);
+  const refreshAll = useCallback(async () => {
+    setErrorMsg(null);
     try {
-      const [mcpRes, acpRes, lspRes, ragRes] = await Promise.all([
+      const [mcpRes, wtRes, extRes, hookRes] = await Promise.all([
         api.listMcpServers(),
-        api.listAcpWorkers(),
-        api.getLspStatus(),
-        api.getRagStatus(),
+        api.listWorktrees().catch(() => []),
+        api.listExtensions().catch(() => []),
+        api.listHooks().catch(() => []),
       ]);
-      setMcpServers(mcpRes);
-      setWorkers(acpRes);
-      setLspStatus(lspRes);
-      setRagStatus(ragRes);
+      setServers(mcpRes);
+      setWorktrees(wtRes);
+      setExtensions(extRes);
+      setHooks(hookRes);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
   useEffect(() => {
     if (!open) return;
-    void loadAll();
-  }, [open, loadAll]);
+    void refreshAll();
+  }, [open, refreshAll]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
-  // --- MCP Handlers ---
-  const handleAddMcp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!mcpName.trim()) return;
-    if (mcpTransport === 'stdio' && !mcpCommand.trim()) return;
-    if (mcpTransport === 'http' && !mcpUrl.trim()) return;
-
+  const handleAddMcp = async (connectNow: boolean) => {
+    if (!mcpName.trim()) {
+      setErrorMsg(isEn ? 'Server name is required' : '请填写 MCP 服务名称');
+      return;
+    }
     setBusy(true);
-    setError(null);
+    setErrorMsg(null);
+    setStatusMsg(null);
     try {
-      const args = mcpArgs
-        .split(/\s+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const env = mcpTransport === 'stdio' ? parseKvLines(mcpEnvText, '=') : undefined;
-      const headers = mcpTransport === 'http' ? parseKvLines(mcpHeadersText, ':') : undefined;
+      const env = parseKvLines(mcpEnvText);
+      const headers = parseKvLines(mcpHeadersText);
       await api.saveMcpServer({
         name: mcpName.trim(),
         transport: mcpTransport,
         ...(mcpTransport === 'stdio'
-          ? { command: mcpCommand.trim(), args, ...(env ? { env } : {}) }
-          : { url: mcpUrl.trim(), ...(headers ? { headers } : {}) }),
-        connect: true,
+          ? {
+              command: mcpCommand.trim(),
+              args: mcpArgs
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean),
+              ...(Object.keys(env).length > 0 ? { env } : {}),
+            }
+          : {
+              url: mcpUrl.trim(),
+              ...(Object.keys(headers).length > 0 ? { headers } : {}),
+            }),
+        enabled: true,
+        connect: connectNow,
       });
       setMcpName('');
-      setMcpCommand('');
       setMcpArgs('');
-      setMcpUrl('');
       setMcpEnvText('');
+      setMcpUrl('');
       setMcpHeadersText('');
-      await loadAll();
+      setStatusMsg(isEn ? 'MCP server saved.' : '已保存 MCP 服务。');
+      await refreshAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
-  };
-
-  const applyMcpPreset = (preset: McpPresetTemplate) => {
-    setMcpName(preset.name);
-    setMcpTransport(preset.transport);
-    setMcpCommand(preset.command);
-    setMcpArgs(preset.args);
-    setMcpEnvText(preset.envText);
-    setMcpUrl('');
-    setMcpHeadersText('');
   };
 
   const handleImportMcpJson = async () => {
-    if (!mcpImportJson.trim()) return;
     setBusy(true);
-    setError(null);
+    setErrorMsg(null);
+    setStatusMsg(null);
     try {
-      const parsed = JSON.parse(mcpImportJson) as Record<string, unknown>;
-      const mapObj =
-        parsed.mcpServers && typeof parsed.mcpServers === 'object'
-          ? (parsed.mcpServers as Record<string, unknown>)
-          : parsed.command || parsed.url
-            ? { [String(parsed.name || 'imported-mcp')]: parsed }
-            : parsed;
-
-      const entries = Object.entries(mapObj).filter(
-        ([, val]) => val && typeof val === 'object',
-      );
-      if (entries.length === 0) {
-        throw new Error(
-          locale === 'en' ? 'No valid server definitions found in JSON.' : 'JSON 中未发现有效的 MCP 服务定义。',
-        );
-      }
-
-      for (const [srvName, rawCfg] of entries) {
-        const cfg = rawCfg as Record<string, unknown>;
+      const parsed = JSON.parse(importJson) as {
+        mcpServers?: Record<
+          string,
+          {
+            command?: string;
+            args?: string[];
+            env?: Record<string, string>;
+            url?: string;
+            headers?: Record<string, string>;
+          }
+        >;
+      };
+      const map = parsed.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : parsed;
+      let count = 0;
+      for (const [name, cfg] of Object.entries(map as Record<string, Record<string, unknown>>)) {
+        if (!cfg || typeof cfg !== 'object') continue;
         const isHttp = typeof cfg.url === 'string' && cfg.url.trim().length > 0;
-        const cmd = typeof cfg.command === 'string' ? cfg.command.trim() : '';
-        if (!isHttp && !cmd) continue;
-        const argsArr = Array.isArray(cfg.args)
-          ? cfg.args.map((a) => String(a))
-          : typeof cfg.args === 'string'
-            ? cfg.args.split(/\s+/).filter(Boolean)
-            : [];
-        const envObj =
-          cfg.env && typeof cfg.env === 'object'
-            ? Object.fromEntries(
-                Object.entries(cfg.env as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]),
-              )
-            : undefined;
-        const headersObj =
-          cfg.headers && typeof cfg.headers === 'object'
-            ? Object.fromEntries(
-                Object.entries(cfg.headers as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]),
-              )
-            : undefined;
-
         await api.saveMcpServer({
-          name: srvName,
+          name,
           transport: isHttp ? 'http' : 'stdio',
           ...(isHttp
-            ? { url: String(cfg.url).trim(), ...(headersObj ? { headers: headersObj } : {}) }
-            : { command: cmd, args: argsArr, ...(envObj ? { env: envObj } : {}) }),
+            ? {
+                url: String(cfg.url),
+                ...(cfg.headers && typeof cfg.headers === 'object'
+                  ? { headers: cfg.headers as Record<string, string> }
+                  : {}),
+              }
+            : {
+                command: typeof cfg.command === 'string' ? cfg.command : 'npx',
+                args: Array.isArray(cfg.args) ? cfg.args.map(String) : [],
+                ...(cfg.env && typeof cfg.env === 'object'
+                  ? { env: cfg.env as Record<string, string> }
+                  : {}),
+              }),
+          enabled: true,
           connect: false,
         });
+        count += 1;
       }
-
-      setMcpImportJson('');
-      setMcpImportOpen(false);
-      await loadAll();
+      setImportJson('');
+      setImportOpen(false);
+      setStatusMsg(isEn ? `Imported ${count} MCP server(s).` : `已导入 ${count} 个 MCP 服务。`);
+      await refreshAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleConnectMcp = async (id: string) => {
+  const handleToggleMcpConnection = async (srv: McpServerRecord) => {
     setBusy(true);
-    setError(null);
+    setErrorMsg(null);
     try {
-      await api.connectMcpServer(id);
-      await loadAll();
+      if (srv.status === 'connected') {
+        await api.disconnectMcpServer(srv.id);
+      } else {
+        await api.connectMcpServer(srv.id);
+      }
+      await refreshAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleDisconnectMcp = async (id: string) => {
+  const handleDeleteMcp = async (id: string) => {
     setBusy(true);
-    setError(null);
-    try {
-      await api.disconnectMcpServer(id);
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRemoveMcp = async (id: string) => {
-    setBusy(true);
-    setError(null);
+    setErrorMsg(null);
     try {
       await api.removeMcpServer(id);
-      if (expandedTool && expandedTool.serverId === id) {
-        setExpandedTool(null);
-      }
-      await loadAll();
+      await refreshAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
-  // --- External CLI Handlers ---
-  const handleDetectWorkers = async () => {
+  const handleCreateWorktree = async () => {
+    if (!activeSessionId) return;
     setBusy(true);
-    setError(null);
+    setErrorMsg(null);
     try {
-      const list = await api.detectAcpWorkers();
-      setWorkers(list);
+      await api.createWorktree({ sessionId: activeSessionId });
+      setStatusMsg(isEn ? 'Worktree created for active session.' : '已为当前会话创建隔离 Worktree。');
+      await refreshAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleAddWorker = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!workerName.trim() || !workerCommand.trim()) return;
+  const handleReloadExtensions = async () => {
     setBusy(true);
-    setError(null);
+    setErrorMsg(null);
     try {
-      const args = workerArgs
-        .split(/\s+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      await api.registerAcpWorker({
-        name: workerName.trim(),
-        provider: 'custom',
-        protocol: workerProtocol,
-        command: workerCommand.trim(),
-        args,
-      });
-      setWorkerName('');
-      setWorkerCommand('');
-      setWorkerArgs('');
-      setShowAddWorker(false);
-      await loadAll();
+      const reloaded = await api.reloadExtensions();
+      const list = reloaded.extensions ?? [];
+      setExtensions(list);
+      setStatusMsg(
+        isEn ? `Reloaded ${list.length} extension(s).` : `已热重载 ${list.length} 个扩展。`,
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleRemoveWorker = async (id: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.removeAcpWorker(id);
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePromptWorker = async (id: string) => {
-    const prompt = (workerPrompts[id] ?? '').trim();
-    if (!prompt) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await api.promptAcpWorker(id, {
-        prompt,
-        ...(activeSpacePath ? { cwd: activeSpacePath } : {}),
-      });
-      setWorkerResponses((prev) => ({
-        ...prev,
-        [id]: { ok: res.ok, output: res.output },
-      }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setWorkerResponses((prev) => ({
-        ...prev,
-        [id]: { ok: false, output: '', error: msg },
-      }));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  // --- LSP Handlers ---
-  const handleDiagnose = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!diagPath.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await api.diagnoseFile({
-        filePath: diagPath.trim(),
-        ...(activeSpacePath ? { workspaceDir: activeSpacePath } : {}),
-      });
-      setDiagnostics(res.diagnostics);
-      setDiagFormatted(res.formatted);
-      setLspStatus(res.status);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSleepLsp = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      setLspStatus(await api.sleepLsp());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  // --- RAG Handlers ---
-  const handleIndexRag = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const target = ragDir.trim() || activeSpacePath;
-      const st = await api.indexRagDirectory(target ? { dirPath: target } : {});
-      setRagStatus(st);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleQueryRag = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!ragQueryText.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await api.queryRag({ query: ragQueryText.trim(), topK: 5 });
-      setRagResult(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSleepRag = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      setRagStatus(await api.sleepRag());
-      setRagResult(null);
-      setRagChunks([]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleToggleChunks = async () => {
-    const next = !showAllChunks;
-    setShowAllChunks(next);
-    if (next) {
-      try {
-        const res = await api.listRagChunks(24, 0);
-        setRagChunks(res.chunks);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    }
-  };
-
-  const lspSleeping = !lspStatus.active || lspStatus.state === 'sleeping';
-  const ragDormant = ragStatus.state === 'dormant';
+  const connectedCount = servers.filter((s) => s.status === 'connected').length;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg-canvas)_72%,transparent)] backdrop-blur-xs"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label={t.integrations.title}
-    >
-      <div
-        className="w-full max-w-3xl h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] text-[var(--fg-primary)] shadow-[var(--shadow-lg)] flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+      <div className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 flex items-center justify-between gap-2 shrink-0">
-          <div className="min-w-0 flex items-center gap-2.5">
-            <Globe className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold truncate">{t.integrations.title}</h2>
-              <p className="text-[11px] text-[var(--fg-muted)] mt-0.5 truncate">
-                {t.integrations.mcpDesc}
-              </p>
-            </div>
+        <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Plug className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.6} />
+            <h2 className="text-[14px] font-semibold truncate">{t.integrations.title}</h2>
+            <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--fg-muted)] omni-mono">
+              {connectedCount}/{servers.length} MCP
+            </span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t.common.close}
-            className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
-          >
-            <X className="w-4 h-4" strokeWidth={1.5} />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              disabled={busy}
+              className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--fg-muted)] cursor-pointer"
+              title={t.common.refresh}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--fg-muted)] cursor-pointer"
+              title={t.common.close}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
-        {/* 4 Tabs */}
-        <div className="px-5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap gap-1.5 shrink-0">
+        {/* Focused 2-Tab Bar */}
+        <div className="px-4 pt-2 border-b border-[var(--border-subtle)] flex items-center gap-2 text-[12px]">
           <button
             type="button"
             onClick={() => setTab('mcp')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3 py-2 border-b-2 cursor-pointer transition-colors ${
               tab === 'mcp'
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                ? 'border-[var(--accent)] text-[var(--fg-primary)] font-medium'
+                : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
             }`}
           >
-            <PlugZap className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>
-              {t.integrations.tabMcp} ({mcpServers.length})
-            </span>
+            <Plug className="w-3.5 h-3.5" />
+            <span>{isEn ? 'MCP Servers' : 'MCP 工具服务'}</span>
           </button>
-
           <button
             type="button"
-            onClick={() => setTab('acp')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
-              tab === 'acp'
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+            onClick={() => setTab('workspace')}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 border-b-2 cursor-pointer transition-colors ${
+              tab === 'workspace'
+                ? 'border-[var(--accent)] text-[var(--fg-primary)] font-medium'
+                : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
             }`}
           >
-            <Bot className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>
-              {t.integrations.tabExternalClis} ({workers.length})
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('lsp')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
-              tab === 'lsp'
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
-            }`}
-          >
-            <Cpu className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>{t.integrations.tabDiagnostics}</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
-                lspSleeping
-                  ? 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
-                  : 'bg-[color-mix(in_srgb,var(--status-ok)_15%,transparent)] text-[var(--status-ok)]'
-              }`}
-            >
-              {lspSleeping ? '0 MB' : `${lspStatus.totalMemoryMb} MB`}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('rag')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
-              tab === 'rag'
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
-            }`}
-          >
-            <Database className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>{t.integrations.tabLocalDocs}</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
-                ragDormant
-                  ? 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
-                  : 'bg-[color-mix(in_srgb,var(--status-ok)_15%,transparent)] text-[var(--status-ok)]'
-              }`}
-            >
-              {ragDormant ? '0 MB' : `${ragStatus.chunksCount}`}
-            </span>
+            <GitBranch className="w-3.5 h-3.5" />
+            <span>{isEn ? 'Worktrees & Extensions' : '工作区隔离与扩展'}</span>
           </button>
         </div>
 
-        {error && (
-          <div className="mx-5 mt-3 px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-xs text-[var(--status-danger)]">
-            {error}
+        {/* Status / Error banners */}
+        {(statusMsg || errorMsg) && (
+          <div className="px-4 pt-2.5">
+            {statusMsg && (
+              <div className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-ok)]/40 bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-[11px] text-[var(--status-ok)]">
+                {statusMsg}
+              </div>
+            )}
+            {errorMsg && (
+              <div className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-danger)]/40 bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-[11px] text-[var(--status-danger)]">
+                {errorMsg}
+              </div>
+            )}
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-          {/* Tab 1: External MCP Servers */}
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {tab === 'mcp' && (
-            <div className="space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold text-[var(--fg-primary)]">
-                    {t.integrations.mcpHeading}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] font-medium">
-                    {t.integrations.mcpZeroTokenBadge}
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  data-testid="mcp-import-toggle"
-                  onClick={() => setMcpImportOpen((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] border text-[11px] cursor-pointer ${
-                    mcpImportOpen
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]'
-                  }`}
-                >
-                  <FileJson className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>{t.integrations.mcpImportBtn}</span>
-                </button>
-              </div>
-
-              {mcpImportOpen && (
-                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--accent)]/45 bg-[var(--bg-canvas)] space-y-2.5">
-                  <textarea
-                    rows={4}
-                    value={mcpImportJson}
-                    onChange={(e) => setMcpImportJson(e.target.value)}
-                    placeholder={t.integrations.mcpImportPlaceholder}
-                    className="w-full p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
-                  />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setMcpImportOpen(false)}
-                      className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] cursor-pointer"
-                    >
-                      {t.common.cancel}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || !mcpImportJson.trim()}
-                      onClick={() => void handleImportMcpJson()}
-                      className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-45 cursor-pointer"
-                    >
-                      {t.integrations.mcpImportApply}
-                    </button>
+            <>
+              <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[12px] font-medium">
+                    {isEn ? 'Add MCP Server (0 Cold-Start Tokens via ToolSearch)' : '添加 MCP 工具服务（按需零冷启动 Token）'}
                   </div>
-                </div>
-              )}
-
-              {/* Quick Starter Templates + Main Form */}
-              <form
-                onSubmit={(e) => void handleAddMcp(e)}
-                className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-3"
-              >
-                <div className="flex flex-wrap items-center gap-1.5 pb-1 border-b border-[var(--border-subtle)]/70">
-                  <span className="text-[11px] text-[var(--fg-muted)]">
-                    {t.integrations.mcpTemplatesLabel}
-                  </span>
-                  {MCP_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => applyMcpPreset(preset)}
-                      className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[11px] text-[var(--fg-primary)] cursor-pointer"
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setImportOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>{isEn ? 'Import mcp.json' : '导入 mcp.json'}</span>
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
+                {importOpen && (
+                  <div className="space-y-2 p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                    <textarea
+                      value={importJson}
+                      onChange={(e) => setImportJson(e.target.value)}
+                      rows={4}
+                      placeholder='{"mcpServers":{"filesystem":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","."]}}}'
+                      className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setImportOpen(false)}
+                        className="px-2.5 py-1 rounded border border-[var(--border-subtle)] text-[11px] cursor-pointer"
+                      >
+                        {t.common.cancel}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || !importJson.trim()}
+                        onClick={() => void handleImportMcpJson()}
+                        className="px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+                      >
+                        {isEn ? 'Import' : '确认导入'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px]">
                   <input
-                    type="text"
                     value={mcpName}
                     onChange={(e) => setMcpName(e.target.value)}
-                    placeholder={t.integrations.mcpNamePlaceholder}
-                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                    placeholder={isEn ? 'Server name (e.g. github)' : '服务名（如 github）'}
+                    className="px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   <select
                     value={mcpTransport}
-                    onChange={(e) => setMcpTransport(e.target.value as McpTransport)}
-                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                    onChange={(e) => setMcpTransport(e.target.value === 'http' ? 'http' : 'stdio')}
+                    className="px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                   >
-                    <option value="stdio">{t.integrations.mcpTransportStdio}</option>
-                    <option value="http">{t.integrations.mcpTransportHttp}</option>
+                    <option value="stdio">Stdio (Local CLI)</option>
+                    <option value="http">HTTP / JSON-RPC</option>
                   </select>
-
                   {mcpTransport === 'stdio' ? (
-                    <>
-                      <input
-                        type="text"
-                        value={mcpCommand}
-                        onChange={(e) => setMcpCommand(e.target.value)}
-                        placeholder={t.integrations.mcpCommandPlaceholder}
-                        className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                      />
-                      <input
-                        type="text"
-                        value={mcpArgs}
-                        onChange={(e) => setMcpArgs(e.target.value)}
-                        placeholder={t.integrations.mcpArgsPlaceholder}
-                        className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                      />
-                      <label className="min-[600px]:col-span-2 space-y-1 block">
-                        <span className="text-[11px] text-[var(--fg-muted)] block">
-                          {t.integrations.mcpEnvLabel}
-                        </span>
-                        <textarea
-                          rows={2}
-                          value={mcpEnvText}
-                          onChange={(e) => setMcpEnvText(e.target.value)}
-                          placeholder={t.integrations.mcpEnvPlaceholder}
-                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
-                        />
-                      </label>
-                    </>
+                    <input
+                      value={mcpCommand}
+                      onChange={(e) => setMcpCommand(e.target.value)}
+                      placeholder="npx / uvx / node"
+                      className="px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                    />
                   ) : (
-                    <>
-                      <input
-                        type="url"
-                        value={mcpUrl}
-                        onChange={(e) => setMcpUrl(e.target.value)}
-                        placeholder={t.integrations.mcpUrlPlaceholder}
-                        className="min-[600px]:col-span-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                      />
-                      <label className="min-[600px]:col-span-2 space-y-1 block">
-                        <span className="text-[11px] text-[var(--fg-muted)] block">
-                          {t.integrations.mcpHeadersLabel}
-                        </span>
-                        <textarea
-                          rows={2}
-                          value={mcpHeadersText}
-                          onChange={(e) => setMcpHeadersText(e.target.value)}
-                          placeholder={t.integrations.mcpHeadersPlaceholder}
-                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
-                        />
-                      </label>
-                    </>
+                    <input
+                      value={mcpUrl}
+                      onChange={(e) => setMcpUrl(e.target.value)}
+                      placeholder="http://127.0.0.1:3000/mcp"
+                      className="px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                    />
                   )}
                 </div>
 
-                <div className="flex justify-end">
+                {mcpTransport === 'stdio' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                    <input
+                      value={mcpArgs}
+                      onChange={(e) => setMcpArgs(e.target.value)}
+                      placeholder={isEn ? 'Args (space-separated)' : '命令行参数（空格分隔）'}
+                      className="px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                    />
+                    <input
+                      value={mcpEnvText}
+                      onChange={(e) => setMcpEnvText(e.target.value)}
+                      placeholder="ENV_KEY=value (optional)"
+                      className="px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                ) : (
+                  <input
+                    value={mcpHeadersText}
+                    onChange={(e) => setMcpHeadersText(e.target.value)}
+                    placeholder="Authorization=Bearer ... (optional headers, one per line)"
+                    className="w-full px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                  />
+                )}
+
+                <div className="flex justify-end gap-2">
                   <button
-                    type="submit"
-                    disabled={
-                      busy ||
-                      !mcpName.trim() ||
-                      (mcpTransport === 'stdio' ? !mcpCommand.trim() : !mcpUrl.trim())
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAddMcp(false)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[11px] cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>{t.integrations.mcpAddConnectBtn}</span>
+                    <Plus className="w-3 h-3" />
+                    <span>{isEn ? 'Save' : '仅保存'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAddMcp(true)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium cursor-pointer"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>{isEn ? 'Save & Connect' : '保存并连接'}</span>
                   </button>
                 </div>
-              </form>
+              </div>
 
-              {mcpServers.length === 0 ? (
-                <div className="py-8 px-4 rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] text-center text-[var(--fg-muted)]">
-                  {t.integrations.mcpEmpty}
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {mcpServers.map((srv) => (
+              <div className="space-y-2">
+                {servers.length === 0 ? (
+                  <div className="text-[12px] text-[var(--fg-muted)] py-6 text-center border border-dashed border-[var(--border-subtle)] rounded-[var(--radius-md)]">
+                    {isEn ? 'No MCP servers configured yet.' : '尚未配置 MCP 工具服务。'}
+                  </div>
+                ) : (
+                  servers.map((srv) => (
                     <div
                       key={srv.id}
-                      className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
+                      className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-semibold truncate">{srv.name}</span>
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] omni-mono">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[12px] font-medium truncate">{srv.name}</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--fg-muted)] omni-mono">
                             {srv.transport}
                           </span>
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                            className={`text-[10px] px-1.5 py-0.5 rounded ${
                               srv.status === 'connected'
-                                ? 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
-                                : srv.status === 'error'
-                                  ? 'bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)]'
-                                  : 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
+                                ? 'text-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)]'
+                                : 'text-[var(--fg-muted)] bg-[var(--bg-elevated)]'
                             }`}
                           >
-                            {srv.status} · {srv.toolsCount} tools
+                            {srv.status}
                           </span>
                         </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {srv.status === 'connected' ? (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleDisconnectMcp(srv.id)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-                            >
-                              <Unplug className="w-3 h-3" strokeWidth={1.5} />
-                              <span>{t.integrations.mcpDisconnectBtn}</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleConnectMcp(srv.id)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
-                            >
-                              <PlugZap className="w-3 h-3" strokeWidth={1.5} />
-                              <span>{t.integrations.mcpConnectBtn}</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleRemoveMcp(srv.id)}
-                            title={t.integrations.mcpRemoveBtn}
-                            aria-label={`${t.integrations.mcpRemoveBtn} ${srv.name}`}
-                            className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                          </button>
+                        <div className="text-[11px] text-[var(--fg-muted)] omni-mono truncate mt-0.5">
+                          {srv.transport === 'stdio'
+                            ? `${srv.command ?? ''} ${(srv.args ?? []).join(' ')}`
+                            : srv.url ?? ''}
                         </div>
-                      </div>
-
-                      <div className="text-[11px] omni-mono text-[var(--fg-muted)] truncate">
-                        {srv.transport === 'stdio'
-                          ? `${srv.command ?? ''} ${(srv.args ?? []).join(' ')}`.trim()
-                          : srv.url}
-                      </div>
-
-                      {srv.lastError && (
-                        <div className="text-[11px] text-[var(--status-danger)] omni-mono">
-                          {srv.lastError}
-                        </div>
-                      )}
-
-                      {srv.tools && srv.tools.length > 0 && (
-                        <div className="space-y-2 pt-1">
-                          <div className="flex flex-wrap gap-1.5">
-                            {srv.tools.map((tl) => {
-                              const isSchemaOpen = expandedTool?.tool.registeredName === tl.registeredName;
-                              return (
-                                <button
-                                  key={tl.registeredName}
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedTool((cur) =>
-                                      cur?.tool.registeredName === tl.registeredName
-                                        ? null
-                                        : { serverId: srv.id, tool: tl },
-                                    )
-                                  }
-                                  title={tl.description || t.integrations.mcpInspectSchema}
-                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded omni-mono text-[10px] border cursor-pointer transition-colors ${
-                                    isSchemaOpen
-                                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                                      : 'border-transparent bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[var(--accent)]/50'
-                                  }`}
-                                >
-                                  {isSchemaOpen ? (
-                                    <ChevronDown className="w-2.5 h-2.5" strokeWidth={1.5} />
-                                  ) : (
-                                    <ChevronRight className="w-2.5 h-2.5" strokeWidth={1.5} />
-                                  )}
-                                  <span>{tl.name}</span>
-                                </button>
-                              );
-                            })}
+                        {srv.tools && srv.tools.length > 0 && (
+                          <div className="text-[10px] text-[var(--fg-muted)] mt-1">
+                            {srv.tools.length} {isEn ? 'tools' : '个工具'}:{' '}
+                            {srv.tools
+                              .slice(0, 6)
+                              .map((tl) => tl.name)
+                              .join(', ')}
                           </div>
-
-                          {expandedTool && expandedTool.serverId === srv.id && (
-                            <div className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-1.5">
-                              <div className="flex items-center justify-between text-[11px]">
-                                <span className="font-semibold omni-mono text-[var(--fg-primary)]">
-                                  {expandedTool.tool.name}
-                                </span>
-                                <span className="text-[10px] text-[var(--fg-muted)]">
-                                  {t.integrations.mcpInspectSchema}
-                                </span>
-                              </div>
-                              {expandedTool.tool.description && (
-                                <p className="text-[11px] text-[var(--fg-muted)] leading-relaxed">
-                                  {expandedTool.tool.description}
-                                </p>
-                              )}
-                              <pre className="p-2 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] omni-mono text-[var(--fg-primary)] max-h-40 overflow-auto whitespace-pre-wrap m-0">
-                                {JSON.stringify(expandedTool.tool.inputSchema ?? {}, null, 2)}
-                              </pre>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Tab 2: External CLIs */}
-          {tab === 'acp' && (
-            <div className="space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleDetectWorkers()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-50 cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`}
-                    strokeWidth={1.5}
-                  />
-                  <span>{t.integrations.detectClisBtn}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowAddWorker((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>{locale === 'en' ? 'Register CLI Tool' : '添加外部命令助手'}</span>
-                </button>
-              </div>
-
-              {showAddWorker && (
-                <form
-                  onSubmit={(e) => void handleAddWorker(e)}
-                  className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
-                >
-                  <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={workerName}
-                      onChange={(e) => setWorkerName(e.target.value)}
-                      placeholder={locale === 'en' ? 'Display name' : '名称'}
-                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
-                    />
-                    <select
-                      value={workerProtocol}
-                      onChange={(e) =>
-                        setWorkerProtocol(e.target.value === 'acp' ? 'acp' : 'cli')
-                      }
-                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
-                    >
-                      <option value="cli">{t.integrations.protocolCliBadge}</option>
-                      <option value="acp">{t.integrations.protocolAcpBadge}</option>
-                    </select>
-                    <input
-                      type="text"
-                      value={workerCommand}
-                      onChange={(e) => setWorkerCommand(e.target.value)}
-                      placeholder={locale === 'en' ? 'Command (e.g. node)' : '命令 (如 node)'}
-                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                    />
-                    <input
-                      type="text"
-                      value={workerArgs}
-                      onChange={(e) => setWorkerArgs(e.target.value)}
-                      placeholder={locale === 'en' ? 'Args' : '启动参数'}
-                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                    />
-                  </div>
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowAddWorker(false)}
-                      className="px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] cursor-pointer"
-                    >
-                      {t.common.cancel}
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={busy || !workerName.trim() || !workerCommand.trim()}
-                      className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer"
-                    >
-                      {t.common.save}
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {workers.length === 0 ? (
-                <div className="py-10 text-center text-[var(--fg-muted)]">{t.common.empty}</div>
-              ) : (
-                <div className="space-y-2.5">
-                  {workers.map((w) => {
-                    const resp = workerResponses[w.id];
-                    const isCli = (w.protocol ?? 'acp') === 'cli';
-                    return (
-                      <div
-                        key={w.id}
-                        className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2 min-w-0">
-                            <span className="font-semibold truncate">{w.name}</span>
-                            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] text-[var(--fg-muted)]">
-                              {isCli ? t.integrations.protocolCliBadge : t.integrations.protocolAcpBadge}
-                            </span>
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                                w.available
-                                  ? 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
-                                  : 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
-                              }`}
-                            >
-                              {w.available ? w.status : t.common.disabled}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void handleRemoveWorker(w.id)}
-                            title={t.common.delete}
-                            aria-label={`${t.common.delete} ${w.name}`}
-                            className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                          </button>
-                        </div>
-
-                        <div className="text-[11px] omni-mono text-[var(--fg-muted)] truncate">
-                          {w.command} {(w.args ?? []).join(' ')}
-                        </div>
-
-                        <div className="flex gap-1.5">
-                          <input
-                            type="text"
-                            value={workerPrompts[w.id] ?? ''}
-                            onChange={(e) =>
-                              setWorkerPrompts((p) => ({ ...p, [w.id]: e.target.value }))
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void handlePromptWorker(w.id);
-                              }
-                            }}
-                            placeholder={t.integrations.cliPromptPlaceholder}
-                            className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
-                          />
-                          <button
-                            type="button"
-                            disabled={busy || !w.available || !(workerPrompts[w.id] ?? '').trim()}
-                            onClick={() => void handlePromptWorker(w.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
-                          >
-                            <Send className="w-3.5 h-3.5" strokeWidth={1.5} />
-                            <span>{t.integrations.sendCliPromptBtn}</span>
-                          </button>
-                        </div>
-
-                        {resp && (
-                          <pre
-                            className={`p-2.5 rounded-[var(--radius-sm)] border text-[11px] omni-mono whitespace-pre-wrap m-0 ${
-                              resp.ok
-                                ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)]'
-                                : 'border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-[var(--status-danger)]'
-                            }`}
-                          >
-                            {resp.error || resp.output}
-                          </pre>
                         )}
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleToggleMcpConnection(srv)}
+                          className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[11px] cursor-pointer"
+                        >
+                          {srv.status === 'connected'
+                            ? isEn
+                              ? 'Disconnect'
+                              : '断开'
+                            : isEn
+                              ? 'Connect'
+                              : '连接'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDeleteMcp(srv.id)}
+                          className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[var(--status-danger)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                          title={t.common.delete}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
           )}
 
-          {/* Tab 3: Code Diagnostics */}
-          {tab === 'lsp' && (
-            <div className="space-y-3.5">
-              <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <Activity
-                    className={`w-4 h-4 ${
-                      lspSleeping ? 'text-[var(--fg-muted)]' : 'text-[var(--status-ok)]'
-                    }`}
-                    strokeWidth={1.5}
-                  />
-                  <div>
-                    <div className="font-semibold flex items-center gap-2">
-                      <span>{t.integrations.tabDiagnostics}</span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] tabular-nums ${
-                          lspSleeping
-                            ? 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
-                            : 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
-                        }`}
+          {tab === 'workspace' && (
+            <div className="space-y-4">
+              {/* Git Worktrees */}
+              <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[12px] font-medium">
+                    <GitBranch className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    <span>{isEn ? 'Git Worktree Isolation' : 'Git Worktree 隔离工作区'}</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy || !activeSessionId}
+                    onClick={() => void handleCreateWorktree()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] disabled:opacity-40 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{isEn ? 'Create for Session' : '为当前会话创建'}</span>
+                  </button>
+                </div>
+                {worktrees.length === 0 ? (
+                  <p className="text-[11px] text-[var(--fg-muted)]">
+                    {isEn ? 'No active worktrees.' : '暂无隔离工作区。'}
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {worktrees.map((wt) => (
+                      <div
+                        key={wt.id}
+                        className="px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 text-[11px]"
                       >
-                        {lspSleeping ? '0 MB' : `${lspStatus.totalMemoryMb} MB`}
+                        <div className="min-w-0">
+                          <div className="font-medium omni-mono truncate">{wt.branchName}</div>
+                          <div className="text-[var(--fg-muted)] omni-mono truncate">{wt.worktreePath}</div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await api.removeWorktree(wt.id);
+                              await refreshAll();
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className="text-[var(--status-danger)] hover:underline shrink-0 cursor-pointer"
+                        >
+                          {t.common.delete}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Hot-Reload TS Extensions */}
+              <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[12px] font-medium">
+                    <Wrench className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    <span>{isEn ? 'In-Process TS Extensions' : '热重载 TS 扩展'}</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleReloadExtensions()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>/reload</span>
+                  </button>
+                </div>
+                {extensions.length === 0 ? (
+                  <p className="text-[11px] text-[var(--fg-muted)]">
+                    {isEn
+                      ? 'Drop .ts/.mjs files into .omnikernel/extensions/ and click /reload.'
+                      : '将 .ts/.mjs 扩展放入 .omnikernel/extensions/ 目录后点击 /reload 即可生效。'}
+                  </p>
+                ) : (
+                  extensions.map((ext) => (
+                    <div
+                      key={ext.id}
+                      className="px-2.5 py-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] flex items-center justify-between"
+                    >
+                      <span className="font-medium truncate">{ext.name}</span>
+                      <span className="text-[var(--status-ok)] inline-flex items-center gap-1">
+                        <Check className="w-3 h-3" />
+                        {ext.toolsRegistered.length} tools
                       </span>
                     </div>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={busy || lspSleeping}
-                  onClick={() => void handleSleepLsp()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
-                >
-                  <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>{t.integrations.lspSleepBtn}</span>
-                </button>
+                  ))
+                )}
               </div>
 
-              <form onSubmit={(e) => void handleDiagnose(e)} className="flex gap-2">
-                <input
-                  type="text"
-                  value={diagPath}
-                  onChange={(e) => setDiagPath(e.target.value)}
-                  placeholder={t.integrations.lspFilePlaceholder}
-                  className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                />
-                <button
-                  type="submit"
-                  disabled={busy || !diagPath.trim()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
-                >
-                  <FileCode className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>{busy ? t.common.running : t.integrations.lspWakeDiagnoseBtn}</span>
-                </button>
-              </form>
-
-              {diagFormatted && diagnostics.length === 0 && (
-                <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-[var(--status-ok)] flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" strokeWidth={1.5} />
-                  <span>{diagFormatted}</span>
+              {/* Deterministic Hooks Summary */}
+              <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[12px] font-medium">
+                  <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>
+                    {isEn ? `Deterministic Hooks (${hooks.length})` : `确定性触发规则 (${hooks.length})`}
+                  </span>
                 </div>
-              )}
-
-              {diagnostics.length > 0 && (
-                <div className="space-y-2">
-                  {diagnostics.map((d, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() =>
-                        onInsertPrompt(
-                          `${locale === 'en' ? 'Fix diagnostic' : '修复报错'} (${d.filePath}:${d.line}:${d.column}): ${d.message}`,
-                        )
-                      }
-                      className="w-full text-left p-3 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--accent)] space-y-1 cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-semibold ${
-                            d.severity === 'error'
-                              ? 'bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)]'
-                              : d.severity === 'warning'
-                                ? 'bg-[color-mix(in_srgb,var(--status-warn)_14%,transparent)] text-[var(--status-warn)]'
-                                : 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                          }`}
-                        >
-                          {d.severity}
-                        </span>
-                        <span className="omni-mono text-[11px] text-[var(--fg-muted)] truncate">
-                          {d.filePath}:{d.line}:{d.column}
-                        </span>
-                      </div>
-                      <p className="text-[var(--fg-primary)]">{d.message}</p>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Tab 4: Local Knowledge Docs */}
-          {tab === 'rag' && (
-            <div className="space-y-3.5">
-              <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <div className="font-semibold flex flex-wrap items-center gap-2">
-                    <span>{t.integrations.tabLocalDocs}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] tabular-nums ${
-                        ragDormant
-                          ? 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
-                          : 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
-                      }`}
-                    >
-                      {ragDormant
-                        ? '0 MB'
-                        : `${ragStatus.documentsCount} docs · ${ragStatus.chunksCount} chunks · ${ragStatus.memoryMb} MB`}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-[var(--accent-soft)] text-[var(--accent)] font-medium">
-                      {ragStatus.mode === 'hybrid'
-                        ? t.integrations.ragModeHybrid
-                        : t.integrations.ragModeBm25}
-                      {ragStatus.embeddingModel ? ` (${ragStatus.embeddingModel})` : ''}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleChunks()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>{showAllChunks ? t.common.close : t.integrations.tabLocalDocs}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || ragDormant}
-                    onClick={() => void handleSleepRag()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
-                  >
-                    <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>{t.integrations.ragSleepBtn}</span>
-                  </button>
-                </div>
+                <p className="text-[11px] text-[var(--fg-muted)]">
+                  {isEn
+                    ? 'Configure PreToolUse / PostToolUse / TurnEnd shell, HTTP, or builtin rules in .omnikernel/hooks.json.'
+                    : '支持在工作区 .omnikernel/hooks.json 配置 PreToolUse / PostToolUse / TurnEnd 的 shell、HTTP 与内置拦截规则。'}
+                </p>
               </div>
-
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={ragDir}
-                  onChange={(e) => setRagDir(e.target.value)}
-                  placeholder={activeSpacePath}
-                  className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                />
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleIndexRag()}
-                  className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
-                >
-                  {t.integrations.ragIndexBtn}
-                </button>
-              </div>
-
-              <form onSubmit={(e) => void handleQueryRag(e)} className="flex gap-2">
-                <input
-                  type="text"
-                  value={ragQueryText}
-                  onChange={(e) => setRagQueryText(e.target.value)}
-                  placeholder={t.integrations.ragQueryPlaceholder}
-                  className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] focus:outline-none focus:border-[var(--accent)]"
-                />
-                <button
-                  type="submit"
-                  disabled={busy || !ragQueryText.trim()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
-                >
-                  <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>{t.integrations.ragQueryBtn}</span>
-                </button>
-              </form>
-
-              {ragResult && (
-                <div className="space-y-2.5">
-                  <div className="text-[11px] text-[var(--fg-muted)] tabular-nums">
-                    {ragResult.chunks.length} / {ragResult.totalChunksSearched} · {ragResult.latencyMs}ms
-                  </div>
-                  {ragResult.chunks.map((chunk) => {
-                    const citation = getChunkCitation(chunk);
-                    const scorePct = Math.min(
-                      100,
-                      Math.max(8, Math.round((chunk.rerankScore ?? chunk.score) * 100)),
-                    );
-                    return (
-                      <div
-                        key={chunk.id}
-                        className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="px-2 py-0.5 rounded-[var(--radius-sm)] omni-mono text-[11px] bg-[var(--accent-soft)] text-[var(--accent)]">
-                            {citation}
-                          </span>
-                          <div className="flex items-center gap-2 tabular-nums text-[11px]">
-                            <span className="w-16 h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-                              <span
-                                className="block h-full bg-[var(--status-ok)]"
-                                style={{ width: `${scorePct}%` }}
-                              />
-                            </span>
-                            <span className="text-[var(--fg-muted)]">
-                              {chunk.score.toFixed(3)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onInsertPrompt(
-                                  `${citation}:\n\`\`\`\n${chunk.content.slice(0, 800)}\n\`\`\`\n`,
-                                )
-                              }
-                              className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
-                            >
-                              {locale === 'en' ? 'Insert' : '引用到对话'}
-                            </button>
-                          </div>
-                        </div>
-
-                        <pre className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] omni-mono text-[var(--fg-primary)] max-h-40 overflow-auto whitespace-pre-wrap m-0">
-                          {chunk.content}
-                        </pre>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {showAllChunks && ragChunks.length > 0 && (
-                <div className="space-y-2 pt-2.5 border-t border-[var(--border-subtle)]">
-                  {ragChunks.map((c) => (
-                    <div
-                      key={c.id}
-                      className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1"
-                    >
-                      <div className="omni-mono text-[11px] text-[var(--accent)]">
-                        {getChunkCitation(c)}
-                      </div>
-                      <div className="text-[11px] omni-mono text-[var(--fg-muted)] line-clamp-3">
-                        {c.content}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           )}
         </div>

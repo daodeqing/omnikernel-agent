@@ -19,12 +19,12 @@ import type {
   GitDiffFile,
   GitDiffResult,
 } from '../../../src/types';
-import { useI18n } from '../lib/i18n';
 import {
-  detectLanguage,
-  SYNTAX_TOKEN_CLASS,
-  tokenizeLine,
-} from '../lib/syntax-highlight';
+  detectCodeLanguage,
+  highlightCodeLineHtml,
+  useHighlighterReady,
+} from '../lib/code-highlight';
+import { useI18n } from '../lib/i18n';
 
 export interface DiffReviewPaneProps {
   checkpoints: CheckpointRecord[];
@@ -141,7 +141,8 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
   const [revertingPath, setRevertingPath] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [expandedGitPaths, setExpandedGitPaths] = useState<Record<string, boolean>>({});
-  const [wrapLines, setWrapLines] = useState(false);
+  const [wrapLines, setWrapLines] = useState(true);
+  const hljs = useHighlighterReady();
 
   const gitFiles = gitDiff?.files ?? [];
   const activeSubTab: DiffSubTab = manualTab ?? (gitFiles.length > 0 ? 'git' : 'checkpoints');
@@ -182,17 +183,10 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
     return t.diff.severityInfo;
   };
 
-  const renderHighlightedDiffText = (text: string, lang: ReturnType<typeof detectLanguage>) => {
-    const tokens = tokenizeLine(text, lang);
-    if (tokens.length === 0) return ' ';
-    return tokens.map((tok, ti) => (
-      <span
-        key={ti}
-        className={`omni-syn-${tok.kind} ${SYNTAX_TOKEN_CLASS[tok.kind]}`}
-      >
-        {tok.text}
-      </span>
-    ));
+  const renderHighlightedDiffText = (text: string, lang: string) => {
+    if (!text) return ' ';
+    const html = highlightCodeLineHtml(hljs, text, lang);
+    return <span dangerouslySetInnerHTML={{ __html: html }} />;
   };
 
   return (
@@ -435,7 +429,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                     const isExpanded = expandedGitPaths[file.filePath] ?? idx === 0;
                     const statusStyle = GIT_STATUS_STYLE[file.status] ?? GIT_STATUS_STYLE.modified;
                     const isReverting = revertingPath === file.filePath;
-                    const fileLang = detectLanguage(file.filePath);
+                    const fileLang = detectCodeLanguage(file.filePath);
                     return (
                       <div
                         key={file.filePath}
@@ -533,7 +527,9 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                                         </span>
                                         <span
                                           className={`px-2 flex-1 min-w-0 ${
-                                            wrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+                                            wrapLines
+                                              ? 'whitespace-pre-wrap [overflow-wrap:anywhere]'
+                                              : 'whitespace-pre'
                                           } ${
                                             line.kind === 'context'
                                               ? 'text-[var(--fg-muted)]'
@@ -584,7 +580,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                 const adds = diffLines.filter((l) => l.kind === 'add').length;
                 const dels = diffLines.filter((l) => l.kind === 'del').length;
                 const isExpanded = expandedIds[cp.id] ?? index === 0;
-                const cpLang = detectLanguage(cp.file_path);
+                const cpLang = detectCodeLanguage(cp.file_path);
 
                 return (
                   <div
@@ -654,7 +650,9 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                               </span>
                               <span
                                 className={`px-2 flex-1 min-w-0 ${
-                                  wrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+                                  wrapLines
+                                    ? 'whitespace-pre-wrap [overflow-wrap:anywhere]'
+                                    : 'whitespace-pre'
                                 } ${
                                   line.kind === 'context'
                                     ? 'text-[var(--fg-muted)]'

@@ -11,13 +11,6 @@ import type {
   ArtifactRecord,
   ColdStartBreakdown,
   ExtensionSummary,
-  LspDiagnostic,
-  LspStatus,
-  PermissionMode,
-  RagQueryResult,
-  RagStatus,
-  RecipeRunResult,
-  ScriptRunResult,
   ToolCall,
   ToolDefinition,
   ToolResult,
@@ -30,25 +23,6 @@ import {
 } from './core-tools.js';
 import type { HandoffManager } from './handoff.js';
 
-export interface LazyRecipeRunner {
-  runRecipe(input: {
-    recipeId: string;
-    params?: Record<string, string>;
-    sessionId?: string;
-    permissionMode?: PermissionMode;
-    workspaceDir?: string;
-  }): Promise<RecipeRunResult>;
-}
-
-export interface LazyScriptSandbox {
-  runScript(input: {
-    code: string;
-    toolsBridge?: Record<string, (args: Record<string, unknown>) => Promise<unknown> | unknown>;
-    allowedTools?: string[];
-    timeoutMs?: number;
-  }): Promise<ScriptRunResult>;
-}
-
 export interface LazyWorktreeManager {
   ensureWorktree(input: {
     sessionId: string;
@@ -60,35 +34,6 @@ export interface LazyWorktreeManager {
 
 export interface LazyExtensionManager {
   reload(options?: { sessionId?: string; workspaceDir?: string }): Promise<ExtensionSummary[]>;
-}
-
-export interface LazyAcpManager {
-  promptWorker(
-    workerId: string,
-    prompt: string,
-    options?: { sessionId?: string; workspaceDir?: string; timeoutMs?: number },
-  ): Promise<{
-    workerId: string;
-    sessionId: string;
-    output: string;
-    notifications: Array<{ method: string; params: Record<string, unknown> }>;
-  }>;
-}
-
-export interface LazyLspManager {
-  diagnose(
-    filePath: string,
-    workspaceDir?: string,
-  ): Promise<{ diagnostics: LspDiagnostic[]; formatted: string; status: LspStatus }>;
-}
-
-export interface LazyRagEngine {
-  getStatus(): RagStatus;
-  indexDirectory(
-    dirPath: string,
-    options?: { maxFiles?: number; extensions?: string[] },
-  ): Promise<RagStatus> | RagStatus;
-  query(queryText: string, topK?: number): RagQueryResult;
 }
 
 export const BASE_SYSTEM_PROMPT =
@@ -138,13 +83,8 @@ export class ToolRegistry {
   private readonly emitArtifact?: (sessionId: string, artifact: ArtifactRecord) => void;
   private handoffManager?: HandoffManager;
   private orchestrator?: Orchestrator;
-  private recipeEngine?: LazyRecipeRunner;
-  private scriptSandbox?: LazyScriptSandbox;
   private worktreeManager?: LazyWorktreeManager;
   private extensionManager?: LazyExtensionManager;
-  private acpManager?: LazyAcpManager;
-  private lspManager?: LazyLspManager;
-  private ragEngine?: LazyRagEngine;
 
   private readonly lazyTools = new Map<string, RegisteredLazyTool>();
   private readonly sessionActivatedTools = new Map<string, Set<string>>();
@@ -158,13 +98,8 @@ export class ToolRegistry {
     emitArtifact?: (sessionId: string, artifact: ArtifactRecord) => void;
     handoffManager?: HandoffManager;
     orchestrator?: Orchestrator;
-    recipeEngine?: LazyRecipeRunner;
-    scriptSandbox?: LazyScriptSandbox;
     worktreeManager?: LazyWorktreeManager;
     extensionManager?: LazyExtensionManager;
-    acpManager?: LazyAcpManager;
-    lspManager?: LazyLspManager;
-    ragEngine?: LazyRagEngine;
   }) {
     this.coreExecutor = deps.coreExecutor;
     this.geneCatalog = deps.geneCatalog;
@@ -174,13 +109,8 @@ export class ToolRegistry {
     this.emitArtifact = deps.emitArtifact;
     this.handoffManager = deps.handoffManager;
     this.orchestrator = deps.orchestrator;
-    this.recipeEngine = deps.recipeEngine;
-    this.scriptSandbox = deps.scriptSandbox;
     this.worktreeManager = deps.worktreeManager;
     this.extensionManager = deps.extensionManager;
-    this.acpManager = deps.acpManager;
-    this.lspManager = deps.lspManager;
-    this.ragEngine = deps.ragEngine;
 
     this.registerBuiltinLazyTools();
   }
@@ -193,32 +123,12 @@ export class ToolRegistry {
     this.orchestrator = orchestrator;
   }
 
-  setRecipeEngine(engine: LazyRecipeRunner): void {
-    this.recipeEngine = engine;
-  }
-
-  setScriptSandbox(sandbox: LazyScriptSandbox): void {
-    this.scriptSandbox = sandbox;
-  }
-
   setWorktreeManager(manager: LazyWorktreeManager): void {
     this.worktreeManager = manager;
   }
 
   setExtensionManager(manager: LazyExtensionManager): void {
     this.extensionManager = manager;
-  }
-
-  setAcpManager(manager: LazyAcpManager): void {
-    this.acpManager = manager;
-  }
-
-  setLspManager(manager: LazyLspManager): void {
-    this.lspManager = manager;
-  }
-
-  setRagEngine(engine: LazyRagEngine): void {
-    this.ragEngine = engine;
   }
 
   private registerBuiltinLazyTools(): void {
@@ -613,141 +523,6 @@ export class ToolRegistry {
 
     this.registerLazyTool(
       {
-        name: 'run_recipe',
-        description: 'Execute a declarative YAML recipe workflow with optional parameter overrides.',
-        geneId: 'yaml_recipes',
-        category: 'workflow',
-        keywords: ['recipe', 'yaml', 'workflow', 'automation', 'goose'],
-        parameters: {
-          type: 'object',
-          properties: {
-            recipeId: { type: 'string', description: 'Recipe ID or filename' },
-            params: { type: 'object', description: 'Key/value string parameters for {{var}} interpolation' },
-          },
-          required: ['recipeId'],
-        },
-      },
-      async (args, ctx) => {
-        if (!this.recipeEngine) {
-          return {
-            toolCallId: '',
-            name: 'run_recipe',
-            ok: false,
-            output: '',
-            error: 'RecipeEngine not attached',
-          };
-        }
-        const recipeId = typeof args.recipeId === 'string' ? args.recipeId.trim() : '';
-        if (!recipeId) {
-          return {
-            toolCallId: '',
-            name: 'run_recipe',
-            ok: false,
-            output: '',
-            error: 'Missing required argument: recipeId',
-          };
-        }
-        const rawParams =
-          args.params && typeof args.params === 'object' && !Array.isArray(args.params)
-            ? Object.fromEntries(
-                Object.entries(args.params as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
-              )
-            : undefined;
-        const result = await this.recipeEngine.runRecipe({
-          recipeId,
-          params: rawParams,
-          sessionId: ctx.sessionId,
-          permissionMode: ctx.permissionMode,
-          workspaceDir: ctx.workspaceDir,
-        });
-        return {
-          toolCallId: '',
-          name: 'run_recipe',
-          ok: result.ok,
-          output: JSON.stringify(result),
-          ...(result.ok ? {} : { error: 'One or more recipe steps failed' }),
-          metadata: { result },
-        };
-      },
-    );
-
-    this.registerLazyTool(
-      {
-        name: 'run_script_mode',
-        description:
-          'Batch multiple core tool invocations inside an isolated zero-network node:vm JS sandbox.',
-        geneId: 'script_mode',
-        category: 'kernel',
-        keywords: ['script', 'codemode', 'sandbox', 'batch', 'vm', 'javascript'],
-        parameters: {
-          type: 'object',
-          properties: {
-            code: { type: 'string', description: 'Async JS snippet using global `tools.*` helpers' },
-            timeoutMs: { type: 'number', description: 'Execution timeout ms (default 5000)' },
-          },
-          required: ['code'],
-        },
-      },
-      async (args, ctx) => {
-        if (!this.scriptSandbox) {
-          return {
-            toolCallId: '',
-            name: 'run_script_mode',
-            ok: false,
-            output: '',
-            error: 'ScriptSandbox not attached',
-          };
-        }
-        const code = typeof args.code === 'string' ? args.code : '';
-        if (!code.trim()) {
-          return {
-            toolCallId: '',
-            name: 'run_script_mode',
-            ok: false,
-            output: '',
-            error: 'Missing required argument: code',
-          };
-        }
-        const toolsBridge: Record<string, (toolArgs: Record<string, unknown>) => Promise<ToolResult>> = {
-          read_file: (toolArgs) =>
-            this.coreExecutor.execute(
-              { id: 'script_read', name: 'read_file', arguments: toolArgs },
-              ctx,
-            ),
-          write_file: (toolArgs) =>
-            this.coreExecutor.execute(
-              { id: 'script_write', name: 'write_file', arguments: toolArgs },
-              ctx,
-            ),
-          edit_file: (toolArgs) =>
-            this.coreExecutor.execute(
-              { id: 'script_edit', name: 'edit_file', arguments: toolArgs },
-              ctx,
-            ),
-          run_shell: (toolArgs) =>
-            this.coreExecutor.execute(
-              { id: 'script_shell', name: 'run_shell', arguments: toolArgs },
-              ctx,
-            ),
-        };
-        const result = await this.scriptSandbox.runScript({
-          code,
-          toolsBridge,
-          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
-        });
-        return {
-          toolCallId: '',
-          name: 'run_script_mode',
-          ok: result.ok,
-          output: JSON.stringify(result),
-          ...(result.error ? { error: result.error } : {}),
-          metadata: { result },
-        };
-      },
-    );
-
-    this.registerLazyTool(
-      {
         name: 'create_worktree',
         description:
           'Create or reuse an isolated lazy Git worktree with zero-copy node_modules link for the current session.',
@@ -821,167 +596,6 @@ export class ToolRegistry {
           ok: true,
           output: JSON.stringify(summaries),
           metadata: { extensions: summaries },
-        };
-      },
-    );
-
-    this.registerLazyTool(
-      {
-        name: 'acp_dispatch',
-        description:
-          'Dispatch a prompt to an external ACP-compatible CLI worker (Claude Code, Codex, OpenCode, or custom worker).',
-        geneId: 'acp_workers',
-        category: 'ecosystem',
-        keywords: ['acp', 'worker', 'claude', 'codex', 'opencode', 'cli', 'external', 'dispatch'],
-        parameters: {
-          type: 'object',
-          properties: {
-            workerId: { type: 'string', description: 'ACP worker ID (e.g. acp-claude-code)' },
-            prompt: { type: 'string', description: 'Prompt text to send to the ACP worker' },
-            timeoutMs: { type: 'number', description: 'Optional timeout ms' },
-          },
-          required: ['workerId', 'prompt'],
-        },
-      },
-      async (args, ctx) => {
-        if (!this.acpManager) {
-          return {
-            toolCallId: '',
-            name: 'acp_dispatch',
-            ok: false,
-            output: '',
-            error: 'AcpManager not attached',
-          };
-        }
-        const workerId = typeof args.workerId === 'string' ? args.workerId.trim() : '';
-        const prompt = typeof args.prompt === 'string' ? args.prompt : '';
-        if (!workerId || !prompt.trim()) {
-          return {
-            toolCallId: '',
-            name: 'acp_dispatch',
-            ok: false,
-            output: '',
-            error: 'Missing required arguments: workerId and prompt',
-          };
-        }
-        const result = await this.acpManager.promptWorker(workerId, prompt, {
-          sessionId: ctx.sessionId,
-          workspaceDir: ctx.workspaceDir,
-          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
-        });
-        return {
-          toolCallId: '',
-          name: 'acp_dispatch',
-          ok: true,
-          output: result.output || JSON.stringify(result),
-          metadata: { result },
-        };
-      },
-    );
-
-    this.registerLazyTool(
-      {
-        name: 'lsp_diagnose',
-        description:
-          'Wake on-demand LSP diagnostics for a TypeScript/JSON file (auto-sleeps after idle timeout to consume 0 MB at rest).',
-        geneId: 'lsp_ondemand',
-        category: 'ecosystem',
-        keywords: ['lsp', 'diagnose', 'diagnostics', 'typecheck', 'errors', 'typescript', 'lint'],
-        parameters: {
-          type: 'object',
-          properties: {
-            filePath: { type: 'string', description: 'Workspace-relative or absolute file path' },
-          },
-          required: ['filePath'],
-        },
-      },
-      async (args, ctx) => {
-        if (!this.lspManager) {
-          return {
-            toolCallId: '',
-            name: 'lsp_diagnose',
-            ok: false,
-            output: '',
-            error: 'LspManager not attached',
-          };
-        }
-        const filePath = typeof args.filePath === 'string' ? args.filePath.trim() : '';
-        if (!filePath) {
-          return {
-            toolCallId: '',
-            name: 'lsp_diagnose',
-            ok: false,
-            output: '',
-            error: 'Missing required argument: filePath',
-          };
-        }
-        const res = await this.lspManager.diagnose(filePath, ctx.workspaceDir);
-        return {
-          toolCallId: '',
-          name: 'lsp_diagnose',
-          ok: true,
-          output: res.formatted,
-          metadata: {
-            diagnostics: res.diagnostics,
-            status: res.status,
-          },
-        };
-      },
-    );
-
-    this.registerLazyTool(
-      {
-        name: 'rag_search',
-        description:
-          'Search local workspace/documentation chunks using transparent BM25+trigram retrieval with exact file:line citations.',
-        geneId: 'local_rag',
-        category: 'ecosystem',
-        keywords: ['rag', 'search', 'knowledge', 'docs', 'retrieval', 'citation', 'chunks'],
-        parameters: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: 'Search query text' },
-            topK: { type: 'number', description: 'Maximum chunks to return (default 5)' },
-            directory: { type: 'string', description: 'Optional directory to index if dormant' },
-          },
-          required: ['query'],
-        },
-      },
-      async (args, ctx) => {
-        if (!this.ragEngine) {
-          return {
-            toolCallId: '',
-            name: 'rag_search',
-            ok: false,
-            output: '',
-            error: 'LocalRagEngine not attached',
-          };
-        }
-        const query = typeof args.query === 'string' ? args.query.trim() : '';
-        if (!query) {
-          return {
-            toolCallId: '',
-            name: 'rag_search',
-            ok: false,
-            output: '',
-            error: 'Missing required argument: query',
-          };
-        }
-        const dirToIndex =
-          typeof args.directory === 'string' && args.directory.trim()
-            ? path.resolve(ctx.workspaceDir, args.directory.trim())
-            : ctx.workspaceDir;
-        if (this.ragEngine.getStatus().state === 'dormant') {
-          await this.ragEngine.indexDirectory(dirToIndex);
-        }
-        const topK = typeof args.topK === 'number' && args.topK > 0 ? args.topK : 5;
-        const result = this.ragEngine.query(query, topK);
-        return {
-          toolCallId: '',
-          name: 'rag_search',
-          ok: true,
-          output: JSON.stringify(result),
-          metadata: { result },
         };
       },
     );

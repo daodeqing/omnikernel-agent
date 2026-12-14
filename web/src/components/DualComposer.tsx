@@ -7,6 +7,7 @@ import {
   GitFork,
   Image as ImageIcon,
   ListChecks,
+  MoreHorizontal,
   Paperclip,
   Shield,
   Split,
@@ -131,6 +132,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   const [cursorPos, setCursorPos] = useState<number | null>(null);
   const [atResults, setAtResults] = useState<Array<{ path: string; name: string }>>([]);
   const [dragging, setDragging] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   const slashCommands = useMemo<SlashCommandItem[]>(
     () => [
@@ -576,9 +578,9 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         ) : (
           <div
             data-testid="composer-toolbar"
-            className="flex items-center justify-between gap-1 px-2.5 py-1.5 border-t border-[var(--border-subtle)] text-[11px] flex-nowrap overflow-x-auto max-[560px]:flex-wrap"
+            className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 border-t border-[var(--border-subtle)] text-[11px]"
           >
-            <div className="flex items-center gap-1 min-w-0 shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={cyclePermission}
@@ -599,7 +601,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 value={modelId}
                 onChange={(e) => onChangeModel(e.target.value)}
                 aria-label={t.composer.modelSelectLabel}
-                className="max-w-[126px] min-w-[80px] px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)] shrink-0"
+                title={modelId || t.composer.noModelOption}
+                className="min-w-[140px] max-w-[260px] flex-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)]"
               >
                 {modelList.length === 0 ? (
                   <option value="">{t.composer.noModelOption}</option>
@@ -611,63 +614,89 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                   ))
                 )}
               </select>
+            </div>
 
+            <div className="flex items-center gap-1 shrink-0 ml-auto relative">
               <button
                 type="button"
                 onClick={onTogglePii}
                 title={piiRedaction ? t.composer.privacyOnTitle : t.composer.privacyOffTitle}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                aria-label={t.composer.privacyMask}
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   piiRedaction
                     ? 'border-[var(--status-ok)]/50 bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-[var(--status-ok)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
                 }`}
               >
-                <EyeOff className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-[680px]:hidden">{t.composer.privacyMask}</span>
+                <EyeOff className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
               </button>
 
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 title={t.composer.attachTitle}
+                aria-label={t.composer.attach}
                 className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
-                <Paperclip className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-[680px]:hidden">{t.composer.attach}</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0 ml-auto">
-              <button
-                type="button"
-                onClick={onForkLatest}
-                title={t.composer.branchTitle}
-                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                <GitFork className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-[620px]:hidden">{t.composer.branch}</span>
+                <Paperclip className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
               </button>
 
-              <button
-                type="button"
-                onClick={onOpenHandoff}
-                title={t.composer.handoffTitle}
-                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                <Split className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-[620px]:hidden">{t.composer.handoff}</span>
-              </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                  title={`${t.composer.branch} / ${t.composer.handoff} / ${t.composer.plan}`}
+                  aria-label="More actions"
+                  aria-expanded={moreMenuOpen}
+                  data-testid="composer-more-btn"
+                  className={`inline-flex items-center justify-center px-1.5 py-1 rounded-[var(--radius-sm)] border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    moreMenuOpen
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                  }`}
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+                </button>
 
-              <button
-                type="button"
-                onClick={onProposePlan}
-                disabled={disabled || isRunning}
-                title={t.composer.planTitle}
-                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                <ListChecks className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-[620px]:hidden">{t.composer.plan}</span>
-              </button>
+                {moreMenuOpen && (
+                  <div className="absolute right-0 bottom-full mb-1.5 w-44 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg py-1 z-30">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onForkLatest();
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-[11px] flex items-center gap-2 text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <GitFork className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
+                      <span>{t.composer.branch}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenHandoff();
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-[11px] flex items-center gap-2 text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <Split className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
+                      <span>{t.composer.handoff}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled || isRunning}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onProposePlan();
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-[11px] flex items-center gap-2 text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+                    >
+                      <ListChecks className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
+                      <span>{t.composer.plan}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
               {isRunning && (
                 <button

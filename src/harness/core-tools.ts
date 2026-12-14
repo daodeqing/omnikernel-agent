@@ -118,6 +118,7 @@ export class CoreToolExecutor {
           args,
           ctx.permissionMode,
           ctx.workspaceDir,
+          ctx.sessionId,
         );
 
         if (!evaluation.allowed) {

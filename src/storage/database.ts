@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS messages (
   content TEXT NOT NULL,
   tool_calls_json TEXT,
   tool_call_id TEXT,
+  meta_json TEXT,
   model_used TEXT,
   prompt_tokens INTEGER DEFAULT 0,
   completion_tokens INTEGER DEFAULT 0,
@@ -325,6 +326,12 @@ export class OmniDatabase {
     }
     if (!colNames.has('worktree_path')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+    }
+
+    const msgCols = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name?: string }>;
+    const msgColNames = new Set(msgCols.map((c) => String(c.name || '')));
+    if (!msgColNames.has('meta_json')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN meta_json TEXT');
     }
   }
 

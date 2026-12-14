@@ -29,7 +29,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
   onToggleStepStatus,
   onApprovePlan,
 }) => {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -264,28 +264,47 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
         })}
       </div>
 
-      {!isFinalized && (
-        <div className="px-3.5 py-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={() => handleDecision('revise')}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border border-[color-mix(in_srgb,var(--status-warn)_45%,transparent)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[var(--status-warn)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>{t.planCard.reviseBtn}</span>
-          </button>
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={() => handleDecision('execute')}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--status-ok)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
-            <span>{t.planCard.executeBtn}</span>
-          </button>
-        </div>
-      )}
+      {!isFinalized && (() => {
+        const totalSteps = plan.steps.length;
+        const doneSteps = plan.steps.filter((s) => s.status === 'completed').length;
+        const allDone = totalSteps > 0 && doneSteps === totalSteps;
+        const inProgress = doneSteps > 0 && !allDone;
+        const executeLabel = allDone
+          ? locale === 'en'
+            ? 'All Steps Completed'
+            : '已完成全部步骤'
+          : inProgress
+            ? locale === 'en'
+              ? `Continue Remaining (${doneSteps}/${totalSteps})`
+              : `继续执行剩余步骤 (${doneSteps}/${totalSteps})`
+            : t.planCard.executeBtn;
+        return (
+          <div className="px-3.5 py-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() => handleDecision('revise')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border border-[color-mix(in_srgb,var(--status-warn)_45%,transparent)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[var(--status-warn)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>{t.planCard.reviseBtn}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null || allDone}
+              onClick={() => handleDecision('execute')}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--status-ok)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              {allDone ? (
+                <Check className="w-3.5 h-3.5" strokeWidth={1.75} />
+              ) : (
+                <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
+              )}
+              <span>{executeLabel}</span>
+            </button>
+          </div>
+        );
+      })()}
     </div>
   );
 };

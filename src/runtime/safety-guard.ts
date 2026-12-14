@@ -4,6 +4,21 @@ import path from 'node:path';
 import type { ApprovalRecord, PermissionMode } from '../types.js';
 import type { OmniDatabase } from '../storage/database.js';
 
+/**
+ * Cowork-class defense-in-depth SafetyGuard.
+ *
+ * Security boundary note (honest engineering):
+ * - This module enforces strict workspace path boundaries, sensitive-path blocks,
+ *   recursive shell-wrapper inspection (modeled on openai/codex), and a minimal
+ *   read-only shell allowlist in `workspace` mode.
+ * - Arbitrary script runners (`node`, `python`, `npm`, `npx`, `find`, `cat`, `env`)
+ *   are NEVER auto-allowed in `workspace` mode and NEVER eligible for blanket
+ *   session-prefix allowlisting (preventing `write_file("package.json") -> npm test`
+ *   prompt-injection bypasses).
+ * - Full non-interactive execution isolation for arbitrary code requires an OS-level
+ *   sandbox (Linux bwrap/Landlock, macOS Seatbelt, Windows AppContainer).
+ */
+
 export interface SafetyEvaluation {
   allowed: boolean;
   requiresApproval: boolean;
@@ -16,17 +31,19 @@ interface DestructiveRule {
   reason: string;
 }
 
+const MAX_WRAPPER_DEPTH = 8;
+
 const DESTRUCTIVE_SHELL_RULES: DestructiveRule[] = [
   {
-    pattern: /\brm\s+(?:--?[a-zA-Z0-9-]+\s+)*(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive\b)/i,
-    reason: 'Recursive file deletion command (rm -r / rm -rf)',
+    pattern: /\brm\s+(?:--?[a-zA-Z0-9-]+\s+)*(?:-[a-zA-Z]*[rf][a-zA-Z]*|--recursive\b|--force\b)/i,
+    reason: 'Destructive file deletion command (rm -r / rm -f)',
   },
   {
-    pattern: /\bRemove-Item\b[^\n;|&]*-Recurse\b/i,
-    reason: 'PowerShell recursive deletion command (Remove-Item -Recurse)',
+    pattern: /\bRemove-Item\b[^\n;|&]*(?:-Recurse|-Force)\b/i,
+    reason: 'PowerShell destructive deletion command (Remove-Item -Recurse/-Force)',
   },
   {
-    pattern: /\b(?:del|erase)\s+(?:[^\n|;&]*\s)?\/[sq]\b/i,
+    pattern: /\b(?:del|erase)\s+(?:[^\n|;&]*\s)?\/[sqf]\b/i,
     reason: 'Windows recursive/quiet file deletion command (del /s /q)',
   },
   {
@@ -78,6 +95,10 @@ const DESTRUCTIVE_SHELL_RULES: DestructiveRule[] = [
     reason: 'Recursive root permission override (chmod -R 777 /)',
   },
   {
+    pattern: /\bfind\b[^\n;|&]*(?:-delete\b|-exec\b|-execdir\b)/i,
+    reason: 'Destructive or arbitrary-execution find invocation (find -delete/-exec)',
+  },
+  {
     pattern: /:\s*\(\s*\)\s*\{/,
     reason: 'Potential shell fork bomb detected (:(){)',
   },
@@ -104,38 +125,25 @@ const MUTATING_SHELL_VERBS = new Set([
   'sed',
 ]);
 
+/**
+ * Strictly side-effect-free read-only commands allowed in `workspace` mode
+ * (after verifying all path arguments stay inside workspaceDir).
+ * Arbitrary code executors (node/python/npm/npx/go/cargo), file dumpers (cat/head/tail/find),
+ * and env dumpers (env/printenv) are intentionally EXCLUDED.
+ */
 const WORKSPACE_SAFE_BASE_COMMANDS = new Set([
-  'node',
-  'npm',
-  'npx',
-  'pnpm',
-  'yarn',
-  'tsc',
-  'vitest',
-  'jest',
-  'pytest',
-  'python3',
-  'python',
-  'go',
-  'cargo',
   'pwd',
   'ls',
   'dir',
-  'cat',
-  'type',
-  'head',
-  'tail',
   'wc',
   'rg',
   'grep',
-  'find',
   'echo',
   'printf',
   'which',
   'where',
   'true',
   'false',
-  'env',
 ]);
 
 const WORKSPACE_SAFE_GIT_SUBCOMMANDS = new Set([
@@ -148,28 +156,94 @@ const WORKSPACE_SAFE_GIT_SUBCOMMANDS = new Set([
   'ls-files',
 ]);
 
-function isSensitiveCredentialPath(rawOrResolved: string): boolean {
+const GIT_BRANCH_MUTATING_FLAGS = new Set([
+  '-d',
+  '-D',
+  '--delete',
+  '-m',
+  '-M',
+  '--move',
+  '-c',
+  '-C',
+  '--copy',
+  '-f',
+  '--force',
+  '--set-upstream-to',
+  '--unset-upstream',
+]);
+
+const NEVER_SESSION_ALLOWLIST_BINARIES = new Set([
+  'node',
+  'npm',
+  'npx',
+  'pnpm',
+  'yarn',
+  'bun',
+  'deno',
+  'python',
+  'python3',
+  'pip',
+  'pip3',
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'cmd',
+  'powershell',
+  'pwsh',
+  'sudo',
+  'env',
+  'printenv',
+  'eval',
+  'exec',
+  'find',
+  'xargs',
+  'curl',
+  'wget',
+]);
+
+const SHELL_WRAPPER_BINARIES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+
+function normalizeExecutableName(raw: string): string {
+  const base = raw.split(/[\\/]/).pop() || raw;
+  return base.toLowerCase().replace(/\.(exe|cmd|bat|com)$/i, '');
+}
+
+function isSensitiveCredentialPath(rawOrResolved: string, isOutsideWorkspace = false): boolean {
   const norm = rawOrResolved.replace(/\\/g, '/').toLowerCase();
+  const baseName = norm.split('/').pop() || '';
   const homeNorm = os.homedir().replace(/\\/g, '/').toLowerCase();
-  const check = (p: string) =>
-    p.includes('/.ssh/') ||
-    p.endsWith('/.ssh') ||
-    p.endsWith('/id_rsa') ||
-    p.endsWith('/id_ed25519') ||
-    p.includes('/.aws/credentials') ||
-    p.includes('/.aws/config') ||
-    p.includes('/.gnupg') ||
-    p.endsWith('/daemon-token.secret') ||
-    p === '/etc/shadow' ||
-    p === '/etc/passwd' ||
-    p === '/etc/sudoers' ||
-    p.includes('/system32/config/sam') ||
-    p.includes('/system32/config/system') ||
+
+  if (
+    norm.includes('/.ssh/') ||
+    norm.endsWith('/.ssh') ||
+    baseName === 'id_rsa' ||
+    baseName === 'id_ed25519' ||
+    baseName === 'id_ecdsa' ||
+    norm.includes('/.aws/credentials') ||
+    norm.includes('/.aws/config') ||
+    norm.includes('/.gnupg') ||
+    norm.endsWith('/.netrc') ||
+    norm.endsWith('/.npmrc') ||
+    norm.endsWith('/daemon-token.secret') ||
+    norm === '/etc/shadow' ||
+    norm === '/etc/passwd' ||
+    norm === '/etc/sudoers' ||
+    norm.includes('/system32/config/sam') ||
+    norm.includes('/system32/config/system') ||
     (homeNorm.length > 1 &&
-      (p.startsWith(`${homeNorm}/.ssh`) ||
-        p.startsWith(`${homeNorm}/.aws`) ||
-        p.startsWith(`${homeNorm}/.gnupg`)));
-  return check(norm);
+      (norm.startsWith(`${homeNorm}/.ssh`) ||
+        norm.startsWith(`${homeNorm}/.aws`) ||
+        norm.startsWith(`${homeNorm}/.gnupg`)))
+  ) {
+    return true;
+  }
+
+  if (isOutsideWorkspace && (baseName === '.env' || baseName.startsWith('.env.'))) {
+    return true;
+  }
+
+  return false;
 }
 
 function isPathInside(parentDir: string, targetPath: string): boolean {
@@ -205,7 +279,9 @@ function expandPathToken(rawToken: string): string {
   if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
     return path.join(home, trimmed.slice(2));
   }
-  if (trimmed === '$HOME' || trimmed === '${HOME}') return home;
+  if (trimmed === '$HOME' || trimmed === '${HOME}' || trimmed.toUpperCase() === '%USERPROFILE%') {
+    return home;
+  }
   if (trimmed.startsWith('$HOME/') || trimmed.startsWith('${HOME}/')) {
     const rest = trimmed.startsWith('${HOME}/') ? trimmed.slice(8) : trimmed.slice(6);
     return path.join(home, rest);
@@ -225,7 +301,6 @@ function isTargetInsideWorkspace(workspaceDir: string, rawTarget: string): {
     return { inside: false, resolvedTarget };
   }
 
-  // Verify symlink resolution as well when workspace exists on disk
   if (fs.existsSync(resolvedWorkspace)) {
     try {
       const realWorkspace = fs.realpathSync(resolvedWorkspace);
@@ -259,24 +334,16 @@ function stripUnquotedShellComments(command: string): string {
       continue;
     }
     if (ch === "'" || ch === '"') {
-      if (quote === ch) {
-        quote = null;
-      } else if (!quote) {
-        quote = ch;
-      }
+      if (quote === ch) quote = null;
+      else if (!quote) quote = ch;
       out += ch;
       continue;
     }
     if (!quote && ch === '#') {
       const prev = i === 0 ? ' ' : command[i - 1];
       if (/[\s;|&]/.test(prev)) {
-        // Skip comment until end of line
-        while (i < command.length && command[i] !== '\n') {
-          i += 1;
-        }
-        if (i < command.length && command[i] === '\n') {
-          out += '\n';
-        }
+        while (i < command.length && command[i] !== '\n') i += 1;
+        if (i < command.length && command[i] === '\n') out += '\n';
         continue;
       }
     }
@@ -305,11 +372,8 @@ function splitShellSegments(command: string): string[] {
       continue;
     }
     if (ch === "'" || ch === '"') {
-      if (quote === ch) {
-        quote = null;
-      } else if (!quote) {
-        quote = ch;
-      }
+      if (quote === ch) quote = null;
+      else if (!quote) quote = ch;
       cur += ch;
       continue;
     }
@@ -354,13 +418,9 @@ function tokenizeShellSegment(segment: string): string[] {
     }
     if (ch === "'" || ch === '"') {
       hasContent = true;
-      if (quote === ch) {
-        quote = null;
-      } else if (!quote) {
-        quote = ch;
-      } else {
-        cur += ch;
-      }
+      if (quote === ch) quote = null;
+      else if (!quote) quote = ch;
+      else cur += ch;
       continue;
     }
     if (!quote && /\s/.test(ch)) {
@@ -374,24 +434,26 @@ function tokenizeShellSegment(segment: string): string[] {
     cur += ch;
     hasContent = true;
   }
-  if (hasContent || cur.length > 0) {
-    tokens.push(cur);
-  }
+  if (hasContent || cur.length > 0) tokens.push(cur);
   return tokens;
 }
 
 function looksLikePathToken(token: string): boolean {
   if (!token || token.startsWith('-')) return false;
+  if (/^https?:\/\//i.test(token)) return false;
   return (
     token.startsWith('/') ||
     token.startsWith('~/') ||
     token === '~' ||
     token.startsWith('$HOME') ||
     token.startsWith('${HOME}') ||
+    token.toUpperCase().startsWith('%USERPROFILE%') ||
     token.startsWith('../') ||
+    token.startsWith('..\\') ||
     token === '..' ||
     token.includes('/../') ||
-    /^[A-Za-z]:\\/.test(token)
+    token.includes('\\..\\') ||
+    /^[A-Za-z]:[\\/]/.test(token)
   );
 }
 
@@ -408,7 +470,76 @@ function extractRedirectionTargets(segment: string): string[] {
   return targets;
 }
 
-function detectDestructiveShell(command: string, workspaceDir: string): string | null {
+/**
+ * Unwrap nested shell wrappers (`sudo`, `env`, `sh -c`, `bash -lc`, `powershell -Command`, `cmd /c`)
+ * following openai/codex fail-closed bounded wrapper recursion.
+ */
+function unwrapNestedCommand(tokens: string[]): { innerCommand: string } | { innerTokens: string[] } | null {
+  if (tokens.length === 0) return null;
+  const verb = normalizeExecutableName(tokens[0]);
+
+  if (verb === 'sudo') {
+    let idx = 1;
+    while (idx < tokens.length && tokens[idx].startsWith('-')) {
+      if (tokens[idx] === '-u' || tokens[idx] === '-g' || tokens[idx] === '-C') idx += 2;
+      else idx += 1;
+    }
+    return idx < tokens.length ? { innerTokens: tokens.slice(idx) } : null;
+  }
+
+  if (verb === 'env') {
+    let idx = 1;
+    while (idx < tokens.length) {
+      const arg = tokens[idx];
+      if (arg === '--') {
+        idx += 1;
+        break;
+      }
+      if (arg === '-i' || arg === '--ignore-environment' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) {
+        idx += 1;
+        continue;
+      }
+      if (arg === '-u' || arg === '--unset') {
+        idx += 2;
+        continue;
+      }
+      break;
+    }
+    return idx < tokens.length ? { innerTokens: tokens.slice(idx) } : null;
+  }
+
+  if (SHELL_WRAPPER_BINARIES.has(verb)) {
+    for (let i = 1; i < tokens.length - 1; i += 1) {
+      if (/^-[a-z]*c[a-z]*$/i.test(tokens[i])) {
+        return { innerCommand: tokens[i + 1] };
+      }
+    }
+  }
+
+  if (verb === 'cmd') {
+    for (let i = 1; i < tokens.length - 1; i += 1) {
+      if (/^\/[ck]$/i.test(tokens[i])) {
+        return { innerCommand: tokens.slice(i + 1).join(' ') };
+      }
+    }
+  }
+
+  if (verb === 'powershell' || verb === 'pwsh') {
+    for (let i = 1; i < tokens.length - 1; i += 1) {
+      if (/^-(?:c|command|encodedcommand)$/i.test(tokens[i])) {
+        return { innerCommand: tokens.slice(i + 1).join(' ') };
+      }
+    }
+  }
+
+  return null;
+}
+
+function detectDestructiveShell(command: string, workspaceDir: string, depth = 0): string | null {
+  if (depth > MAX_WRAPPER_DEPTH) {
+    return 'Deeply nested command wrapper depth limit exceeded (fail-closed)';
+  }
+
   for (const rule of DESTRUCTIVE_SHELL_RULES) {
     if (rule.pattern.test(command)) {
       return `${rule.reason}: ${command}`;
@@ -417,11 +548,13 @@ function detectDestructiveShell(command: string, workspaceDir: string): string |
 
   const segments = splitShellSegments(command);
   for (const segment of segments) {
-    // Check redirections in every segment
     const redirTargets = extractRedirectionTargets(segment);
     for (const redir of redirTargets) {
       const check = isTargetInsideWorkspace(workspaceDir, redir);
-      if (isSensitiveCredentialPath(check.resolvedTarget) || isSensitiveCredentialPath(expandPathToken(redir))) {
+      if (
+        isSensitiveCredentialPath(check.resolvedTarget, !check.inside) ||
+        isSensitiveCredentialPath(expandPathToken(redir), !check.inside)
+      ) {
         return `Redirection to sensitive system/credential path blocked: ${redir}`;
       }
       if (!check.inside) {
@@ -432,17 +565,25 @@ function detectDestructiveShell(command: string, workspaceDir: string): string |
     const tokens = tokenizeShellSegment(segment);
     if (tokens.length === 0) continue;
 
-    // Strip leading VAR=val env assignments
     let cmdIdx = 0;
     while (cmdIdx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[cmdIdx])) {
       cmdIdx += 1;
     }
-    const baseToken = tokens[cmdIdx];
-    if (!baseToken) continue;
-    const baseVerb = path.basename(baseToken).toLowerCase();
+    const sliced = tokens.slice(cmdIdx);
+    if (sliced.length === 0) continue;
 
-    // Sensitive path access check across ALL tokens of any shell command
-    for (const tok of tokens.slice(cmdIdx + 1)) {
+    const baseVerb = normalizeExecutableName(sliced[0]);
+
+    const unwrapped = unwrapNestedCommand(sliced);
+    if (unwrapped) {
+      const innerStr =
+        'innerCommand' in unwrapped ? unwrapped.innerCommand : unwrapped.innerTokens.join(' ');
+      const innerHit = detectDestructiveShell(innerStr, workspaceDir, depth + 1);
+      if (innerHit) return innerHit;
+    }
+
+    // Sensitive path check across ALL tokens of any shell command
+    for (const tok of sliced.slice(1)) {
       const candidate = tok.includes('=') ? tok.split('=').slice(1).join('=') : tok;
       const lowerCand = candidate.toLowerCase();
       const mentionsSensitiveName =
@@ -450,11 +591,13 @@ function detectDestructiveShell(command: string, workspaceDir: string): string |
         lowerCand.includes('id_rsa') ||
         lowerCand.includes('id_ed25519') ||
         lowerCand.includes('.ssh') ||
-        lowerCand.includes('.gnupg');
+        lowerCand.includes('.gnupg') ||
+        lowerCand.includes('.aws/credentials');
+      const wsCheck = isTargetInsideWorkspace(workspaceDir, candidate);
       if (
         (looksLikePathToken(candidate) || mentionsSensitiveName) &&
-        (isSensitiveCredentialPath(expandPathToken(candidate)) ||
-          isSensitiveCredentialPath(isTargetInsideWorkspace(workspaceDir, candidate).resolvedTarget))
+        (isSensitiveCredentialPath(expandPathToken(candidate), !wsCheck.inside) ||
+          isSensitiveCredentialPath(wsCheck.resolvedTarget, !wsCheck.inside))
       ) {
         return `Shell command touching sensitive credential/system path blocked: ${candidate}`;
       }
@@ -462,10 +605,10 @@ function detectDestructiveShell(command: string, workspaceDir: string): string |
 
     const isMutatingVerb =
       MUTATING_SHELL_VERBS.has(baseVerb) ||
-      (baseVerb === 'sed' && tokens.some((t) => /^-[a-z]*i/i.test(t) || t === '--in-place'));
+      (baseVerb === 'sed' && sliced.some((t) => /^-[a-z]*i/i.test(t) || t === '--in-place'));
 
     if (isMutatingVerb) {
-      for (const arg of tokens.slice(cmdIdx + 1)) {
+      for (const arg of sliced.slice(1)) {
         const candidate = arg.startsWith('--') && arg.includes('=') ? arg.split('=').slice(1).join('=') : arg;
         if (!looksLikePathToken(candidate)) continue;
         const { inside, resolvedTarget } = isTargetInsideWorkspace(workspaceDir, candidate);
@@ -479,9 +622,18 @@ function detectDestructiveShell(command: string, workspaceDir: string): string |
   return null;
 }
 
-function isCommandAllowedInWorkspaceMode(command: string): { allowed: boolean; reason?: string } {
+function isCommandAllowedInWorkspaceMode(
+  command: string,
+  workspaceDir: string,
+  sessionExactAllowlist?: Set<string>,
+): { allowed: boolean; reason?: string } {
   if (/`[^`]*`|\$\([^)]*\)/.test(command)) {
     return { allowed: false, reason: 'Subshell substitution requires approval in workspace mode' };
+  }
+
+  const normalizedCommand = command.trim().replace(/\s+/g, ' ');
+  if (sessionExactAllowlist?.has(normalizedCommand)) {
+    return { allowed: true };
   }
 
   const segments = splitShellSegments(command);
@@ -491,7 +643,10 @@ function isCommandAllowedInWorkspaceMode(command: string): { allowed: boolean; r
 
   for (const segment of segments) {
     if (extractRedirectionTargets(segment).length > 0) {
-      return { allowed: false, reason: `Output redirection requires approval in workspace mode: ${segment}` };
+      return {
+        allowed: false,
+        reason: `Output redirection requires approval in workspace mode: ${segment}`,
+      };
     }
 
     const tokens = tokenizeShellSegment(segment);
@@ -501,26 +656,70 @@ function isCommandAllowedInWorkspaceMode(command: string): { allowed: boolean; r
     while (cmdIdx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[cmdIdx])) {
       cmdIdx += 1;
     }
-    const rawCmd = tokens[cmdIdx];
-    if (!rawCmd) continue;
-    const base = path.basename(rawCmd).toLowerCase();
+    const sliced = tokens.slice(cmdIdx);
+    if (sliced.length === 0) continue;
+
+    const base = normalizeExecutableName(sliced[0]);
+
+    // Check EVERY path-like argument in workspace mode (prevents out-of-workspace reads via rg/ls/git -C/etc.)
+    for (const arg of sliced.slice(1)) {
+      const candidate = arg.startsWith('--') && arg.includes('=') ? arg.split('=').slice(1).join('=') : arg;
+      if (!looksLikePathToken(candidate)) continue;
+      const { inside, resolvedTarget } = isTargetInsideWorkspace(workspaceDir, candidate);
+      if (!inside) {
+        return {
+          allowed: false,
+          reason: `Workspace mode requires approval for out-of-workspace path argument: ${resolvedTarget}`,
+        };
+      }
+    }
 
     if (base === 'git') {
-      // Skip optional `-C <dir>` pairs when identifying git subcommand
-      let subIdx = cmdIdx + 1;
-      while (subIdx < tokens.length && tokens[subIdx].startsWith('-')) {
-        if (tokens[subIdx] === '-C' || tokens[subIdx] === '--git-dir' || tokens[subIdx] === '--work-tree') {
+      let subIdx = 1;
+      while (subIdx < sliced.length && sliced[subIdx].startsWith('-')) {
+        const flag = sliced[subIdx];
+        if (flag === '-c' || flag.startsWith('-c=')) {
+          return {
+            allowed: false,
+            reason: 'Workspace mode requires approval for git -c config override',
+          };
+        }
+        if (flag === '-C' || flag === '--git-dir' || flag === '--work-tree') {
+          const dirArg = sliced[subIdx + 1];
+          if (dirArg) {
+            const check = isTargetInsideWorkspace(workspaceDir, dirArg);
+            if (!check.inside) {
+              return {
+                allowed: false,
+                reason: `Workspace mode blocks git directory outside workspace: ${check.resolvedTarget}`,
+              };
+            }
+          }
           subIdx += 2;
         } else {
           subIdx += 1;
         }
       }
-      const sub = (tokens[subIdx] || '').toLowerCase();
+      const sub = (sliced[subIdx] || '').toLowerCase();
       if (!sub || !WORKSPACE_SAFE_GIT_SUBCOMMANDS.has(sub)) {
         return {
           allowed: false,
           reason: `Workspace mode requires approval for mutating git command: git ${sub || '(unknown)'}`,
         };
+      }
+      if (sub === 'branch') {
+        const branchArgs = sliced.slice(subIdx + 1);
+        const hasMutating = branchArgs.some(
+          (arg) =>
+            GIT_BRANCH_MUTATING_FLAGS.has(arg) ||
+            (!arg.startsWith('-') && !branchArgs.includes('--list') && !branchArgs.includes('-l')),
+        );
+        if (hasMutating) {
+          return {
+            allowed: false,
+            reason: 'Workspace mode requires approval for mutating git branch command',
+          };
+        }
       }
       continue;
     }
@@ -545,6 +744,7 @@ export class SafetyGuard {
   private readonly db: OmniDatabase;
   private readonly onEvent?: (event: 'requested' | 'resolved', approval: ApprovalRecord) => void;
   private readonly pendingDecisions = new Map<string, PendingDecisionEntry>();
+  private readonly sessionExactAllowlist = new Map<string, Set<string>>();
 
   constructor(
     db: OmniDatabase,
@@ -554,11 +754,48 @@ export class SafetyGuard {
     this.onEvent = onEvent;
   }
 
+  /**
+   * Remember an EXACT single-segment non-script command for the current session only.
+   * Refuses arbitrary code/script runners (node/npm/python/sh/etc.) and chained commands
+   * to prevent prompt-injection bypasses via `write_file("package.json")`.
+   */
+  rememberExactSessionCommand(sessionId: string, command: string, workspaceDir: string): boolean {
+    const normalized = command.trim().replace(/\s+/g, ' ');
+    if (!normalized) return false;
+    if (/[;|&`\n<>]|\$\(/.test(normalized)) return false;
+    if (detectDestructiveShell(normalized, workspaceDir)) return false;
+
+    const tokens = tokenizeShellSegment(normalized);
+    if (tokens.length === 0) return false;
+    const base = normalizeExecutableName(tokens[0]);
+    if (NEVER_SESSION_ALLOWLIST_BINARIES.has(base)) return false;
+
+    for (const arg of tokens.slice(1)) {
+      const candidate = arg.startsWith('--') && arg.includes('=') ? arg.split('=').slice(1).join('=') : arg;
+      if (looksLikePathToken(candidate) && !isTargetInsideWorkspace(workspaceDir, candidate).inside) {
+        return false;
+      }
+    }
+
+    let set = this.sessionExactAllowlist.get(sessionId);
+    if (!set) {
+      set = new Set<string>();
+      this.sessionExactAllowlist.set(sessionId, set);
+    }
+    set.add(normalized);
+    return true;
+  }
+
+  clearSessionAllowlist(sessionId: string): void {
+    this.sessionExactAllowlist.delete(sessionId);
+  }
+
   evaluate(
     toolName: string,
     args: Record<string, unknown>,
     permissionMode: PermissionMode,
     workspaceDir: string,
+    sessionId?: string,
   ): SafetyEvaluation {
     if (toolName === 'read_file') {
       const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
@@ -571,7 +808,10 @@ export class SafetyGuard {
       }
 
       const { inside, resolvedTarget } = isTargetInsideWorkspace(workspaceDir, rawPath);
-      if (isSensitiveCredentialPath(resolvedTarget) || isSensitiveCredentialPath(expandPathToken(rawPath))) {
+      if (
+        isSensitiveCredentialPath(resolvedTarget, !inside) ||
+        isSensitiveCredentialPath(expandPathToken(rawPath), !inside)
+      ) {
         return {
           allowed: false,
           requiresApproval: true,
@@ -607,7 +847,7 @@ export class SafetyGuard {
       }
 
       const { inside, resolvedTarget } = isTargetInsideWorkspace(workspaceDir, rawPath);
-      if (isSensitiveCredentialPath(resolvedTarget)) {
+      if (isSensitiveCredentialPath(resolvedTarget, !inside)) {
         return {
           allowed: false,
           requiresApproval: true,
@@ -679,7 +919,8 @@ export class SafetyGuard {
       }
 
       if (permissionMode === 'workspace' && command) {
-        const wsCheck = isCommandAllowedInWorkspaceMode(command);
+        const exactAllow = sessionId ? this.sessionExactAllowlist.get(sessionId) : undefined;
+        const wsCheck = isCommandAllowedInWorkspaceMode(command, workspaceDir, exactAllow);
         if (!wsCheck.allowed) {
           return {
             allowed: false,
@@ -697,10 +938,9 @@ export class SafetyGuard {
       };
     }
 
-    // Other extension/tool paths: verify inside workspace when a path arg is supplied
     if (typeof args.path === 'string' && args.path.trim()) {
       const { inside, resolvedTarget } = isTargetInsideWorkspace(workspaceDir, args.path.trim());
-      if (isSensitiveCredentialPath(resolvedTarget) || (!inside && permissionMode !== 'auto')) {
+      if (isSensitiveCredentialPath(resolvedTarget, !inside) || (!inside && permissionMode !== 'auto')) {
         return {
           allowed: false,
           requiresApproval: true,

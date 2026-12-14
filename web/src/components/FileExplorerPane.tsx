@@ -18,12 +18,8 @@ import {
 } from 'lucide-react';
 import type { WorkspaceFileContent, WorkspaceFileEntry } from '../../../src/types';
 import { api } from '../lib/api';
+import { detectCodeLanguage, useHighlightedLines } from '../lib/code-highlight';
 import { useI18n } from '../lib/i18n';
-import {
-  detectLanguage,
-  SYNTAX_TOKEN_CLASS,
-  tokenizeLine,
-} from '../lib/syntax-highlight';
 
 export interface FileExplorerPaneProps {
   sessionId: string;
@@ -52,7 +48,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
 
   const [selectedFile, setSelectedFile] = useState<WorkspaceFileContent | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
-  const [wrapLines, setWrapLines] = useState(false);
+  const [wrapLines, setWrapLines] = useState(true);
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftContent, setDraftContent] = useState('');
@@ -200,13 +196,17 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
 
   const rootEntries = dirCache[''] ?? [];
   const fileLanguage = useMemo(
-    () => (selectedFile ? detectLanguage(selectedFile.path) : 'plain'),
+    () => (selectedFile ? detectCodeLanguage(selectedFile.path) : 'plaintext'),
     [selectedFile],
   );
   const fileLines = useMemo(() => {
     if (!selectedFile || selectedFile.binary) return [];
     return selectedFile.content.split(/\r?\n/);
   }, [selectedFile]);
+  const highlightedLines = useHighlightedLines(
+    selectedFile && !selectedFile.binary ? selectedFile.content : '',
+    fileLanguage,
+  );
 
   const workspaceBase =
     workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '').split('/').filter(Boolean).pop() ||
@@ -412,16 +412,13 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
           </div>
         ) : (
           <>
-            <div className="px-2.5 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-nowrap items-center justify-between gap-2 text-[11px] shrink-0 overflow-x-auto">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="omni-mono font-medium text-[var(--fg-primary)] truncate">
+            <div className="px-2.5 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 text-[11px] shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <span
+                  title={selectedFile.path}
+                  className="omni-mono font-medium text-[var(--fg-primary)] truncate"
+                >
                   {selectedFile.path}
-                </span>
-                <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] omni-mono text-[var(--fg-muted)] shrink-0">
-                  {fileLanguage}
-                </span>
-                <span className="omni-mono text-[var(--fg-muted)] tabular-nums shrink-0 hidden min-[420px]:inline">
-                  {fileLines.length} {t.files.linesLabel}
                 </span>
                 {savedNotice && (
                   <span
@@ -439,10 +436,10 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                     type="button"
                     onClick={() => onCiteFile(selectedFile.path)}
                     title={t.files.citeBtn}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)] hover:border-[var(--accent)] text-[10px] cursor-pointer whitespace-nowrap"
+                    aria-label={t.files.citeBtn}
+                    className="inline-flex items-center justify-center p-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
                   >
-                    <AtSign className="w-3 h-3" strokeWidth={1.5} />
-                    <span>{t.files.citeBtn.replace(/^@/, '')}</span>
+                    <AtSign className="w-3.5 h-3.5" strokeWidth={1.5} />
                   </button>
                 )}
 
@@ -452,28 +449,29 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                     onClick={() => setWrapLines((v) => !v)}
                     aria-pressed={wrapLines}
                     title={t.files.wrapToggle}
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] border text-[10px] cursor-pointer whitespace-nowrap ${
+                    aria-label={t.files.wrapToggle}
+                    className={`inline-flex items-center justify-center p-1 rounded-[var(--radius-sm)] border cursor-pointer ${
                       wrapLines
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
                     }`}
                   >
-                    <WrapText className="w-3 h-3" strokeWidth={1.5} />
-                    <span>{t.files.wrapToggle}</span>
+                    <WrapText className="w-3.5 h-3.5" strokeWidth={1.5} />
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={() => void handleCopy()}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] text-[10px] cursor-pointer whitespace-nowrap"
+                  title={copied ? t.files.copiedBtn : t.files.copyBtn}
+                  aria-label={t.files.copyBtn}
+                  className="inline-flex items-center justify-center p-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
                 >
                   {copied ? (
-                    <Check className="w-3 h-3 text-[var(--status-ok)]" strokeWidth={1.5} />
+                    <Check className="w-3.5 h-3.5 text-[var(--status-ok)]" strokeWidth={1.5} />
                   ) : (
-                    <Copy className="w-3 h-3" strokeWidth={1.5} />
+                    <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
                   )}
-                  <span>{copied ? t.files.copiedBtn : t.files.copyBtn}</span>
                 </button>
 
                 {editing ? (
@@ -503,6 +501,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                   <button
                     type="button"
                     data-testid="file-edit-btn"
+                    title={t.files.editBtn}
                     onClick={() => {
                       setDraftContent(selectedFile.content);
                       setEditing(true);
@@ -514,6 +513,13 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                   </button>
                 )}
               </div>
+            </div>
+
+            <div className="px-2.5 py-0.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between text-[10px] omni-mono text-[var(--fg-muted)] shrink-0">
+              <span>{fileLanguage}</span>
+              <span className="tabular-nums">
+                {fileLines.length} {t.files.linesLabel}
+              </span>
             </div>
 
             {selectedFile.truncated && (
@@ -538,34 +544,23 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               />
             ) : (
               <div className="flex-1 overflow-auto p-2 text-[11px] omni-mono leading-relaxed">
-                <table className="w-full border-collapse">
+                <table className="w-full border-collapse table-fixed">
                   <tbody>
-                    {fileLines.map((line, i) => {
-                      const tokens = tokenizeLine(line, fileLanguage);
-                      return (
-                        <tr key={i} className="hover:bg-[var(--bg-hover)]">
-                          <td className="select-none pr-3 pl-1 text-right text-[var(--fg-muted)]/65 w-10 align-top tabular-nums">
-                            {i + 1}
-                          </td>
-                          <td
-                            className={`pr-3 text-[var(--fg-primary)] ${
-                              wrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
-                            }`}
-                          >
-                            {tokens.length === 0
-                              ? ' '
-                              : tokens.map((tok, ti) => (
-                                  <span
-                                    key={ti}
-                                    className={`omni-syn-${tok.kind} ${SYNTAX_TOKEN_CLASS[tok.kind]}`}
-                                  >
-                                    {tok.text}
-                                  </span>
-                                ))}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {highlightedLines.map((lineHtml, i) => (
+                      <tr key={i} className="hover:bg-[var(--bg-hover)]">
+                        <td className="select-none pr-3 pl-1 text-right text-[var(--fg-muted)]/65 w-10 align-top tabular-nums">
+                          {i + 1}
+                        </td>
+                        <td
+                          className={`pr-3 text-[var(--fg-primary)] ${
+                            wrapLines
+                              ? 'whitespace-pre-wrap [overflow-wrap:anywhere]'
+                              : 'whitespace-pre'
+                          }`}
+                          dangerouslySetInnerHTML={{ __html: lineHtml || ' ' }}
+                        />
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>

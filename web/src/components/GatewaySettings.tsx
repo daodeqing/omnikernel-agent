@@ -41,7 +41,6 @@ export interface GatewaySettingsProps {
     discoveredProviders: string[];
     routing: ModelRoutingConfig;
   }>;
-  onTogglePlayground?: (enabled: boolean) => Promise<void>;
   onSaveAll: (payload: {
     gateways: GatewayEndpoint[];
     routing: ModelRoutingConfig;
@@ -59,7 +58,6 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   probedModels,
   onProbeModels,
   onDiscoverGateways,
-  onTogglePlayground,
   onSaveAll,
   onClose,
 }) => {
@@ -184,30 +182,6 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
           : locale === 'en'
             ? 'No active local model service detected. Add an API key or base URL below.'
             : '未探测到在线的本地模型服务，请在下方填入接口地址或 API 密钥。',
-      );
-    } catch (err) {
-      setProbeError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setProbing(false);
-    }
-  };
-
-  const handleTogglePlaygroundClick = async () => {
-    if (!onTogglePlayground) return;
-    setProbing(true);
-    setProbeError(null);
-    setProbeNotice(null);
-    try {
-      const next = !settings.localPlaygroundEnabled;
-      await onTogglePlayground(next);
-      setProbeNotice(
-        next
-          ? locale === 'en'
-            ? 'Offline demo mode enabled.'
-            : '已开启离线模拟体验。'
-          : locale === 'en'
-            ? 'Offline demo mode disabled.'
-            : '已退出离线模拟体验。',
       );
     } catch (err) {
       setProbeError(err instanceof Error ? err.message : String(err));
@@ -504,35 +478,6 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     );
                   })}
                 </div>
-
-                {/* Demoted Secondary Section: Offline Demo Mode */}
-                {onTogglePlayground && (
-                  <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="space-y-0.5 max-w-xl">
-                      <div className="font-medium text-[var(--fg-primary)] flex items-center gap-1.5">
-                        <FlaskConical className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
-                        <span>{t.settings.offlineDemoHeading}</span>
-                      </div>
-                      <p className="text-[11px] text-[var(--fg-muted)]">
-                        {t.settings.offlineDemoDesc}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={probing}
-                      onClick={handleTogglePlaygroundClick}
-                      className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer shrink-0 ${
-                        settings.localPlaygroundEnabled
-                          ? 'border-[var(--status-warn)] text-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
-                      }`}
-                    >
-                      {settings.localPlaygroundEnabled
-                        ? t.settings.offlineDemoDisable
-                        : t.settings.offlineDemoEnable}
-                    </button>
-                  </div>
-                )}
               </section>
             )}
 

@@ -17,6 +17,7 @@ import type {
   AppSettings,
   AttachmentInput,
   BudgetStatus,
+  CompactionMeta,
   HookContext,
   HookDecision,
   HookLayer,
@@ -29,9 +30,13 @@ import type {
   ToolResult,
 } from '../types.js';
 import {
+  buildCompactionSummaryPrompt,
+  buildFallbackCompactionSummary,
+  COMPACTION_SYSTEM_PROMPT,
   compactChatMessages,
   estimateMessagesTokens,
-  type CompactionResult,
+  normalizeRoleAlternation,
+  planRecordCompactionCut,
 } from './context-compactor.js';
 import type { ToolRegistry } from './tool-registry.js';
 
@@ -409,7 +414,7 @@ export class AgentLoop {
     systemPrompt: string,
     shouldRedact: boolean,
   ): ChatMessagePayload[] {
-    const chain = this.sessionTree.getAncestryChain(sessionId);
+    const chain = this.sessionTree.getActiveContextChain(sessionId);
     const messages: ChatMessagePayload[] = [
       {
         role: 'system',
@@ -422,6 +427,11 @@ export class AgentLoop {
 
       if (msg.role === 'user') {
         messages.push({ role: 'user', content: safeText });
+      } else if (msg.role === 'compaction') {
+        messages.push({
+          role: 'user',
+          content: `<context_compaction_summary>\n${safeText}\n</context_compaction_summary>`,
+        });
       } else if (msg.role === 'assistant') {
         let parsedCalls: Array<{
           id: string;
@@ -461,15 +471,25 @@ export class AgentLoop {
           content: safeText,
           tool_call_id: msg.tool_call_id || 'tool_call',
         });
-      } else if (msg.role === 'system_note' || msg.role === 'plan') {
+      } else if (msg.role === 'plan') {
         messages.push({
           role: 'user',
-          content: `[${msg.role === 'plan' ? 'Plan' : 'Context Note'}]\n${safeText}`,
+          content: `[Plan]\n${safeText}`,
+        });
+      } else if (
+        msg.role === 'system_note' &&
+        msg.branch_label !== 'help' &&
+        msg.branch_label !== 'compact' &&
+        !msg.content.startsWith('Branched:')
+      ) {
+        messages.push({
+          role: 'user',
+          content: `[Context Note]\n${safeText}`,
         });
       }
     }
 
-    return messages;
+    return normalizeRoleAlternation(messages);
   }
 
   private restoreArgsValue(val: unknown): unknown {
@@ -568,10 +588,14 @@ export class AgentLoop {
             : null;
         const workspaceDir = boundWorktreeDir || space?.workspace_path || this.config.workspaceDir;
 
-        const systemPrompt = this.toolRegistry.buildSystemPrompt(
+        const baseSystemPrompt = this.toolRegistry.buildSystemPrompt(
           sessionId,
           space?.memory_bank_md,
         );
+        const systemPrompt =
+          session.ui_mode === 'visual'
+            ? `${baseSystemPrompt}\nCurrent UI Mode: Creator Visual Canvas (focus on live visual previews/artifacts; do not reference the Code Diff inspector tab).`
+            : baseSystemPrompt;
         const messages = this.buildChatHistory(sessionId, systemPrompt, shouldRedact);
         if (step === 0 && attachments.length > 0) {
           const textAttachBlocks = attachments
@@ -610,10 +634,8 @@ export class AgentLoop {
 
         const activeTools = this.toolRegistry.getActiveToolSchemas(sessionId);
 
-        const hasPinnedModel = Boolean(input.modelOverride?.trim() || session.model_id?.trim());
-        const role: ModelRole =
-          input.roleOverride ??
-          (step === 0 || hasPinnedModel ? 'chat' : routing.executor.modelId ? 'executor' : 'chat');
+        // Stay on the active turn's chosen model across tool steps instead of jumping mid-turn
+        const role: ModelRole = input.roleOverride ?? 'chat';
         const routeTarget = routing[role] ?? routing.chat;
         const explicitModel =
           input.modelOverride?.trim() ||
@@ -623,7 +645,7 @@ export class AgentLoop {
           routing.chat.modelId?.trim() ||
           undefined;
 
-        const savedSettings = this.db.getSetting<Partial<AppSettings>>('app_settings', {});
+        const savedSettings = this.db.getSetting<Partial<AppSettings>>('settings', {});
         const activeLocale: AppLocale = savedSettings.locale === 'en' ? 'en' : 'zh-CN';
         const compacted = compactChatMessages(messages);
 
@@ -1025,7 +1047,19 @@ export class AgentLoop {
     }
   }
 
-  compactSessionContext(sessionId: string): CompactionResult {
+  async compactSessionContext(
+    sessionId: string,
+    options?: { keepRecentTokens?: number; minKeepMessages?: number },
+  ): Promise<{
+    compacted: boolean;
+    mode: 'llm' | 'fallback';
+    beforeTokens: number;
+    afterTokens: number;
+    droppedCount: number;
+    foldedToolCount: number;
+    firstKeptMessageId: string | null;
+    message?: MessageRecord;
+  }> {
     const session = this.db.getSession(sessionId);
     if (!session) {
       throw new Error(`Session not found: ${sessionId}`);
@@ -1033,13 +1067,150 @@ export class AgentLoop {
     const space = this.db.getSpace(session.space_id);
     const systemPrompt = this.toolRegistry.buildSystemPrompt(sessionId, space?.memory_bank_md);
     const shouldRedact = this.resolvePiiRedaction();
-    const messages = this.buildChatHistory(sessionId, systemPrompt, shouldRedact);
-    const rawTokens = estimateMessagesTokens(messages);
-    return compactChatMessages(messages, {
-      maxContextTokens: Math.min(96_000, Math.max(1200, Math.floor(rawTokens * 0.5))),
-      thresholdRatio: 1,
-      keepRecent: 4,
-      toolOutputFoldChars: 600,
+    const beforeHistory = this.buildChatHistory(sessionId, systemPrompt, shouldRedact);
+    const beforeTokens = estimateMessagesTokens(beforeHistory);
+
+    const activeChain = this.sessionTree.getActiveContextChain(sessionId);
+    const cutPlan = planRecordCompactionCut(activeChain, {
+      keepRecentTokens:
+        options?.keepRecentTokens ?? Math.max(400, Math.floor(beforeTokens * 0.25)),
+      minKeepMessages: options?.minKeepMessages ?? 2,
     });
+
+    if (cutPlan.dropped.length === 0) {
+      return {
+        compacted: false,
+        mode: 'fallback',
+        beforeTokens,
+        afterTokens: beforeTokens,
+        droppedCount: 0,
+        foldedToolCount: 0,
+        firstKeptMessageId: cutPlan.firstKeptMessageId,
+      };
+    }
+
+    const previousCompaction = activeChain.find((m) => m.role === 'compaction');
+    const summaryPrompt = buildCompactionSummaryPrompt(
+      cutPlan.dropped,
+      cutPlan.fileOps,
+      previousCompaction?.content,
+    );
+
+    const routing = this.orchestrator.getModelRouting();
+    const routeTarget = routing.chat;
+    const modelId = session.model_id?.trim() || routeTarget.modelId?.trim() || undefined;
+
+    let summaryText = '';
+    let mode: 'llm' | 'fallback' = 'fallback';
+    let modelUsed: string | null = null;
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let cachedTokens = 0;
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 25_000);
+      try {
+        const resp = await this.gatewayPool.completeChat({
+          gatewayId: routeTarget.gatewayId,
+          model: modelId,
+          stream: false,
+          temperature: 0.2,
+          messages: [
+            { role: 'system', content: COMPACTION_SYSTEM_PROMPT },
+            {
+              role: 'user',
+              content: shouldRedact
+                ? this.piiRedactor.redact(summaryPrompt).redacted
+                : summaryPrompt,
+            },
+          ],
+          signal: controller.signal,
+        });
+        const rawText = (resp.content || '').trim();
+        if (rawText.length >= 20) {
+          summaryText = shouldRedact ? this.piiRedactor.restore(rawText) : rawText;
+          mode = 'llm';
+          modelUsed = resp.modelUsed;
+          promptTokens = resp.promptTokens;
+          completionTokens = resp.completionTokens;
+          cachedTokens = resp.cachedTokens;
+          const estimatedUsd = estimateUsageUsd(
+            resp.modelUsed,
+            promptTokens,
+            completionTokens,
+            cachedTokens,
+          );
+          this.db.recordUsage({
+            sessionId,
+            providerId: resp.gatewayId,
+            modelId: resp.modelUsed,
+            roleTag: 'chat',
+            promptTokens,
+            completionTokens,
+            cachedTokens,
+            estimatedUsd,
+          });
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Deterministic fallback when no live model is configured or API call fails/times out
+    }
+
+    if (!summaryText) {
+      summaryText = buildFallbackCompactionSummary(cutPlan.dropped, cutPlan.fileOps);
+      mode = 'fallback';
+    }
+
+    const foldedToolCount = cutPlan.dropped.filter((m) => m.role === 'tool').length;
+
+    const draftMeta: CompactionMeta = {
+      firstKeptMessageId: cutPlan.firstKeptMessageId,
+      tokensBefore: beforeTokens,
+      tokensAfter: beforeTokens,
+      droppedCount: cutPlan.dropped.length,
+      foldedToolCount,
+      readFiles: cutPlan.fileOps.readFiles,
+      modifiedFiles: cutPlan.fileOps.modifiedFiles,
+      mode,
+    };
+
+    const compactionMsg = this.sessionTree.appendMessage({
+      sessionId,
+      role: 'compaction',
+      branchLabel: 'compact',
+      content: summaryText,
+      metaJson: JSON.stringify(draftMeta),
+      modelUsed,
+      promptTokens,
+      completionTokens,
+      cachedTokens,
+      updateActiveLeaf: true,
+    });
+
+    const afterHistory = this.buildChatHistory(sessionId, systemPrompt, shouldRedact);
+    const afterTokens = estimateMessagesTokens(afterHistory);
+
+    const finalMeta: CompactionMeta = {
+      ...draftMeta,
+      tokensAfter: afterTokens,
+    };
+    this.db.db
+      .prepare('UPDATE messages SET meta_json = ? WHERE id = ?')
+      .run(JSON.stringify(finalMeta), compactionMsg.id);
+    compactionMsg.meta_json = JSON.stringify(finalMeta);
+
+    return {
+      compacted: true,
+      mode,
+      beforeTokens,
+      afterTokens,
+      droppedCount: cutPlan.dropped.length,
+      foldedToolCount,
+      firstKeptMessageId: cutPlan.firstKeptMessageId,
+      message: compactionMsg,
+    };
   }
 }

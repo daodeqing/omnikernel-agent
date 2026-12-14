@@ -46,6 +46,7 @@ function mapMessageRow(row: SqlRow): MessageRecord {
     content: asString(row.content, ''),
     tool_calls_json: asNullableString(row.tool_calls_json),
     tool_call_id: asNullableString(row.tool_call_id),
+    meta_json: asNullableString(row.meta_json),
     model_used: asNullableString(row.model_used),
     prompt_tokens: asNumber(row.prompt_tokens, 0),
     completion_tokens: asNumber(row.completion_tokens, 0),
@@ -106,6 +107,7 @@ export class SessionTree {
     content: string;
     toolCallsJson?: string | null;
     toolCallId?: string | null;
+    metaJson?: string | null;
     modelUsed?: string | null;
     promptTokens?: number;
     completionTokens?: number;
@@ -141,9 +143,9 @@ export class SessionTree {
         .prepare(
           `INSERT INTO messages (
              id, session_id, parent_id, branch_label, role, content,
-             tool_calls_json, tool_call_id, model_used,
+             tool_calls_json, tool_call_id, meta_json, model_used,
              prompt_tokens, completion_tokens, cached_tokens, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -154,6 +156,7 @@ export class SessionTree {
           input.content,
           input.toolCallsJson ?? null,
           input.toolCallId ?? null,
+          input.metaJson ?? null,
           input.modelUsed ?? null,
           promptTokens,
           completionTokens,
@@ -256,6 +259,57 @@ export class SessionTree {
 
     chain.reverse();
     return chain;
+  }
+
+  /**
+   * Build the active LLM context chain respecting the latest persisted `compaction` node
+   * (modeled on earendil-works/pi buildSessionProjection).
+   * - Never re-sends pre-compaction history.
+   * - Safely falls back to `[latestCompaction, ...postCompactionNodes]` if `firstKeptMessageId`
+   *   was pruned or is missing from the current branch (zero dangling-pointer crash).
+   */
+  getActiveContextChain(sessionId: string, leafId?: string | null): MessageRecord[] {
+    const fullChain = this.getAncestryChain(sessionId, leafId);
+    let latestCompIdx = -1;
+    for (let i = fullChain.length - 1; i >= 0; i -= 1) {
+      if (fullChain[i].role === 'compaction') {
+        latestCompIdx = i;
+        break;
+      }
+    }
+    if (latestCompIdx === -1) {
+      return fullChain;
+    }
+
+    const compNode = fullChain[latestCompIdx];
+    let firstKeptId: string | null = null;
+    if (compNode.meta_json) {
+      try {
+        const parsed = JSON.parse(compNode.meta_json) as { firstKeptMessageId?: unknown };
+        if (typeof parsed.firstKeptMessageId === 'string' && parsed.firstKeptMessageId.trim()) {
+          firstKeptId = parsed.firstKeptMessageId.trim();
+        }
+      } catch {
+        // Malformed meta_json: treat as dangling and keep only compaction + post-compaction tail
+      }
+    }
+
+    const postCompaction = fullChain.slice(latestCompIdx + 1);
+    if (!firstKeptId) {
+      return [compNode, ...postCompaction];
+    }
+
+    const keptIdx = fullChain.findIndex((m) => m.id === firstKeptId);
+    if (keptIdx === -1 || keptIdx >= latestCompIdx) {
+      // Dangling pointer (e.g. target node was pruned on another branch): safe fallback
+      return [compNode, ...postCompaction];
+    }
+
+    // Include latest compaction checkpoint first, followed by kept pre-compaction tail (excluding older compaction nodes) and post-compaction messages
+    const retainedBeforeComp = fullChain
+      .slice(keptIdx, latestCompIdx)
+      .filter((m) => m.role !== 'compaction');
+    return [compNode, ...retainedBeforeComp, ...postCompaction];
   }
 
   forkSession(

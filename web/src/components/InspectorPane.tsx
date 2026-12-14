@@ -101,7 +101,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
 }) => {
   const { locale, t } = useI18n();
   const [newPlanGoal, setNewPlanGoal] = useState('');
-  const diffBadgeCount = (gitDiff?.files.length ?? 0) + checkpoints.length;
+  const diffBadgeCount = gitDiff?.files.length ?? 0;
 
   const tabs: Array<{ id: InspectorTab; label: string; icon: React.ReactNode }> = [
     {

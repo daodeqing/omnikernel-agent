@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
-import { PLAYGROUND_BASE_URL, PLAYGROUND_MODELS } from '../../providers/gateway-pool.js';
-import type { GatewayEndpoint, ModelRole, ModelRoutingConfig } from '../../types.js';
+import { sanitizeLogMessage } from '../../runtime/logger.js';
+import type { GatewayEndpoint, ModelRoutingConfig } from '../../types.js';
 import {
   type DaemonRouteContext,
   HttpRequestError,
@@ -85,99 +85,22 @@ export async function handleGatewayRoutes(
     return true;
   }
 
-  // POST /api/gateways/playground
-  if (method === 'POST' && pathname === '/api/gateways/playground') {
-    const body = await readJsonBody(req);
-    const enabled = body.enabled !== false;
-    const current = ctx.gatewayPool.getGateways();
-    const withoutPg = current.filter((g) => g.baseUrl !== PLAYGROUND_BASE_URL);
-    let nextGateways = withoutPg;
-
-    if (enabled) {
-      nextGateways = [
-        ...withoutPg,
-        {
-          id: 'local-playground',
-          name: 'Local Interactive Demo',
-          baseUrl: PLAYGROUND_BASE_URL,
-          apiKeys: ['playground'],
-          enabled: true,
-          models: [...PLAYGROUND_MODELS],
-          latencyMs: 1,
-        },
-      ];
-    }
-
-    const savedGateways = ctx.gatewayPool.saveGateways(nextGateways);
-    const routing = ctx.orchestrator.getModelRouting();
-    if (enabled) {
-      const patch: Partial<ModelRoutingConfig> = {};
-      for (const role of [
-        'chat',
-        'planner',
-        'executor',
-        'reviewer',
-        'visionHelper',
-        'reasoningHelper',
-        'judge',
-      ] as ModelRole[]) {
-        if (!routing[role]?.modelId) {
-          patch[role] = {
-            gatewayId: 'local-playground',
-            modelId:
-              role === 'judge'
-                ? 'omnikernel-playground-judge'
-                : role === 'executor'
-                  ? 'omnikernel-playground-fast'
-                  : 'omnikernel-playground',
-          };
-        }
-      }
-      if (Object.keys(patch).length > 0) {
-        ctx.orchestrator.saveModelRouting(patch);
-      }
-    } else {
-      const patch: Partial<ModelRoutingConfig> = {};
-      for (const role of [
-        'chat',
-        'planner',
-        'executor',
-        'reviewer',
-        'visionHelper',
-        'reasoningHelper',
-        'judge',
-      ] as ModelRole[]) {
-        if (routing[role]?.gatewayId === 'local-playground') {
-          patch[role] = { gatewayId: 'default-8317', modelId: '' };
-        }
-      }
-      if (Object.keys(patch).length > 0) {
-        ctx.orchestrator.saveModelRouting(patch);
-      }
-    }
-
-    const savedSettings = ctx.saveAppSettings({ localPlaygroundEnabled: enabled });
-    sendJson(res, 200, {
-      enabled,
-      gateways: savedGateways,
-      settings: savedSettings,
-    });
-    return true;
-  }
-
   // GET /api/logs
   if (method === 'GET' && pathname === '/api/logs') {
     const rawLines = Number(url.searchParams.get('lines') ?? '120');
     const maxLines = Number.isFinite(rawLines) && rawLines > 0 ? Math.min(rawLines, 500) : 120;
     const logPath = path.join(ctx.config.dataDir, 'daemon.log');
     if (!fs.existsSync(logPath)) {
-      sendJson(res, 200, { logPath, lines: [] });
+      sendJson(res, 200, { logPath: 'data/daemon.log', lines: [] });
       return true;
     }
     const text = fs.readFileSync(logPath, 'utf8');
-    const allLines = text.split(/\r?\n/).filter(Boolean);
+    const allLines = text
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => sanitizeLogMessage(line));
     sendJson(res, 200, {
-      logPath,
+      logPath: 'data/daemon.log',
       lines: allLines.slice(-maxLines),
     });
     return true;

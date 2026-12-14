@@ -181,13 +181,14 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
 
   return (
     <div className="h-full flex flex-col min-w-0 bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden">
-      {/* Single-Row Top Toolbar */}
-      <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-nowrap items-center justify-between gap-2 shrink-0 overflow-x-auto">
+      {/* Wrap-Safe Top Toolbar (zero horizontal clipping at 1440px and split widths) */}
+      <div className="px-2.5 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-1.5 shrink-0">
         <div className="inline-flex flex-nowrap items-center p-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] shrink-0">
           <button
             type="button"
             onClick={() => setViewport('desktop')}
-            className={`omni-touch-target inline-flex items-center gap-1 px-2 py-1 rounded-[4px] whitespace-nowrap cursor-pointer ${
+            title={t.sandbox.viewportDesktop}
+            className={`omni-touch-target inline-flex items-center gap-1 px-1.5 py-1 rounded-[4px] whitespace-nowrap cursor-pointer ${
               viewport === 'desktop'
                 ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium border border-[var(--border-subtle)]'
                 : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)] border border-transparent'
@@ -199,7 +200,8 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
           <button
             type="button"
             onClick={() => setViewport('mobile')}
-            className={`omni-touch-target inline-flex items-center gap-1 px-2 py-1 rounded-[4px] whitespace-nowrap cursor-pointer ${
+            title={t.sandbox.viewportMobile}
+            className={`omni-touch-target inline-flex items-center gap-1 px-1.5 py-1 rounded-[4px] whitespace-nowrap cursor-pointer ${
               viewport === 'mobile'
                 ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium border border-[var(--border-subtle)]'
                 : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)] border border-transparent'
@@ -211,7 +213,8 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
           <button
             type="button"
             onClick={() => setViewport('poster')}
-            className={`omni-touch-target inline-flex items-center gap-1 px-2 py-1 rounded-[4px] whitespace-nowrap cursor-pointer ${
+            title={t.sandbox.viewportPoster}
+            className={`omni-touch-target inline-flex items-center gap-1 px-1.5 py-1 rounded-[4px] whitespace-nowrap cursor-pointer ${
               viewport === 'poster'
                 ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium border border-[var(--border-subtle)]'
                 : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)] border border-transparent'
@@ -222,11 +225,12 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-nowrap items-center gap-1.5 text-[11px] shrink-0">
+        <div className="flex flex-wrap items-center gap-1 text-[11px] shrink-0">
           <button
             type="button"
             disabled={!activeArtifact}
             onClick={() => setCompareOpen((v) => !v)}
+            title={t.sandbox.compareSnapshots}
             className={`omni-touch-target inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border whitespace-nowrap disabled:opacity-40 cursor-pointer ${
               compareOpen
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'

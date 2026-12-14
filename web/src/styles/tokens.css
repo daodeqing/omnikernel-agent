@@ -182,3 +182,47 @@
     min-width: var(--touch-target);
   }
 }
+
+/* 5. Syntax Highlighting (highlight.js semantic tokens bound 100% to CSS variables for Omarchy live theme sync) */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-section,
+.hljs-link {
+  color: var(--accent);
+}
+
+.hljs-string,
+.hljs-title.class_,
+.hljs-regexp,
+.hljs-addition {
+  color: var(--status-ok);
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-attribute,
+.hljs-attr,
+.hljs-meta {
+  color: var(--status-warn);
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-built_in,
+.hljs-type {
+  color: var(--accent-2);
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--fg-muted);
+  font-style: italic;
+}
+
+.hljs-deletion,
+.hljs-variable.constant_ {
+  color: var(--status-danger);
+}
+

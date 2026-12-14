@@ -5,7 +5,6 @@ import path from 'node:path';
 import type { AgentHookManager } from '../harness/agent-loop.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type { HookContext, HookDecision, HookDefinition, HookLayer } from '../types.js';
-import { ScriptSandbox } from './script-sandbox.js';
 
 const HOOKS_KV_KEY = 'hooks';
 const DEFAULT_HOOK_TIMEOUT_MS = 10_000;
@@ -16,7 +15,6 @@ export type BuiltinHookHandler = (
 ) => Promise<Partial<HookDecision> | void> | Partial<HookDecision> | void;
 
 export interface HookManagerOptions {
-  scriptSandbox?: ScriptSandbox;
   builtinHandlers?: Record<string, BuiltinHookHandler>;
 }
 
@@ -33,7 +31,7 @@ function normalizeHookDefinition(raw: unknown, fallbackIdPrefix = 'hook'): HookD
     return null;
   }
   const type = raw.type;
-  if (type !== 'shell' && type !== 'http' && type !== 'builtin' && type !== 'script') {
+  if (type !== 'shell' && type !== 'http' && type !== 'builtin') {
     return null;
   }
   const target = typeof raw.target === 'string' ? raw.target.trim() : '';
@@ -160,7 +158,6 @@ function parseJsonDecision(text: string): Partial<HookDecision> | null {
 export class HookManager implements AgentHookManager {
   private readonly db: OmniDatabase;
   private readonly defaultWorkspaceDir?: string;
-  private readonly scriptSandbox: ScriptSandbox;
   private readonly builtinHandlers = new Map<string, BuiltinHookHandler>();
 
   constructor(
@@ -170,7 +167,6 @@ export class HookManager implements AgentHookManager {
   ) {
     this.db = db;
     this.defaultWorkspaceDir = workspaceDir ? path.resolve(workspaceDir) : undefined;
-    this.scriptSandbox = options.scriptSandbox ?? new ScriptSandbox();
 
     this.registerDefaultBuiltins();
     if (options.builtinHandlers) {
@@ -377,8 +373,6 @@ export class HookManager implements AgentHookManager {
         return this.executeHttpHook(hook, ctx, timeoutMs);
       case 'builtin':
         return this.executeBuiltinHook(hook, ctx);
-      case 'script':
-        return this.executeScriptHook(hook, ctx, timeoutMs);
       default:
         return { allow: true };
     }
@@ -626,64 +620,5 @@ export class HookManager implements AgentHookManager {
         hookId: hook.id,
       };
     }
-  }
-
-  private async executeScriptHook(
-    hook: HookDefinition,
-    ctx: HookContext,
-    timeoutMs: number,
-  ): Promise<HookDecision> {
-    let code = hook.target;
-    if (
-      (hook.target.endsWith('.js') || hook.target.endsWith('.mjs')) &&
-      ctx.workspaceDir
-    ) {
-      const candidatePath = path.resolve(ctx.workspaceDir, hook.target);
-      if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
-        code = fs.readFileSync(candidatePath, 'utf8');
-      }
-    }
-
-    const res = await this.scriptSandbox.runScript({
-      code,
-      timeoutMs,
-      toolsBridge: {
-        getContext: () => ctx,
-      },
-    });
-
-    if (!res.ok) {
-      if (hook.failOpen) {
-        return { allow: true };
-      }
-      return {
-        allow: false,
-        reason: res.error || `Script hook "${hook.name}" failed`,
-        hookId: hook.id,
-      };
-    }
-
-    if (isPlainObject(res.result)) {
-      const out = res.result;
-      if (out.allow === false) {
-        return {
-          allow: false,
-          reason:
-            typeof out.reason === 'string'
-              ? out.reason
-              : `Blocked by script hook "${hook.name}"`,
-          hookId: hook.id,
-          ...(typeof out.injectedNote === 'string' ? { injectedNote: out.injectedNote } : {}),
-        };
-      }
-      return {
-        allow: true,
-        ...(typeof out.reason === 'string' ? { reason: out.reason } : {}),
-        ...(isPlainObject(out.modifiedArgs) ? { modifiedArgs: out.modifiedArgs } : {}),
-        ...(typeof out.injectedNote === 'string' ? { injectedNote: out.injectedNote } : {}),
-      };
-    }
-
-    return { allow: true };
   }
 }

@@ -41,9 +41,6 @@ export interface TopBarProps {
   onToggleUiMode: (mode: UiMode) => void;
   arenaOpen: boolean;
   onToggleArena: () => void;
-  genes: GeneDefinition[];
-  onOpenGenes: () => void;
-  onOpenAutomation: () => void;
   onOpenEcosystem: () => void;
   onOpenMobileQr: () => void;
   onOpenSettings: () => void;
@@ -55,7 +52,6 @@ export interface TopBarProps {
   activeModelId: string;
   hasRealModel: boolean;
   gatewayLabel: string;
-  localPlaygroundEnabled?: boolean;
   wsState: WsConnectionState;
   onToggleLeftDrawer: () => void;
   onToggleRightDrawer: () => void;
@@ -79,9 +75,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleUiMode,
   arenaOpen,
   onToggleArena,
-  genes,
-  onOpenGenes,
-  onOpenAutomation,
   onOpenEcosystem,
   onOpenMobileQr,
   onOpenSettings,
@@ -93,7 +86,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeModelId,
   hasRealModel,
   gatewayLabel,
-  localPlaygroundEnabled = false,
   wsState,
   onToggleLeftDrawer,
   onToggleRightDrawer,
@@ -132,7 +124,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [spaceMenuOpen, microOpen, moreMenuOpen]);
 
   const activeSpace = spaces.find((s) => s.id === activeSpaceId) ?? spaces[0];
-  const enabledGenesCount = genes.filter((g) => g.enabled).length;
 
   const sysTokens = coldStart.systemPromptTokens;
   const toolTokens = coldStart.coreToolsTokens;
@@ -165,9 +156,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         ? gatewayLabel
           ? `${t.topbar.statusConnected} · ${gatewayLabel}`
           : t.topbar.statusConnected
-        : localPlaygroundEnabled
-          ? t.topbar.statusDemo
-          : t.topbar.statusNoModel;
+        : t.topbar.statusNoModel;
 
   return (
     <header
@@ -546,37 +535,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                 {arenaOpen && (
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
                 )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  onOpenGenes();
-                }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[var(--radius-sm)] text-left text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <Dna className="w-3.5 h-3.5 text-[var(--status-info)]" strokeWidth={1.5} />
-                  <span>{t.topbar.capabilities}</span>
-                </span>
-                <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
-                  {enabledGenesCount}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  onOpenAutomation();
-                }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[var(--radius-sm)] text-left text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <Workflow className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-                  <span>{t.topbar.automation}</span>
-                </span>
               </button>
 
               <button

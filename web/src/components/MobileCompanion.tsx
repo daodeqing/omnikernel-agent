@@ -226,13 +226,10 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
           />
           <div className="min-w-0">
             <div className="text-xs font-semibold truncate">{t.mobile.title}</div>
-            {(shortModelName || todaySpendUsd > 0) && (
-              <div className="text-[10px] omni-mono text-[var(--fg-muted)] truncate tabular-nums">
-                {shortModelName}
-                {shortModelName && todaySpendUsd > 0 ? ' · ' : ''}
-                {todaySpendUsd > 0 ? `$${todaySpendUsd.toFixed(3)}` : ''}
-              </div>
-            )}
+            <div className="text-[10px] omni-mono text-[var(--fg-muted)] truncate tabular-nums">
+              {shortModelName ? `${shortModelName} · ` : ''}
+              {`$${todaySpendUsd.toFixed(todaySpendUsd > 0 && todaySpendUsd < 0.01 ? 4 : 2)}`}
+            </div>
           </div>
         </div>
 
@@ -331,7 +328,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
 
         {tab === 'progress' && (
           <div className="flex flex-col h-full">
-            <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+            <div className="flex-1 overflow-y-auto px-3.5 pt-3.5 pb-8 scroll-pb-8 space-y-2.5">
               {visibleMessages.map((m) => {
                 if (m.role === 'tool') {
                   const paired = m.tool_call_id ? toolCallIndex.get(m.tool_call_id) : undefined;

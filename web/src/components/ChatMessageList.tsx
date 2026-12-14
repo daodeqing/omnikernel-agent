@@ -135,7 +135,6 @@ export interface ChatMessageListProps {
   isRunning: boolean;
   bootstrapReady: boolean;
   availableModels: string[];
-  localPlaygroundEnabled: boolean;
   onboardingBusy: boolean;
   onboardingDismissed: boolean;
   coldStart: ColdStartBreakdown;
@@ -148,7 +147,6 @@ export interface ChatMessageListProps {
   onDismissOnboarding: () => void;
   onDiscoverGateways: () => Promise<unknown>;
   onOpenSettings: () => void;
-  onTogglePlayground: (enabled: boolean) => Promise<void>;
   onDecideApproval: (
     id: string,
     decision: 'approved' | 'rejected',
@@ -174,7 +172,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   isRunning,
   bootstrapReady,
   availableModels,
-  localPlaygroundEnabled,
   onboardingBusy,
   onboardingDismissed,
   errorBanner,
@@ -186,7 +183,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onDismissOnboarding,
   onDiscoverGateways,
   onOpenSettings,
-  onTogglePlayground,
   onDecideApproval,
   onForkFromNode,
   onAnnotatePlanStep,
@@ -339,6 +335,47 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
             </button>
           </div>
         </div>
+      );
+    }
+
+    if (msg.role === 'compaction') {
+      let meta: {
+        tokensBefore?: number;
+        tokensAfter?: number;
+        droppedCount?: number;
+        mode?: string;
+      } | null = null;
+      if (msg.meta_json) {
+        try {
+          meta = JSON.parse(msg.meta_json);
+        } catch {
+          meta = null;
+        }
+      }
+      return (
+        <details
+          key={msg.id}
+          data-testid="compaction-checkpoint"
+          className="rounded-xl border border-[var(--accent)]/35 bg-[color-mix(in_srgb,var(--accent)_7%,var(--bg-surface))] px-3.5 py-2.5 text-xs"
+        >
+          <summary className="cursor-pointer flex flex-wrap items-center justify-between gap-2 select-none font-medium text-[var(--fg-primary)]">
+            <span className="inline-flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+              <span>
+                {locale === 'en' ? 'Context Compacted Checkpoint' : '上下文已持久化压缩检查点'}
+              </span>
+            </span>
+            {meta && (
+              <span className="text-[11px] omni-mono text-[var(--fg-muted)] tabular-nums">
+                {meta.tokensBefore ?? '?'} → {meta.tokensAfter ?? '?'} tok · {meta.droppedCount ?? 0}{' '}
+                {locale === 'en' ? 'folded' : '条已折叠'} ({meta.mode === 'llm' ? 'LLM' : 'rule'})
+              </span>
+            )}
+          </summary>
+          <div className="mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] text-[11px]">
+            <MemoMarkdown content={msg.content} />
+          </div>
+        </details>
       );
     }
 
@@ -524,7 +561,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
         {visibleMessages.length === 0 && !sessionLive.text && sessionLive.tools.length === 0 ? (
           bootstrapReady &&
           availableModels.length === 0 &&
-          !localPlaygroundEnabled &&
           !onboardingDismissed ? (
             <div className="py-10 flex flex-col items-center justify-center">
               <div className="w-full max-w-[540px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-md)] space-y-5">
@@ -573,17 +609,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                   </button>
                 </div>
 
-                <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)]">
+                <div className="pt-2 border-t border-[var(--border-subtle)] text-[11px] text-[var(--fg-muted)]">
                   <span>{t.chat.readySubtitle}</span>
-                  <button
-                    type="button"
-                    disabled={onboardingBusy}
-                    onClick={() => void onTogglePlayground(true)}
-                    className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--accent)] underline cursor-pointer shrink-0"
-                  >
-                    <FlaskConical className="w-3 h-3" strokeWidth={1.5} />
-                    <span>{t.chat.offlineDemoLink}</span>
-                  </button>
                 </div>
               </div>
             </div>
@@ -595,19 +622,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               <p className="text-sm font-medium text-[var(--fg-primary)] tracking-tight">
                 {t.chat.readyTitle}
               </p>
-              {localPlaygroundEnabled && (
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
-                  <FlaskConical className="w-3 h-3" strokeWidth={1.5} />
-                  <span>{t.chat.offlineDemoBanner}</span>
-                  <button
-                    type="button"
-                    onClick={() => void onTogglePlayground(false)}
-                    className="underline hover:opacity-80 cursor-pointer ml-1"
-                  >
-                    {t.chat.exitDemoLink}
-                  </button>
-                </div>
-              )}
               <p className="max-w-md leading-relaxed">{t.chat.readySubtitle}</p>
             </div>
           )
