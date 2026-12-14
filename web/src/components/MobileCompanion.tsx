@@ -188,6 +188,36 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   };
 
   const renderMessageContent = (m: MessageRecord) => {
+    if (m.role === 'user' && m.meta_json) {
+      try {
+        const meta = JSON.parse(m.meta_json) as {
+          displayContent?: string;
+          fileMentions?: Array<{ path: string; estimatedTokens: number }>;
+        };
+        const cleanText = typeof meta.displayContent === 'string' ? meta.displayContent : m.content;
+        const mentions = Array.isArray(meta.fileMentions) ? meta.fileMentions : [];
+        return (
+          <div className="space-y-1.5">
+            {mentions.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {mentions.map((fm) => (
+                  <span
+                    key={fm.path}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10px] border border-[var(--accent)]/40 bg-[var(--bg-surface)] text-[var(--fg-primary)] omni-mono"
+                  >
+                    <span>@{fm.path}</span>
+                    <span className="text-[var(--fg-muted)]">~{fm.estimatedTokens}t</span>
+                  </span>
+                ))}
+              </div>
+            )}
+            <MemoMarkdown content={cleanText} />
+          </div>
+        );
+      } catch {
+        // fallback below
+      }
+    }
     if (m.role === 'plan') {
       try {
         const parsed = JSON.parse(m.content) as { title?: string; summary?: string };
@@ -226,9 +256,12 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
           />
           <div className="min-w-0">
             <div className="text-xs font-semibold truncate">{t.mobile.title}</div>
-            <div className="text-[10px] omni-mono text-[var(--fg-muted)] truncate tabular-nums">
-              {shortModelName ? `${shortModelName} · ` : ''}
-              {`$${todaySpendUsd.toFixed(todaySpendUsd > 0 && todaySpendUsd < 0.01 ? 4 : 2)}`}
+            <div className="flex items-center gap-1 min-w-0 text-[10px] omni-mono text-[var(--fg-muted)] tabular-nums">
+              {shortModelName && <span className="truncate">{shortModelName}</span>}
+              <span className="shrink-0">
+                {shortModelName ? '· ' : ''}
+                {`$${todaySpendUsd.toFixed(todaySpendUsd > 0 && todaySpendUsd < 0.01 ? 4 : 2)}`}
+              </span>
             </div>
           </div>
         </div>

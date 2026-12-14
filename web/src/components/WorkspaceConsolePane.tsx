@@ -276,7 +276,7 @@ export const WorkspaceConsolePane: React.FC<WorkspaceConsolePaneProps> = ({
 
   return (
     <div
-      className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[var(--bg-canvas)]"
+      className="h-full flex flex-col min-h-0 overflow-hidden bg-[var(--bg-canvas)]"
       data-testid="workspace-console-pane"
     >
       {/* Honest header bar */}
