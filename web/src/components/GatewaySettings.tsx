@@ -619,8 +619,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     <span className="text-[var(--fg-muted)] block">{t.settings.dailyBudgetLabel}</span>
                     <input
                       type="number"
-                      min={0.0001}
-                      step={0.5}
+                      min={0}
+                      step="any"
                       value={dailyBudgetUsd}
                       onChange={(e) => setDailyBudgetUsd(Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] tabular-nums omni-mono focus:outline-none focus:border-[var(--accent)]"
