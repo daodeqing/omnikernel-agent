@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowUp,
   Check,
+  CheckCircle2,
   Clock,
   EyeOff,
   FileCode2,
@@ -46,6 +47,8 @@ export interface DualComposerProps {
   onChangeModel: (modelId: string) => void;
   piiRedaction: boolean;
   onTogglePii: () => void;
+  strictHonesty?: boolean;
+  onToggleStrictHonesty?: () => void;
   voiceInputEnabled?: boolean;
   queuedItems: QueuedMessage[];
   onCancelQueued: (itemId: string) => void;
@@ -124,6 +127,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   onChangeModel,
   piiRedaction,
   onTogglePii,
+  strictHonesty = false,
+  onToggleStrictHonesty,
   voiceInputEnabled = false,
   queuedItems,
   onCancelQueued,
@@ -289,6 +294,22 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
   const slashCommands = useMemo<SlashCommandItem[]>(
     () => [
+      {
+        command: '/honest',
+        desc:
+          locale === 'en'
+            ? 'Strict honesty mode (/honest on|off|status|<question>)'
+            : '严格求真即时反馈模式 (/honest on|off|status|<问题>)',
+        fillText: '/honest ',
+      },
+      {
+        command: '/strict',
+        desc:
+          locale === 'en'
+            ? 'Alias for /honest strict honesty mode'
+            : '/honest 严格求真模式别名 (/strict)',
+        fillText: '/strict ',
+      },
       { command: '/grill-me', desc: locale === 'en' ? 'Start decision interview (/grill-me)' : '发起决策访谈澄清范围 (/grill-me)', fillText: '/grill-me ' },
       { command: '/research', desc: locale === 'en' ? 'Plan cited research (/research)' : '发起有来源受控研究 (/research)', fillText: '/research ' },
       { command: '/swarm', desc: locale === 'en' ? 'Run read-only parallel subagents (/swarm)' : '启动只读并行协作子代理 (/swarm)', fillText: '/swarm ' },
@@ -984,6 +1005,34 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 <EyeOff className="w-3 h-3 shrink-0" strokeWidth={1.5} />
                 <span className="max-[680px]:hidden">{t.composer.privacyMask}</span>
               </button>
+
+              {onToggleStrictHonesty && (
+                <button
+                  type="button"
+                  data-testid="honest-mode-chip"
+                  aria-pressed={strictHonesty}
+                  onClick={onToggleStrictHonesty}
+                  title={
+                    strictHonesty
+                      ? locale === 'en'
+                        ? 'Strict honesty (/honest) ON — click to disable'
+                        : '求真反馈 (/honest) 已开启 — 点击关闭'
+                      : locale === 'en'
+                        ? 'Enable strict honesty (/honest): surface blockers upfront without fabrication'
+                        : '开启求真反馈 (/honest)：遇做不到或查不到立即在顶部反馈阻塞项'
+                  }
+                  className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    strictHonesty
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                  <span className="max-[960px]:hidden">
+                    {locale === 'en' ? 'Honest' : '求真反馈'}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"

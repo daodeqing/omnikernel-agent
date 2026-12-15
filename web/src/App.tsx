@@ -59,6 +59,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
   const [visualRailOpen, setVisualRailOpen] = useState(true);
   const [tokenInput, setTokenInput] = useState('');
+  const [strictHonesty, setStrictHonesty] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -100,6 +101,38 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [stream.ancestryChain.length, stream.sessionLive.text]);
+
+  useEffect(() => {
+    if (!boot.bootstrapReady || !boot.activeSessionId) {
+      setStrictHonesty(false);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .getSessionHonest(boot.activeSessionId)
+      .then((res) => {
+        if (!cancelled) setStrictHonesty(Boolean(res.strictHonesty));
+      })
+      .catch(() => {
+        if (!cancelled) setStrictHonesty(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [boot.bootstrapReady, boot.activeSessionId, stream.ancestryChain.length]);
+
+  const onToggleStrictHonesty = useCallback(async () => {
+    if (!boot.activeSessionId) return;
+    const next = !strictHonesty;
+    setStrictHonesty(next);
+    try {
+      const res = await api.setSessionHonest(boot.activeSessionId, next);
+      setStrictHonesty(Boolean(res.strictHonesty));
+    } catch (err) {
+      setStrictHonesty(!next);
+      boot.setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  }, [boot, strictHonesty]);
 
   const sessionApprovals = useMemo(
     () => boot.approvals.filter((a) => a.session_id === boot.activeSessionId),
@@ -1031,6 +1064,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   onChangeModel={onChangeModel}
                   piiRedaction={boot.settings.piiRedaction}
                   onTogglePii={onTogglePii}
+                  strictHonesty={strictHonesty}
+                  onToggleStrictHonesty={() => void onToggleStrictHonesty()}
                   voiceInputEnabled={Boolean(
                     boot.genes.find((g) => g.id === 'voice_input')?.enabled,
                   )}
@@ -1092,7 +1127,14 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       <GatewaySettings
         open={settingsOpen}
         settings={boot.settings}
+        genes={boot.genes}
         probedModels={boot.availableModels}
+        onToggleGene={async (id, enabled) => {
+          const updated = await api.patchGene(id, { enabled });
+          boot.setGenes((prev) => prev.map((g) => (g.id === id ? updated : g)));
+          const cs = await api.getColdStartMetrics().catch(() => null);
+          if (cs) boot.setColdStart(cs);
+        }}
         onProbeModels={async () => {
           const res = await api.probeGatewayModels();
           if (res.models?.length) {

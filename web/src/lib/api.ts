@@ -39,6 +39,7 @@ import type {
   LivePilotAuditRecord,
   LivePilotCapabilities,
   LivePilotSessionView,
+  LocalModelLifecycleStatus,
   LspDiagnostic,
   LspStatus,
   McpServerRecord,
@@ -63,6 +64,8 @@ import type {
   RagStatus,
   RecipeRunResult,
   RecipeSummary,
+  RepoMapResult,
+  RepoSymbolEntry,
   ResearchRunView,
   ResolvedCitationView,
   ScheduleExecutionRecord,
@@ -2274,4 +2277,102 @@ export const api = {
       body: JSON.stringify({}),
     });
   },
+
+  // --- Wave 6: /honest Mode, Repo Symbol Map, Local Model Residency & Idle TTL ---
+
+  getSessionHonest(sessionId: string): Promise<{ sessionId: string; strictHonesty: boolean }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/honest`);
+  },
+
+  setSessionHonest(
+    sessionId: string,
+    enabled: boolean,
+  ): Promise<{ sessionId: string; strictHonesty: boolean }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/honest`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  getRepoMap(params: {
+    sessionId?: string;
+    query?: string;
+    tokenBudget?: number;
+    maxSymbols?: number;
+    forceFallback?: boolean;
+  } = {}): Promise<RepoMapResult> {
+    const qs = new URLSearchParams();
+    if (params.sessionId) qs.set('sessionId', params.sessionId);
+    if (params.query) qs.set('query', params.query);
+    if (params.tokenBudget) qs.set('tokenBudget', String(params.tokenBudget));
+    if (params.maxSymbols) qs.set('maxSymbols', String(params.maxSymbols));
+    if (params.forceFallback) qs.set('forceFallback', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/repo-map${suffix}`);
+  },
+
+  queryRepoMap(input: {
+    sessionId?: string;
+    workspaceDir?: string;
+    query?: string;
+    focusFiles?: string[];
+    tokenBudget?: number;
+    maxSymbols?: number;
+    unsavedOverlays?: Record<string, string>;
+    forceFallback?: boolean;
+  }): Promise<RepoMapResult> {
+    return requestJson('/api/repo-map/query', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getLocalModelsStatus(): Promise<LocalModelLifecycleStatus> {
+    return requestJson('/api/gateways/local-models/status');
+  },
+
+  loadLocalModel(input: {
+    gatewayId: string;
+    modelId: string;
+    ttlSeconds?: number;
+  }): Promise<{
+    instance: LocalModelLifecycleStatus['supportedGateways'][number]['instances'][number];
+    reused: boolean;
+    loadedFresh: boolean;
+  }> {
+    return requestJson('/api/gateways/local-models/load', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  setLocalModelTtl(input: {
+    gatewayId: string;
+    modelId?: string;
+    ttlSeconds: number;
+  }): Promise<{ updated: number; ttlSeconds: number }> {
+    return requestJson('/api/gateways/local-models/ttl', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  evictLocalModel(input: {
+    gatewayId: string;
+    modelId: string;
+  }): Promise<{ evicted: boolean; modelId: string }> {
+    return requestJson('/api/gateways/local-models/evict', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  sweepLocalModels(nowMs?: number): Promise<{ evictedKeys: string[]; skippedExternalCount: number }> {
+    return requestJson('/api/gateways/local-models/sweep', {
+      method: 'POST',
+      body: JSON.stringify(nowMs !== undefined ? { nowMs } : {}),
+    });
+  },
 };
+
+export type { RepoSymbolEntry };

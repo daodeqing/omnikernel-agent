@@ -14,6 +14,8 @@ import type { GeneCatalog } from '../genes/gene-catalog.js';
 import type { Orchestrator } from '../genes/orchestrator.js';
 import type { ResearchEngine } from '../genes/research-engine.js';
 import type { SwarmCoordinator } from '../genes/swarm-coordinator.js';
+import type { RepoMapService } from '../ecosystem/repo-map.js';
+import type { LocalModelLifecycleManager } from '../providers/local-model-lifecycle.js';
 import type { LocalScheduler } from '../recipes/scheduler.js';
 import type { LivePilotBridge } from '../runtime/live-pilot-bridge.js';
 import type { PtyManager } from '../runtime/pty-manager.js';
@@ -116,6 +118,17 @@ export const BASE_SYSTEM_PROMPT =
   'You are OmniKernel Agent, a concise, surgical engineering and visual creation assistant.\n' +
   'Read files before editing, keep changes minimal and verified, and explain decisions clearly.\n' +
   'Use tool_search to load extra tools when needed.';
+
+// Dynamic /honest protocol (~110 tokens) appended ONLY when strictHonesty is explicitly enabled.
+// Zero tokens added to BASE_SYSTEM_PROMPT cold-start budget.
+export const STRICT_HONESTY_PROTOCOL =
+  '\n\n[Strict Honesty Protocol]\n' +
+  '- Never fabricate unverified file paths, APIs, symbols, outputs, or facts.\n' +
+  '- Whenever a request cannot be completed, search returns empty, a tool errors/blocks, or output is truncated, lead at the very top of your reply with:\n' +
+  '【无法完成 / 检索缺失】<exact missing fact, error, or gap>\n' +
+  '【已尝试路径】<exact tools, files, or queries tried>\n' +
+  '【需要你协助】<exact missing input, permission, or file needed>\n' +
+  '- Strictly separate Verified Facts from Unverified Hypotheses.';
 
 export const TOOL_SEARCH_DEFINITION: ToolDefinition = {
   name: 'tool_search',
@@ -253,6 +266,8 @@ export class ToolRegistry {
   private browserManager?: ControlledBrowserManager;
   private ptyManager?: PtyManager;
   private livePilotBridge?: LivePilotBridge;
+  private repoMapService?: RepoMapService;
+  private localModelLifecycle?: LocalModelLifecycleManager;
 
   setDocumentService(service: DocumentService): void {
     this.documentService = service;
@@ -296,6 +311,14 @@ export class ToolRegistry {
 
   setLivePilotBridge(bridge: LivePilotBridge): void {
     this.livePilotBridge = bridge;
+  }
+
+  setRepoMapService(service: RepoMapService): void {
+    this.repoMapService = service;
+  }
+
+  setLocalModelLifecycle(manager: LocalModelLifecycleManager): void {
+    this.localModelLifecycle = manager;
   }
 
   private registerBuiltinLazyTools(): void {
@@ -2262,6 +2285,115 @@ export class ToolRegistry {
         return { toolCallId: '', name: 'live_pilot_stop', ok: true, output: JSON.stringify(pilot) };
       },
     );
+
+    // Wave 6: Repo Symbol Map (Pack 12) & Local Model Lifecycle (Pack 22) lazy tools (0 cold-start tokens)
+    this.registerLazyTool(
+      {
+        name: 'get_repo_map',
+        description:
+          'Build a token-budgeted workspace symbol map using on-demand LSP AST (or honest degraded regex list when LSP is off).',
+        geneId: 'repo_map',
+        category: 'ecosystem',
+        keywords: ['repo', 'map', 'symbol', 'symbols', 'ast', 'lsp', 'definition', 'outline'],
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Optional task/symbol relevance query' },
+            focusFiles: { type: 'array', items: { type: 'string' } },
+            tokenBudget: { type: 'number' },
+            maxSymbols: { type: 'number' },
+          },
+        },
+      },
+      async (args, ctx) => {
+        if (!this.repoMapService) {
+          return { toolCallId: '', name: 'get_repo_map', ok: false, output: '', error: 'RepoMapService not attached' };
+        }
+        const map = await this.repoMapService.buildRepoMap({
+          workspaceDir: ctx.workspaceDir,
+          query: typeof args.query === 'string' ? args.query : undefined,
+          focusFiles: Array.isArray(args.focusFiles) ? args.focusFiles.map(String) : undefined,
+          tokenBudget: typeof args.tokenBudget === 'number' ? args.tokenBudget : undefined,
+          maxSymbols: typeof args.maxSymbols === 'number' ? args.maxSymbols : undefined,
+        });
+        return {
+          toolCallId: '',
+          name: 'get_repo_map',
+          ok: true,
+          output: JSON.stringify(map),
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'local_model_status',
+        description:
+          'Inspect local model residency, TTL idle countdown, and ownership across TTL-capable gateways (LM Studio / Ollama).',
+        geneId: 'local_model_lifecycle',
+        category: 'routing',
+        keywords: ['local', 'model', 'ttl', 'residency', 'lmstudio', 'ollama', 'vram', 'evict'],
+        parameters: { type: 'object', properties: {} },
+      },
+      async () => {
+        if (!this.localModelLifecycle) {
+          return {
+            toolCallId: '',
+            name: 'local_model_status',
+            ok: false,
+            output: '',
+            error: 'LocalModelLifecycleManager not attached',
+          };
+        }
+        const status = await this.localModelLifecycle.getStatus();
+        return {
+          toolCallId: '',
+          name: 'local_model_status',
+          ok: true,
+          output: JSON.stringify(status),
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'local_model_evict',
+        description:
+          'Evict an idle local model instance owned by this OmniKernel client (refuses external instances).',
+        geneId: 'local_model_lifecycle',
+        category: 'routing',
+        keywords: ['local', 'model', 'evict', 'unload', 'ttl', 'vram'],
+        parameters: {
+          type: 'object',
+          properties: {
+            gatewayId: { type: 'string' },
+            modelId: { type: 'string' },
+          },
+          required: ['gatewayId', 'modelId'],
+        },
+      },
+      async (args) => {
+        if (!this.localModelLifecycle) {
+          return {
+            toolCallId: '',
+            name: 'local_model_evict',
+            ok: false,
+            output: '',
+            error: 'LocalModelLifecycleManager not attached',
+          };
+        }
+        const res = await this.localModelLifecycle.evictOwnedModel({
+          gatewayId: String(args.gatewayId ?? ''),
+          modelId: String(args.modelId ?? ''),
+        });
+        return {
+          toolCallId: '',
+          name: 'local_model_evict',
+          ok: res.evicted,
+          output: JSON.stringify(res),
+        };
+      },
+    );
   }
 
   registerLazyTool(def: ToolDefinition, handler: LazyToolHandler): void {
@@ -2315,10 +2447,19 @@ export class ToolRegistry {
    * Returns the strictly bounded cold-start system prompt.
    * Never injects unbounded lazy tool name lists or space memory notes into the fixed cold-start payload.
    * Lazy tools are discovered via `tool_search`, and space memory is fetched on demand via `read_space_memory`.
+   * When `/honest` (`strictHonesty`) is explicitly enabled for this turn/session, appends the concise
+   * ~110-token STRICT_HONESTY_PROTOCOL (0 tokens on cold start when off).
    */
-  buildSystemPrompt(sessionId: string, _spaceMemoryMd?: string): string {
+  buildSystemPrompt(
+    sessionId: string,
+    _spaceMemoryMd?: string,
+    options?: { strictHonesty?: boolean },
+  ): string {
     void sessionId;
     void _spaceMemoryMd;
+    if (options?.strictHonesty === true) {
+      return `${BASE_SYSTEM_PROMPT}${STRICT_HONESTY_PROTOCOL}`;
+    }
     return BASE_SYSTEM_PROMPT;
   }
 

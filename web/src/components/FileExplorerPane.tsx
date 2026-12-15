@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Code2,
   Copy,
   FileCode2,
   Folder,
@@ -16,7 +17,12 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
-import type { WorkspaceFileContent, WorkspaceFileEntry } from '../../../src/types';
+import type {
+  RepoMapResult,
+  RepoSymbolEntry,
+  WorkspaceFileContent,
+  WorkspaceFileEntry,
+} from '../../../src/types';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import {
@@ -40,7 +46,8 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   refreshSignal = 0,
   onCiteFile,
 }) => {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const [viewMode, setViewMode] = useState<'files' | 'symbols'>('files');
   const [workspaceRoot, setWorkspaceRoot] = useState('');
   const [dirCache, setDirCache] = useState<Record<string, WorkspaceFileEntry[]>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
@@ -49,6 +56,10 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatches, setSearchMatches] = useState<string[] | null>(null);
   const [searching, setSearching] = useState(false);
+
+  const [repoMap, setRepoMap] = useState<RepoMapResult | null>(null);
+  const [loadingSymbols, setLoadingSymbols] = useState(false);
+  const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
 
   const [selectedFile, setSelectedFile] = useState<WorkspaceFileContent | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
@@ -60,6 +71,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const savedTimerRef = useRef<number | null>(null);
+  const lineRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
 
   const loadDirectory = useCallback(
     async (dirPath: string) => {
@@ -81,8 +93,34 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
     [sessionId],
   );
 
+  const loadSymbols = useCallback(
+    async (queryText?: string) => {
+      if (!sessionId) return;
+      setLoadingSymbols(true);
+      setError(null);
+      try {
+        const unsavedOverlays =
+          editing && selectedFile ? { [selectedFile.path]: draftContent } : undefined;
+        const map = await api.queryRepoMap({
+          sessionId,
+          query: queryText?.trim() || undefined,
+          maxSymbols: 80,
+          tokenBudget: 2400,
+          unsavedOverlays,
+        });
+        setRepoMap(map);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingSymbols(false);
+      }
+    },
+    [sessionId, editing, selectedFile, draftContent],
+  );
+
   useEffect(() => {
     setSelectedFile(null);
+    setHighlightedLine(null);
     setEditing(false);
     setExpandedDirs({});
     setDirCache({});
@@ -90,6 +128,19 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   }, [sessionId, boundWorktreePath, refreshSignal, loadDirectory]);
 
   useEffect(() => {
+    if (viewMode !== 'symbols') return;
+    const timer = window.setTimeout(() => {
+      void loadSymbols(searchQuery);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [viewMode, searchQuery, refreshSignal, loadSymbols]);
+
+  useEffect(() => {
+    if (viewMode !== 'files') {
+      setSearchMatches(null);
+      setSearching(false);
+      return;
+    }
     const q = searchQuery.trim();
     if (!q || !sessionId) {
       setSearchMatches(null);
@@ -115,7 +166,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchQuery, sessionId]);
+  }, [searchQuery, sessionId, viewMode]);
 
   useEffect(() => {
     return () => {
@@ -125,7 +176,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
     };
   }, []);
 
-  const openFilePath = async (filePath: string) => {
+  const openFilePath = async (filePath: string, targetLine?: number) => {
     if (!sessionId) return;
     setLoadingFile(true);
     setEditing(false);
@@ -135,11 +186,22 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
       const content = await api.readWorkspaceFileContent(sessionId, filePath);
       setSelectedFile(content);
       setDraftContent(content.content);
+      setHighlightedLine(targetLine ?? null);
+      if (targetLine && targetLine > 0) {
+        window.setTimeout(() => {
+          const row = lineRefs.current.get(targetLine);
+          row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 40);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoadingFile(false);
     }
+  };
+
+  const handleJumpSymbol = (sym: RepoSymbolEntry) => {
+    void openFilePath(sym.filePath, sym.line);
   };
 
   const handleToggleDir = async (dirPath: string) => {
@@ -151,6 +213,9 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   };
 
   const handleRefreshAll = async () => {
+    if (viewMode === 'symbols') {
+      await loadSymbols(searchQuery);
+    }
     const openPaths = Object.entries(expandedDirs)
       .filter(([, isOpen]) => isOpen)
       .map(([p]) => p);
@@ -159,7 +224,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
       await loadDirectory(p);
     }
     if (selectedFile && !editing) {
-      await openFilePath(selectedFile.path);
+      await openFilePath(selectedFile.path, highlightedLine ?? undefined);
     }
   };
 
@@ -302,18 +367,47 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => void handleRefreshAll()}
-            title={t.files.refreshFiles}
-            aria-label={t.files.refreshFiles}
-            className="p-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${loadingDir !== null ? 'animate-spin' : ''}`}
-              strokeWidth={1.5}
-            />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <div className="inline-flex items-center p-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10px]">
+              <button
+                type="button"
+                data-testid="explorer-mode-files"
+                onClick={() => setViewMode('files')}
+                className={`px-1.5 py-0.5 rounded-[3px] cursor-pointer transition-colors ${
+                  viewMode === 'files'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-medium'
+                    : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                }`}
+              >
+                {locale === 'en' ? 'Files' : '文件'}
+              </button>
+              <button
+                type="button"
+                data-testid="explorer-mode-symbols"
+                onClick={() => setViewMode('symbols')}
+                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[3px] cursor-pointer transition-colors ${
+                  viewMode === 'symbols'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-medium'
+                    : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                }`}
+              >
+                <Code2 className="w-2.5 h-2.5" strokeWidth={1.5} />
+                <span>{locale === 'en' ? 'Symbols' : '符号'}</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRefreshAll()}
+              title={t.files.refreshFiles}
+              aria-label={t.files.refreshFiles}
+              className="p-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loadingDir !== null || loadingSymbols ? 'animate-spin' : ''}`}
+                strokeWidth={1.5}
+              />
+            </button>
+          </div>
         </div>
 
         <div className="relative">
@@ -325,8 +419,20 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t.files.searchPlaceholder}
-            aria-label={t.files.searchPlaceholder}
+            placeholder={
+              viewMode === 'symbols'
+                ? locale === 'en'
+                  ? 'Filter symbols by name or path...'
+                  : '按名称或路径筛选符号...'
+                : t.files.searchPlaceholder
+            }
+            aria-label={
+              viewMode === 'symbols'
+                ? locale === 'en'
+                  ? 'Filter symbols'
+                  : '筛选符号'
+                : t.files.searchPlaceholder
+            }
             className="w-full h-7 pl-7 pr-6 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)]"
           />
           {searchQuery && (
@@ -355,9 +461,82 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
         </div>
       )}
 
-      {/* Collapsible Directory Tree or Search Results */}
+      {/* Collapsible Directory Tree, File Search, or Repo Symbol Map */}
       <div className="max-h-[38%] overflow-y-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 divide-y divide-[var(--border-subtle)]/40 shrink-0">
-        {searchMatches !== null ? (
+        {viewMode === 'symbols' ? (
+          loadingSymbols && !repoMap ? (
+            <div className="px-3 py-4 text-center text-xs text-[var(--fg-muted)]">
+              {t.common.loading}
+            </div>
+          ) : !repoMap || repoMap.symbols.length === 0 ? (
+            <div className="px-3 py-4 text-center text-xs text-[var(--fg-muted)]">
+              {locale === 'en' ? 'No symbols indexed.' : '未检索到代码符号。'}
+            </div>
+          ) : (
+            <div data-testid="repo-symbols-list">
+              <div className="px-3 py-1 bg-[var(--bg-elevated)] text-[10px] text-[var(--fg-muted)] flex items-center justify-between gap-2">
+                <span className="truncate">
+                  {repoMap.symbols.length}/{repoMap.totalSymbolsFound}{' '}
+                  {locale === 'en' ? 'symbols' : '个符号'}
+                </span>
+                <span
+                  data-testid="repo-symbols-source-badge"
+                  title={repoMap.degradedReason || ''}
+                  className={`px-1.5 py-0.5 rounded-[3px] shrink-0 ${
+                    repoMap.degraded
+                      ? 'bg-[color-mix(in_srgb,var(--status-warn)_14%,transparent)] text-[var(--status-warn)]'
+                      : 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
+                  }`}
+                >
+                  {repoMap.degraded
+                    ? locale === 'en'
+                      ? 'Degraded (regex)'
+                      : '降级（正则）'
+                    : 'LSP AST'}
+                </span>
+              </div>
+              {repoMap.symbols.map((sym) => {
+                const active =
+                  selectedFile?.path === sym.filePath && highlightedLine === sym.line;
+                return (
+                  <button
+                    key={`${sym.filePath}:${sym.line}:${sym.name}`}
+                    type="button"
+                    data-testid="repo-symbol-item"
+                    onClick={() => handleJumpSymbol(sym)}
+                    className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-left cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                        : 'hover:bg-[var(--bg-hover)] text-[var(--fg-primary)]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="px-1 py-0.2 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[9px] omni-mono text-[var(--fg-muted)] shrink-0">
+                          {sym.kind}
+                        </span>
+                        <span className="omni-mono truncate">{sym.disambiguatedLabel || sym.name}</span>
+                        {sym.unsavedOverlay && (
+                          <span className="text-[9px] text-[var(--status-warn)] shrink-0">
+                            {locale === 'en' ? 'unsaved' : '未保存'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] omni-mono text-[var(--fg-muted)] truncate mt-0.5">
+                        {sym.filePath}:{sym.line}
+                      </div>
+                    </div>
+                    {sym.referenceCount !== undefined && (
+                      <span className="text-[10px] omni-mono text-[var(--fg-muted)] tabular-nums shrink-0">
+                        {sym.referenceCount} {locale === 'en' ? 'refs' : '引用'}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )
+        ) : searchMatches !== null ? (
           searching ? (
             <div className="px-3 py-4 text-center text-xs text-[var(--fg-muted)]">
               {t.common.loading}
@@ -541,11 +720,25 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                 <table className="w-full border-collapse">
                   <tbody>
                     {fileLines.map((line, i) => {
+                      const lineNo = i + 1;
+                      const isTarget = highlightedLine === lineNo;
                       const tokens = tokenizeLine(line, fileLanguage);
                       return (
-                        <tr key={i} className="hover:bg-[var(--bg-hover)]">
+                        <tr
+                          key={i}
+                          ref={(el) => {
+                            if (el) lineRefs.current.set(lineNo, el);
+                            else lineRefs.current.delete(lineNo);
+                          }}
+                          data-testid={isTarget ? 'highlighted-code-line' : undefined}
+                          className={
+                            isTarget
+                              ? 'bg-[var(--accent-soft)]'
+                              : 'hover:bg-[var(--bg-hover)]'
+                          }
+                        >
                           <td className="select-none pr-3 pl-1 text-right text-[var(--fg-muted)]/65 w-10 align-top tabular-nums">
-                            {i + 1}
+                            {lineNo}
                           </td>
                           <td
                             className={`pr-3 text-[var(--fg-primary)] ${

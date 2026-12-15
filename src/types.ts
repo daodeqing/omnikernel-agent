@@ -372,6 +372,9 @@ export interface GatewayEndpoint {
   models?: string[];
   latencyMs?: number;
   lastError?: string;
+  /** Explicitly declares local residency / TTL support (e.g. LM Studio / Ollama). Never inferred for plain 8317 gateways. */
+  ttlProvider?: 'none' | 'lmstudio' | 'ollama';
+  defaultTtlSeconds?: number;
 }
 
 export interface ModelRouteTarget {
@@ -651,6 +654,7 @@ export interface AppSettings {
   defaultPermissionMode: PermissionMode;
   dailyBudgetUsd: number;
   strictBudget?: boolean;
+  defaultStrictHonesty?: boolean;
   piiRedaction: boolean;
   telemetry: false;
   allowLanRemote: boolean;
@@ -2114,3 +2118,87 @@ export interface VoiceInputStatus {
   residualAudioFiles: number;
 }
 
+// --- Wave 6: Repo Symbol Map (Pack 12) & Local Model Residency / TTL (Pack 22) ---
+
+export type RepoSymbolKind =
+  | 'function'
+  | 'class'
+  | 'interface'
+  | 'type'
+  | 'method'
+  | 'const'
+  | 'enum'
+  | 'export';
+
+export interface RepoSymbolEntry {
+  symbolId: string;
+  name: string;
+  disambiguatedLabel: string;
+  kind: RepoSymbolKind;
+  filePath: string;
+  line: number;
+  column: number;
+  container?: string;
+  signature: string;
+  exported: boolean;
+  unsavedOverlay?: boolean;
+  referenceCount: number;
+  referencedByFiles: string[];
+  score: number;
+}
+
+export interface RepoMapResult {
+  workspaceDir: string;
+  engine: 'lsp_ast' | 'regex_fallback';
+  degraded: boolean;
+  callGraphAvailable: boolean;
+  degradedReason?: string;
+  tokenBudget: number;
+  estimatedTokens: number;
+  totalFilesScanned: number;
+  totalSymbolsFound: number;
+  symbols: RepoSymbolEntry[];
+  formatted: string;
+  generatedAt: number;
+}
+
+export type LocalModelResidencyState = 'loading' | 'ready' | 'queued' | 'idle_evicted';
+
+export interface LocalModelInstanceView {
+  instanceKey: string;
+  gatewayId: string;
+  gatewayName: string;
+  provider: 'lmstudio' | 'ollama';
+  modelId: string;
+  upstreamInstanceId?: string;
+  state: LocalModelResidencyState;
+  owner: 'omnikernel' | 'external';
+  ttlSeconds: number;
+  loadCount: number;
+  reuseCount: number;
+  waitQueueLength: number;
+  loadedAt: number;
+  lastUsedAt: number;
+  evictAt: number | null;
+  idleRemainingSec: number | null;
+}
+
+export interface LocalModelGatewayView {
+  gatewayId: string;
+  gatewayName: string;
+  baseUrl: string;
+  provider: 'lmstudio' | 'ollama';
+  supportsResidencyControl: true;
+  defaultTtlSeconds: number;
+  reachable: boolean;
+  instances: LocalModelInstanceView[];
+  error?: string;
+}
+
+export interface LocalModelLifecycleStatus {
+  enabled: boolean;
+  supportedGateways: LocalModelGatewayView[];
+  hiddenUnsupportedGatewayIds: string[];
+  ownedInstanceCount: number;
+  externalInstanceCount: number;
+}
