@@ -1175,4 +1175,399 @@ export class AgentLoop {
       toolOutputFoldChars: 600,
     });
   }
+
+  /**
+   * Executes a strictly bounded, read-only isolated subagent loop for `/swarm` workers.
+   * Reuses RoleRequestService, ToolRegistry (filtered to read-only allowlist), and PII redaction
+   * while enforcing maxTurns <= 6, readonly permission mode, parent abort propagation,
+   * and atomic shared parent budget reservation/settlement callbacks.
+   */
+  async runIsolatedReadOnlySubtask(input: {
+    childSessionId: string;
+    spaceId: string;
+    parentRunId: string;
+    taskId: string;
+    actorId: string;
+    workspaceDir: string;
+    prompt: string;
+    inputRefs?: string[];
+    allowedTools: string[];
+    modelRole: ModelRole;
+    gatewayId?: string | null;
+    modelId?: string | null;
+    maxTurns?: number;
+    signal?: AbortSignal;
+    onReserveBudget?: (estimateMicroUsd: number) => { ok: boolean; reservedMicroUsd: number; reason?: string };
+    onSettleBudget?: (reservedMicroUsd: number, actualMicroUsd: number) => void;
+    onReleaseBudget?: (reservedMicroUsd: number) => void;
+    onHeartbeat?: () => boolean;
+  }): Promise<{
+    ok: boolean;
+    conclusion: string;
+    sources: string[];
+    openQuestions: string[];
+    candidatePatches: Array<{ filePath: string; unifiedDiff: string; proposedContent?: string; rationale?: string }>;
+    turnsUsed: number;
+    spentMicroUsd: number;
+    aborted?: boolean;
+    budgetExhausted?: boolean;
+    error?: string;
+  }> {
+    const READONLY_ALLOWED = new Set([
+      'read_file',
+      'document_find',
+      'document_read',
+      'result_read',
+      'rag_search',
+      'browser_inspect',
+      'memory_search',
+      'propose_candidate_patch',
+    ]);
+    const effectiveTools = input.allowedTools.filter((t) => READONLY_ALLOWED.has(t));
+    const effectiveSet = new Set(effectiveTools);
+    const maxTurns = Math.min(Math.max(1, Math.floor(input.maxTurns ?? 6)), 6);
+
+    const candidatePatches: Array<{
+      filePath: string;
+      unifiedDiff: string;
+      proposedContent?: string;
+      rationale?: string;
+    }> = [];
+    const sourcesSet = new Set<string>(input.inputRefs ?? []);
+    let turnsUsed = 0;
+    let spentMicroUsd = 0;
+
+    // Build minimal read-only tool schema subset
+    const activeSchemas = this.toolRegistry
+      .getActiveToolSchemas(input.childSessionId)
+      .filter((t) => effectiveSet.has(t.name));
+
+    const openAiTools: unknown[] = activeSchemas.map((t) => ({
+      type: 'function',
+      function: {
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+      },
+    }));
+
+    if (effectiveSet.has('propose_candidate_patch')) {
+      openAiTools.push({
+        type: 'function',
+        function: {
+          name: 'propose_candidate_patch',
+          description:
+            'Propose a candidate file edit for human review (read-only: never writes to disk directly).',
+          parameters: {
+            type: 'object',
+            properties: {
+              filePath: { type: 'string', description: 'Workspace-relative file path' },
+              unifiedDiff: { type: 'string', description: 'Unified diff preview' },
+              proposedContent: { type: 'string', description: 'Optional proposed full file content' },
+              rationale: { type: 'string', description: 'Why this change is proposed' },
+            },
+            required: ['filePath', 'unifiedDiff'],
+          },
+        },
+      });
+    }
+
+    const systemContent = [
+      'You are a read-only OmniKernel subagent running inside an isolated subtask.',
+      'Strict rules: NEVER attempt direct file writes, shell commands, nested /swarm spawns, git merges, or git pushes.',
+      'If code changes are needed, call propose_candidate_patch or describe them under candidatePatches.',
+      'Return a concise JSON object or summary with conclusion, sources, and openQuestions.',
+      ...(input.inputRefs && input.inputRefs.length > 0
+        ? [`Authorized input references: ${input.inputRefs.join(', ')}`]
+        : []),
+    ].join('\n');
+
+    const messages: ChatMessagePayload[] = [
+      { role: 'system', content: systemContent },
+      { role: 'user', content: input.prompt },
+    ];
+
+    this.sessionTree.appendMessage({
+      sessionId: input.childSessionId,
+      role: 'user',
+      content: input.prompt,
+    });
+
+    let finalText = '';
+
+    for (let turn = 0; turn < maxTurns; turn += 1) {
+      if (input.signal?.aborted) {
+        return {
+          ok: false,
+          aborted: true,
+          conclusion: finalText,
+          sources: [...sourcesSet],
+          openQuestions: [],
+          candidatePatches,
+          turnsUsed,
+          spentMicroUsd,
+          error: 'Subagent cancelled or timed out',
+        };
+      }
+      if (input.onHeartbeat && !input.onHeartbeat()) {
+        return {
+          ok: false,
+          aborted: true,
+          conclusion: finalText,
+          sources: [...sourcesSet],
+          openQuestions: [],
+          candidatePatches,
+          turnsUsed,
+          spentMicroUsd,
+          error: 'Subagent lost task lease before turn start',
+        };
+      }
+
+      // Compute upper-bound reservation for parent swarm budget
+      const locked = this.roleRequestService.resolveLockedTarget({
+        role: input.modelRole,
+        gatewayId: input.gatewayId ?? undefined,
+        modelId: input.modelId ?? undefined,
+        allowPlayground: true,
+      });
+      const approxPromptTokens = Math.max(
+        32,
+        Math.ceil(JSON.stringify(messages).length / 3) + 64,
+      );
+      const maxOutTokens = 1024;
+      const estimatedUpperMicro = Math.max(
+        locked.pricing.inputMicroPerMillion > 0 || locked.pricing.outputMicroPerMillion > 0 ? 1 : 0,
+        Math.ceil(
+          (approxPromptTokens * locked.pricing.inputMicroPerMillion +
+            maxOutTokens * locked.pricing.outputMicroPerMillion) /
+            1_000_000,
+        ),
+      );
+
+      let reservedParentMicro = 0;
+      if (input.onReserveBudget) {
+        const res = input.onReserveBudget(estimatedUpperMicro);
+        if (!res.ok) {
+          return {
+            ok: false,
+            budgetExhausted: true,
+            conclusion: finalText,
+            sources: [...sourcesSet],
+            openQuestions: ['Parent swarm micro-USD budget exhausted'],
+            candidatePatches,
+            turnsUsed,
+            spentMicroUsd,
+            error: res.reason || 'SWARM_BUDGET_EXHAUSTED',
+          };
+        }
+        reservedParentMicro = res.reservedMicroUsd;
+      }
+
+      turnsUsed += 1;
+      try {
+        const roleRes = await this.roleRequestService.executeRoleRequest({
+          role: input.modelRole,
+          sessionId: input.childSessionId,
+          runId: input.parentRunId,
+          stepId: `${input.taskId}_turn_${turnsUsed}`,
+          gatewayId: input.gatewayId ?? undefined,
+          modelId: input.modelId ?? undefined,
+          messages,
+          tools: openAiTools.length > 0 ? openAiTools : undefined,
+          stream: true,
+          maxTokens: maxOutTokens,
+          allowPlayground: true,
+          signal: input.signal,
+        });
+
+        spentMicroUsd += roleRes.actualMicroUsd;
+        input.onSettleBudget?.(reservedParentMicro, roleRes.actualMicroUsd);
+
+        const resp = roleRes.response;
+        finalText = (resp.content || '').trim();
+
+        this.sessionTree.appendMessage({
+          sessionId: input.childSessionId,
+          role: 'assistant',
+          content: finalText,
+          toolCallsJson: resp.toolCalls.length > 0 ? JSON.stringify(resp.toolCalls) : undefined,
+          modelUsed: resp.modelUsed,
+          promptTokens: resp.promptTokens,
+          completionTokens: resp.completionTokens,
+          cachedTokens: resp.cachedTokens,
+        });
+
+        if (!resp.toolCalls || resp.toolCalls.length === 0) {
+          break;
+        }
+
+        messages.push({
+          role: 'assistant',
+          content: resp.content || '',
+          tool_calls: resp.toolCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: {
+              name: tc.name,
+              arguments: tc.rawArguments || JSON.stringify(tc.arguments ?? {}),
+            },
+          })),
+        });
+
+        for (const tc of resp.toolCalls) {
+          if (input.signal?.aborted) break;
+
+          if (tc.name === 'propose_candidate_patch' && effectiveSet.has('propose_candidate_patch')) {
+            const fp = typeof tc.arguments?.filePath === 'string' ? tc.arguments.filePath.trim() : '';
+            const diff =
+              typeof tc.arguments?.unifiedDiff === 'string' ? tc.arguments.unifiedDiff : '';
+            const proposedContent =
+              typeof tc.arguments?.proposedContent === 'string'
+                ? tc.arguments.proposedContent
+                : undefined;
+            const rationale =
+              typeof tc.arguments?.rationale === 'string' ? tc.arguments.rationale : undefined;
+            if (fp && diff) {
+              candidatePatches.push({ filePath: fp, unifiedDiff: diff, proposedContent, rationale });
+              sourcesSet.add(fp);
+            }
+            messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: JSON.stringify({
+                ok: Boolean(fp && diff),
+                queuedForHumanReview: true,
+                diskModified: false,
+              }),
+            });
+            continue;
+          }
+
+          if (!effectiveSet.has(tc.name)) {
+            messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: JSON.stringify({
+                ok: false,
+                blocked: true,
+                error: `Tool '${tc.name}' is not permitted in read-only /swarm subagent`,
+              }),
+            });
+            continue;
+          }
+
+          if (typeof tc.arguments?.path === 'string' && tc.arguments.path.trim()) {
+            sourcesSet.add(tc.arguments.path.trim());
+          }
+          const toolRes = await this.toolRegistry.executeTool(input.childSessionId, tc, {
+            sessionId: input.childSessionId,
+            spaceId: input.spaceId,
+            actorId: input.actorId,
+            runId: input.parentRunId,
+            workspaceDir: input.workspaceDir,
+            permissionMode: 'readonly',
+            invocationSource: 'manual',
+            requireActivation: false,
+          });
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: (toolRes.ok ? toolRes.output : toolRes.error || 'Tool error').slice(0, 6000),
+          });
+        }
+      } catch (err) {
+        input.onReleaseBudget?.(reservedParentMicro);
+        if (input.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return {
+            ok: false,
+            aborted: true,
+            conclusion: finalText,
+            sources: [...sourcesSet],
+            openQuestions: [],
+            candidatePatches,
+            turnsUsed,
+            spentMicroUsd,
+            error: 'Subagent cancelled or timed out',
+          };
+        }
+        if (err instanceof RoleRequestError && err.code === 'DAILY_BUDGET_EXCEEDED') {
+          return {
+            ok: false,
+            budgetExhausted: true,
+            conclusion: finalText,
+            sources: [...sourcesSet],
+            openQuestions: ['Daily budget limit reached'],
+            candidatePatches,
+            turnsUsed,
+            spentMicroUsd,
+            error: err.message,
+          };
+        }
+        return {
+          ok: false,
+          conclusion: finalText,
+          sources: [...sourcesSet],
+          openQuestions: [],
+          candidatePatches,
+          turnsUsed,
+          spentMicroUsd,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    // Parse optional JSON structured output (conclusion, sources, openQuestions, candidatePatches)
+    let conclusion = finalText || 'Completed read-only subtask.';
+    const openQuestions: string[] = [];
+    try {
+      const fenced = finalText.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+      const rawJson = fenced ? fenced[1].trim() : finalText.trim();
+      if (rawJson.startsWith('{') && rawJson.endsWith('}')) {
+        const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        if (typeof parsed.conclusion === 'string' && parsed.conclusion.trim()) {
+          conclusion = parsed.conclusion.trim();
+        }
+        if (Array.isArray(parsed.sources)) {
+          for (const s of parsed.sources) {
+            if (typeof s === 'string' && s.trim()) sourcesSet.add(s.trim());
+          }
+        }
+        if (Array.isArray(parsed.openQuestions)) {
+          for (const q of parsed.openQuestions) {
+            if (typeof q === 'string' && q.trim()) openQuestions.push(q.trim());
+          }
+        }
+        if (Array.isArray(parsed.candidatePatches)) {
+          for (const p of parsed.candidatePatches) {
+            if (p && typeof p === 'object') {
+              const rec = p as Record<string, unknown>;
+              const fp = typeof rec.filePath === 'string' ? rec.filePath.trim() : '';
+              const diff = typeof rec.unifiedDiff === 'string' ? rec.unifiedDiff : '';
+              if (fp && diff) {
+                candidatePatches.push({
+                  filePath: fp,
+                  unifiedDiff: diff,
+                  proposedContent:
+                    typeof rec.proposedContent === 'string' ? rec.proposedContent : undefined,
+                  rationale: typeof rec.rationale === 'string' ? rec.rationale : undefined,
+                });
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Plain text conclusion is completely fine
+    }
+
+    return {
+      ok: true,
+      conclusion,
+      sources: [...sourcesSet],
+      openQuestions,
+      candidatePatches,
+      turnsUsed,
+      spentMicroUsd,
+    };
+  }
 }

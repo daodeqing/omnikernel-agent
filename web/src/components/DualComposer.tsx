@@ -148,6 +148,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     () => [
       { command: '/grill-me', desc: locale === 'en' ? 'Start decision interview (/grill-me)' : '发起决策访谈澄清范围 (/grill-me)', fillText: '/grill-me ' },
       { command: '/research', desc: locale === 'en' ? 'Plan cited research (/research)' : '发起有来源受控研究 (/research)', fillText: '/research ' },
+      { command: '/swarm', desc: locale === 'en' ? 'Run read-only parallel subagents (/swarm)' : '启动只读并行协作子代理 (/swarm)', fillText: '/swarm ' },
       { command: '/plan', desc: t.composer.slashPlanDesc, fillText: '/plan ' },
       { command: '/fork', desc: t.composer.slashForkDesc, fillText: '/fork ' },
       { command: '/review', desc: t.composer.slashReviewDesc },

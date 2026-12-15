@@ -41,6 +41,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     visionHelper: { gatewayId: 'default-8317', modelId: '' },
     reasoningHelper: { gatewayId: 'default-8317', modelId: '' },
     judge: { gatewayId: 'default-8317', modelId: '' },
+    fastDecision: { gatewayId: 'default-8317', modelId: '' },
   },
 };
 

@@ -3,10 +3,17 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ensureDaemonToken, loadConfig } from '../config.js';
 import { AcpManager } from '../ecosystem/acp-adapter.js';
+import {
+  classifyBrowserDslAction,
+  parseBrowserDslLine,
+  StreamingDslLineBuffer,
+} from '../ecosystem/browser-action-dsl.js';
+import { ControlledBrowserManager } from '../ecosystem/browser-controller.js';
 import { DocumentService } from '../ecosystem/document-parser.js';
 import { LocalRagEngine } from '../ecosystem/local-rag.js';
 import { LspManager } from '../ecosystem/lsp-manager.js';
 import { ExtensionManager } from '../extensions/extension-manager.js';
+import { SwarmCoordinator } from '../genes/swarm-coordinator.js';
 import {
   auditProviderFixedInput,
   buildColdStartAudit,
@@ -16,6 +23,11 @@ import {
 } from '../harness/prompt-budget.js';
 import { RoleRequestService } from '../providers/role-request-service.js';
 import { RecipeEngine, validateRecipeV2 } from '../recipes/recipe-engine.js';
+import {
+  computeNextOccurrences,
+  LocalScheduler,
+  resolveWallClockToUtc,
+} from '../recipes/scheduler.js';
 import { HookManager } from '../runtime/hook-manager.js';
 import { getBuiltinPalette, parseOmarchyColorsToml } from '../runtime/omarchy-theme.js';
 import { computeArgsHash } from '../runtime/safety-guard.js';
@@ -40,6 +52,14 @@ export {
   ExtensionManager,
   RecipeEngine,
   validateRecipeV2,
+  LocalScheduler,
+  computeNextOccurrences,
+  resolveWallClockToUtc,
+  SwarmCoordinator,
+  ControlledBrowserManager,
+  parseBrowserDslLine,
+  StreamingDslLineBuffer,
+  classifyBrowserDslAction,
   AcpManager,
   LspManager,
   LocalRagEngine,

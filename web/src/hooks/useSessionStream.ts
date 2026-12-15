@@ -13,6 +13,7 @@ import type {
   DocumentRecord,
   GitDiffResult,
   GrillSessionState,
+  InboxReviewItem,
   MemoryRecord,
   MessageRecord,
   OmarchyPalette,
@@ -101,6 +102,7 @@ export interface UseSessionStreamOptions {
   onAutoOpenInspector: (tab?: InspectorTab) => void;
   onOpenArena: () => void;
   onOpenHandoff: () => void;
+  onOpenAutomationTab?: (tab: 'schedules' | 'swarm') => void;
 }
 
 export function useSessionStream(opts: UseSessionStreamOptions) {
@@ -122,6 +124,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     onAutoOpenInspector,
     onOpenArena,
     onOpenHandoff,
+    onOpenAutomationTab,
   } = opts;
 
   const [nodes, setNodes] = useState<MessageRecord[]>([]);
@@ -145,6 +148,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const [memoryDisabledForTurn, setMemoryDisabledForTurn] = useState(false);
   const [skillsList, setSkillsList] = useState<SkillIndexEntry[]>([]);
   const [skillRejections, setSkillRejections] = useState<SkillScanRejection[]>([]);
+  const [inboxReviews, setInboxReviews] = useState<InboxReviewItem[]>([]);
   const [sourcesSubTab, setSourcesSubTab] = useState<SourcesSubTab>('citations');
   const [wave3Busy, setWave3Busy] = useState(false);
   const [liveMap, setLiveMap] = useState<Record<string, LiveStreamState>>({});
@@ -263,6 +267,32 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       }
     },
     [],
+  );
+
+  const refreshInboxReviews = useCallback(async (spaceIdOverride?: string) => {
+    const spId = spaceIdOverride ?? activeSpaceRef.current;
+    if (!spId) return;
+    try {
+      const res = await api.listInboxReviews(spId);
+      if (activeSpaceRef.current === spId) {
+        setInboxReviews(res.items ?? []);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  const handleAckScheduleExecution = useCallback(
+    async (executionId: string) => {
+      try {
+        await api.ackScheduleExecution(executionId);
+        await refreshInboxReviews();
+        setAutomationRefreshSignal((n) => n + 1);
+      } catch (err) {
+        callbacksRef.current.onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshInboxReviews],
   );
 
   const handleOpenCitation = useCallback(
@@ -687,6 +717,19 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         return;
       }
 
+      if (
+        event.type === 'schedule.updated' ||
+        event.type === 'swarm.updated' ||
+        event.type === 'browser.updated' ||
+        event.type === 'browser.dsl.step' ||
+        event.type === 'browser.takeover' ||
+        event.type === 'browser.emergency_stopped'
+      ) {
+        setAutomationRefreshSignal((n) => n + 1);
+        void refreshInboxReviews();
+        return;
+      }
+
       if (event.type === 'extension.reloaded' || event.type === 'worktree.updated') {
         setAutomationRefreshSignal((n) => n + 1);
         setFilesRefreshSignal((n) => n + 1);
@@ -746,7 +789,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       unsubEvents();
       ws.disconnect();
     };
-  }, [loadSessionDetails, refreshGitDiff, refreshDocuments, refreshWave3Data]);
+  }, [loadSessionDetails, refreshGitDiff, refreshDocuments, refreshWave3Data, refreshInboxReviews]);
 
   useEffect(() => {
     if (!activeSessionId) return;
@@ -760,7 +803,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     if (!bootstrapReady || !activeSpaceId) return;
     void refreshDocuments(activeSpaceId);
     void refreshWave3Data(activeSessionId, activeSpaceId);
-  }, [bootstrapReady, activeSpaceId, activeSessionId, refreshDocuments, refreshWave3Data]);
+    void refreshInboxReviews(activeSpaceId);
+  }, [bootstrapReady, activeSpaceId, activeSessionId, refreshDocuments, refreshWave3Data, refreshInboxReviews]);
 
   useEffect(() => {
     if (!bootstrapReady || !activeSessionId) return;
@@ -972,6 +1016,27 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         }
         return;
       }
+      if (content === '/swarm' || content.startsWith('/swarm ')) {
+        const goal = content.slice('/swarm'.length).trim() || activeSession?.title || 'Analyze workspace in parallel';
+        setWave3Busy(true);
+        try {
+          await api.startSwarm({
+            sessionId: activeSessionId,
+            spaceId: activeSpaceId,
+            goal,
+            maxConcurrency: 2,
+            maxTurnsPerAgent: 6,
+          });
+          setAutomationRefreshSignal((n) => n + 1);
+          await refreshInboxReviews(activeSpaceId);
+          onOpenAutomationTab?.('swarm');
+        } catch (err) {
+          onSetError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setWave3Busy(false);
+        }
+        return;
+      }
 
       try {
         const attachmentIds = outgoingAttachments
@@ -1012,8 +1077,10 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       settings.piiRedaction,
       loadSessionDetails,
       refreshWave3Data,
+      refreshInboxReviews,
       onRefreshBootstrap,
       onOpenArena,
+      onOpenAutomationTab,
       onSetError,
     ],
   );
@@ -1326,6 +1393,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     setMemoryDisabledForTurn,
     skillsList,
     skillRejections,
+    inboxReviews,
     sourcesSubTab,
     setSourcesSubTab,
     wave3Busy,
@@ -1347,6 +1415,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     refreshGitDiff,
     refreshDocuments,
     refreshWave3Data,
+    refreshInboxReviews,
+    handleAckScheduleExecution,
     handleOpenCitation,
     handleDeleteDocument,
     loadSessionDetails,

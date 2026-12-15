@@ -34,6 +34,7 @@ const ALL_MODEL_ROLES: ModelRole[] = [
   'visionHelper',
   'reasoningHelper',
   'judge',
+  'fastDecision',
 ];
 
 function createDefaultRouting(): ModelRoutingConfig {
@@ -45,6 +46,7 @@ function createDefaultRouting(): ModelRoutingConfig {
     visionHelper: { gatewayId: 'default-8317', modelId: '' },
     reasoningHelper: { gatewayId: 'default-8317', modelId: '' },
     judge: { gatewayId: 'default-8317', modelId: '' },
+    fastDecision: { gatewayId: 'default-8317', modelId: '' },
   };
 }
 
@@ -211,17 +213,18 @@ export class Orchestrator {
     const next = { ...current };
     for (const role of ALL_MODEL_ROLES) {
       const patch = routing[role];
+      const existing = current[role] ?? { gatewayId: 'default-8317', modelId: '' };
       if (patch && typeof patch === 'object') {
         next[role] = {
           ...(patch.gatewayId !== undefined
             ? { gatewayId: patch.gatewayId }
-            : current[role].gatewayId
-              ? { gatewayId: current[role].gatewayId }
+            : existing.gatewayId
+              ? { gatewayId: existing.gatewayId }
               : {}),
           modelId:
             typeof patch.modelId === 'string'
               ? patch.modelId.trim()
-              : current[role].modelId,
+              : existing.modelId,
         };
       }
     }
@@ -255,6 +258,9 @@ export class Orchestrator {
     }
 
     const target = routing[role];
+    if (!target) {
+      return { helperNotes: '' };
+    }
     try {
       const systemInstruction =
         role === 'visionHelper'

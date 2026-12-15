@@ -18,7 +18,7 @@ export type MessageRole =
   | 'system_note'
   | 'plan';
 
-export type ModelRole =
+export type CoreModelRole =
   | 'chat'
   | 'planner'
   | 'executor'
@@ -26,6 +26,8 @@ export type ModelRole =
   | 'visionHelper'
   | 'reasoningHelper'
   | 'judge';
+
+export type ModelRole = CoreModelRole | 'fastDecision';
 
 export type ThemeMode = 'omarchy' | 'dark' | 'light';
 
@@ -202,7 +204,7 @@ export type CostHoldStatus = 'held' | 'settled' | 'released' | 'needs_reconcile'
 export interface DurableRunRecord {
   run_id: string;
   parent_run_id: string | null;
-  kind: 'recipe' | 'chat' | 'replay' | 'grill' | 'research';
+  kind: 'recipe' | 'chat' | 'replay' | 'grill' | 'research' | 'schedule' | 'swarm' | 'browser';
   recipe_id: string | null;
   recipe_version: string | null;
   session_id: string | null;
@@ -231,7 +233,7 @@ export interface DurableRunStepRecord {
   step_id: string;
   attempt: number;
   title: string;
-  kind: 'model' | 'shell' | 'program' | 'approval' | 'wait';
+  kind: 'model' | 'shell' | 'program' | 'approval' | 'wait' | 'browser_inspect' | 'swarm_task';
   side_effect_class: SideEffectClass;
   status: DurableStepStatus;
   model_role: string | null;
@@ -311,6 +313,12 @@ export type StreamEventType =
   | 'research.updated'
   | 'memory.updated'
   | 'skill.updated'
+  | 'schedule.updated'
+  | 'swarm.updated'
+  | 'browser.updated'
+  | 'browser.dsl.step'
+  | 'browser.takeover'
+  | 'browser.emergency_stopped'
   | 'metrics.tokens'
   | 'queue.updated'
   | 'theme.omarchy_updated'
@@ -362,7 +370,9 @@ export interface ModelRouteTarget {
   modelId: string;
 }
 
-export type ModelRoutingConfig = Record<ModelRole, ModelRouteTarget>;
+export type ModelRoutingConfig = Record<CoreModelRole, ModelRouteTarget> & {
+  fastDecision?: ModelRouteTarget;
+};
 
 // --- Genes, Planning, Arena, Handoff, Review ---
 
@@ -721,6 +731,13 @@ export interface RecipeParameterSpec {
   required?: boolean;
 }
 
+export interface RecipeBrowserInspectSpec {
+  url: string;
+  viewports?: Array<{ width: number; height: number; label?: string }>;
+  checkOverflow?: boolean;
+  expectedText?: string;
+}
+
 export interface RecipeStep {
   id: string;
   title: string;
@@ -729,6 +746,7 @@ export interface RecipeStep {
   program?: string;
   argv?: Array<string | number | boolean>;
   stdin?: string;
+  browserInspect?: RecipeBrowserInspectSpec;
   modelRole?: ModelRole;
   timeoutMs?: number;
   maxTokens?: number;
@@ -1499,4 +1517,391 @@ export interface MemoryRecord {
   supersedes_id: string | null;
   created_at: number;
   updated_at: number;
+}
+
+// --- Wave 4: Local Scheduler, Read-Only /swarm, Isolated Browser & Freefall Streaming DSL ---
+
+export type ScheduleKind = 'once' | 'daily';
+export type ScheduleMisfirePolicy = 'skip' | 'coalesce_once';
+export type ScheduleExecutionStatus =
+  | 'claimed'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'awaiting_approval'
+  | 'skipped'
+  | 'coalesced';
+
+export interface ScheduleOccurrencePreview {
+  utcMs: number;
+  isoUtc: string;
+  localSlotKey: string;
+  localDisplay: string;
+}
+
+export interface ScheduleRecord {
+  schedule_id: string;
+  space_id: string;
+  session_id: string | null;
+  actor_id: string;
+  name: string;
+  recipe_id: string;
+  params_json: string;
+  template_hash: string;
+  approved_template_hash: string | null;
+  approved_by: string | null;
+  approved_at: number | null;
+  schedule_kind: ScheduleKind;
+  timezone: string;
+  once_local_iso: string | null;
+  daily_time: string | null;
+  misfire_policy: ScheduleMisfirePolicy;
+  paused: number;
+  expires_at: number | null;
+  next_run_utc: number | null;
+  next_local_slot_key: string | null;
+  last_run_utc: number | null;
+  missed_count: number;
+  version: number;
+  lease_owner: string | null;
+  lease_expires_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ScheduleExecutionRecord {
+  execution_id: string;
+  schedule_id: string;
+  scheduled_for_utc: number;
+  local_slot_key: string;
+  run_id: string | null;
+  status: ScheduleExecutionStatus;
+  approval_id: string | null;
+  summary: string | null;
+  result_json: string | null;
+  missed_slots: number;
+  inbox_acknowledged: number;
+  scheduler_instance_id: string;
+  lease_owner: string | null;
+  lease_expires_at: number | null;
+  version: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ScheduleView extends ScheduleRecord {
+  nextOccurrences: ScheduleOccurrencePreview[];
+  templateApproved: boolean;
+  templateChanged: boolean;
+  readOnlyVerified: boolean;
+  daemonRuntimeOnlyNote: string;
+  recentExecutions: ScheduleExecutionRecord[];
+}
+
+export interface InboxReviewItem {
+  id: string;
+  kind: 'schedule_execution' | 'swarm_patch' | 'approval';
+  title: string;
+  status: string;
+  summary: string;
+  sessionId: string | null;
+  spaceId: string | null;
+  scheduleId?: string;
+  executionId?: string;
+  swarmId?: string;
+  patchId?: string;
+  approvalId?: string;
+  runId?: string | null;
+  createdAt: number;
+}
+
+export type SwarmStatus =
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'budget_exhausted'
+  | 'timed_out';
+
+export type SwarmTaskStatus =
+  | 'pending'
+  | 'claimed'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'timed_out';
+
+export type SwarmPatchStatus =
+  | 'pending_review'
+  | 'applied'
+  | 'rejected'
+  | 'blocked_shared_dep';
+
+export interface SwarmTaskResult {
+  conclusion: string;
+  sources: string[];
+  costMicroUsd: number;
+  openQuestions: string[];
+  candidatePatchIds: string[];
+}
+
+export interface SwarmRunRecord {
+  swarm_id: string;
+  parent_run_id: string;
+  session_id: string;
+  space_id: string;
+  actor_id: string;
+  goal: string;
+  depth: number;
+  max_concurrency: number;
+  max_turns_per_agent: number;
+  budget_micro_usd: number;
+  spent_micro_usd: number;
+  held_micro_usd: number;
+  deadline_at: number;
+  status: SwarmStatus;
+  cancel_requested: number;
+  summary_json: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SwarmTaskRecord {
+  task_id: string;
+  swarm_id: string;
+  child_session_id: string | null;
+  title: string;
+  prompt: string;
+  depends_on_json: string;
+  model_role: ModelRole;
+  model_id: string | null;
+  gateway_id: string | null;
+  allowed_tools_json: string;
+  input_refs_json: string;
+  max_turns: number;
+  deadline_at: number;
+  status: SwarmTaskStatus;
+  lease_owner: string | null;
+  lease_expires_at: number | null;
+  version: number;
+  turns_used: number;
+  spent_micro_usd: number;
+  result_json: string | null;
+  error_message: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SwarmCandidatePatchRecord {
+  patch_id: string;
+  swarm_id: string;
+  task_id: string;
+  session_id: string;
+  space_id: string;
+  file_path: string;
+  unified_diff: string;
+  proposed_content: string | null;
+  rationale: string | null;
+  status: SwarmPatchStatus;
+  checkpoint_id: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SwarmRunView {
+  swarm: SwarmRunRecord;
+  tasks: SwarmTaskRecord[];
+  patches: SwarmCandidatePatchRecord[];
+  activeWorkers: number;
+}
+
+export type BrowserAdapterMode = 'playwright_core' | 'playwright_mcp' | 'unavailable';
+
+export type BrowserSessionState =
+  | 'idle'
+  | 'ready'
+  | 'running_dsl'
+  | 'human_takeover'
+  | 'awaiting_submit_approval'
+  | 'emergency_stopped'
+  | 'closed';
+
+export type BrowserActionKind =
+  | 'navigate'
+  | 'inspect'
+  | 'pick'
+  | 'click'
+  | 'type'
+  | 'press'
+  | 'scroll'
+  | 'submit'
+  | 'done';
+
+export type BrowserSafetyClass =
+  | 'read_only'
+  | 'safe_interactive'
+  | 'high_risk_submit'
+  | 'credential_sensitive'
+  | 'forbidden';
+
+export interface BrowserFrameInfo {
+  frameId: string;
+  name: string;
+  url: string;
+  origin: string;
+  crossOrigin: boolean;
+  inspectable: boolean;
+}
+
+export interface BrowserElementRef {
+  refId: string;
+  tabId: string;
+  frameId: string;
+  docVersion: number;
+  role: string;
+  name: string;
+  tagName: string;
+  idAttr?: string;
+  dataTestId?: string;
+  uniqueMatchCount: number;
+  isSensitiveInput: boolean;
+  isSubmitLike: boolean;
+  disabled: boolean;
+  boundingBox?: { x: number; y: number; width: number; height: number } | null;
+  localStyles?: Record<string, string>;
+  sourceHints?: {
+    component?: string;
+    sourceFile?: string;
+    sourceLine?: number;
+    selectorHint?: string;
+    workspaceCandidates?: string[];
+  };
+}
+
+export interface BrowserPageSnapshot {
+  browserSessionId: string;
+  tabId: string;
+  frameId: string;
+  docVersion: number;
+  url: string;
+  title: string;
+  viewport: { width: number; height: number };
+  scrollWidth: number;
+  clientWidth: number;
+  hasHorizontalOverflow: boolean;
+  frames: BrowserFrameInfo[];
+  elements: BrowserElementRef[];
+  credentialFieldFocused: boolean;
+  domHash: string;
+  capturedAt: number;
+}
+
+export interface BrowserEvidenceRecord {
+  evidence_id: string;
+  browser_session_id: string;
+  session_id: string;
+  space_id: string;
+  action_kind: string;
+  phase: 'before' | 'after' | 'inspect' | 'blocked';
+  url: string;
+  tab_id: string;
+  frame_id: string;
+  doc_version: number;
+  viewport_width: number;
+  viewport_height: number;
+  dom_summary_json: string;
+  screenshot_path: string | null;
+  screenshot_suppressed: number;
+  suppression_reason: string | null;
+  created_at: number;
+}
+
+export type BrowserDslAction =
+  | { verb: 'click'; refId: string; rawLine: string }
+  | { verb: 'type'; refId: string; text: string; rawLine: string }
+  | { verb: 'press'; key: string; refId?: string; rawLine: string }
+  | { verb: 'scroll'; direction: 'up' | 'down' | 'left' | 'right'; pixels: number; rawLine: string }
+  | { verb: 'done'; summary: string; rawLine: string };
+
+export interface FastDecisionClassification {
+  safetyClass: BrowserSafetyClass;
+  allowImmediate: boolean;
+  requiresApproval: boolean;
+  reason: string;
+  classifierSource: 'deterministic' | 'fast_decision_model' | 'default_route_fallback';
+  modelUsed?: string;
+  roleUsed?: ModelRole;
+  fallbackUsed?: boolean;
+  costMicroUsd?: number;
+}
+
+export interface BrowserDslStepReport {
+  lineIndex: number;
+  rawLine: string;
+  parsed?: BrowserDslAction;
+  classification: FastDecisionClassification;
+  status:
+    | 'executed'
+    | 'awaiting_approval'
+    | 'blocked_stale_ref'
+    | 'blocked_ambiguous_ref'
+    | 'blocked_forbidden'
+    | 'aborted_takeover'
+    | 'aborted_emergency_stop'
+    | 'done'
+    | 'error';
+  approvalId?: string;
+  docVersionBefore: number;
+  docVersionAfter: number;
+  pageChanged: boolean;
+  receivedAtMs: number;
+  executedAtMs: number;
+  error?: string;
+}
+
+export interface BrowserDslStreamResult {
+  browserSessionId: string;
+  ok: boolean;
+  aborted: boolean;
+  abortReason?: string;
+  awaitingApprovalId?: string;
+  steps: BrowserDslStepReport[];
+  streamStartedAtMs: number;
+  streamFinishedAtMs: number;
+  firstLineExecutedBeforeStreamEnd: boolean;
+  queueLengthAfter: number;
+}
+
+export interface BrowserSessionView {
+  browserSessionId: string;
+  sessionId: string;
+  spaceId: string;
+  adapterMode: BrowserAdapterMode;
+  state: BrowserSessionState;
+  tabId: string;
+  frameId: string;
+  docVersion: number;
+  currentUrl: string;
+  title: string;
+  viewport: { width: number; height: number };
+  allowedOrigins: string[];
+  authorizedActions: BrowserActionKind[];
+  isolatedContext: true;
+  daemonTokenExposed: false;
+  credentialInputActive: boolean;
+  queuedActionCount: number;
+  takeoverReason?: string;
+  takeoverCount: number;
+  screenshotsDuringTakeover: number;
+  agentInputsDuringTakeover: number;
+  screenshotsDuringCredentialInput: number;
+  submitAttemptCount: number;
+  submitExecutedCount: number;
+  pendingApprovalId?: string | null;
+  lastPickedElement?: BrowserElementRef | null;
+  lastSnapshot?: BrowserPageSnapshot | null;
+  createdAt: number;
+  updatedAt: number;
 }

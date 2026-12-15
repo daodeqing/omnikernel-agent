@@ -104,6 +104,18 @@ const CAPABILITY_TRANSLATIONS: Record<AppLocale, Record<string, CapabilityCopy>>
       name: '跨会话长期记忆',
       description: '按空间与分支保存待确认及已确认记忆，按需检索且支持纠错、停用与彻底遗忘。',
     },
+    local_scheduler: {
+      name: '本地计划调度',
+      description: '支持一次性与每日计划、IANA 时区与夏令时防重，无人值守仅执行事先批准的只读模板，结果汇总至收件箱。',
+    },
+    swarm_readonly: {
+      name: '只读并行协作 (/swarm)',
+      description: '最多两路只读子代理并行分析并共享微美元预算，修改建议仅生成候选补丁等待人工确认落盘。',
+    },
+    controlled_browser: {
+      name: '隔离受控浏览器',
+      description: '在全新未登录隔离上下文中执行受控网页检视与交互，支持逐行流式动作、双击 Esc 急停与人工即时接管。',
+    },
   },
   en: {
     tool_search: {
@@ -197,6 +209,18 @@ const CAPABILITY_TRANSLATIONS: Record<AppLocale, Record<string, CapabilityCopy>>
     long_term_memory: {
       name: 'Long-Term Memory Manager',
       description: 'Space- and branch-scoped confirmed memories retrieved on demand with expiry, disable, and permanent forget controls.',
+    },
+    local_scheduler: {
+      name: 'Local Task Scheduler',
+      description: 'Once and daily local schedules with IANA timezone and DST protection; unattended runs require pre-approved read-only templates.',
+    },
+    swarm_readonly: {
+      name: 'Read-Only Swarm (/swarm)',
+      description: 'Runs up to 2 read-only subagents with shared micro-USD budget; edits emit candidate patches only until approved.',
+    },
+    controlled_browser: {
+      name: 'Isolated Controlled Browser',
+      description: 'Fresh unauthenticated browser context with streaming action checks, double-Esc emergency stop, and instant human takeover.',
     },
   },
 };
@@ -536,6 +560,8 @@ export interface TranslationDictionary {
     roleReasoningDesc: string;
     roleJudge: string;
     roleJudgeDesc: string;
+    roleFastDecision: string;
+    roleFastDecisionDesc: string;
     safetyHeading: string;
     safetyDesc: string;
     dailyBudgetLabel: string;
@@ -586,6 +612,8 @@ export interface TranslationDictionary {
     tabHooks: string;
     tabRecipes: string;
     tabScripts: string;
+    tabSchedules: string;
+    tabSwarm: string;
     createWorktree: string;
     baseBranchPlaceholder: string;
     branchNamePlaceholder: string;
@@ -1055,6 +1083,8 @@ const ZH_DICT: TranslationDictionary = {
     roleReasoningDesc: '复杂拆解与边界推演助手',
     roleJudge: '盲测裁判',
     roleJudgeDesc: '多模型对比自动评估打分',
+    roleFastDecision: '快速判别 (可选)',
+    roleFastDecisionDesc: '高频安全分类与页面变化判定，留空则回退日常对话模型',
     safetyHeading: '安全策略、预算控制与界面外观',
     safetyDesc: '管理每日费用熔断、操作权限、隐私脱敏及界面语言主题。',
     dailyBudgetLabel: '单日费用熔断上限 (USD)',
@@ -1105,6 +1135,8 @@ const ZH_DICT: TranslationDictionary = {
     tabHooks: '触发规则',
     tabRecipes: '工作流模板',
     tabScripts: '脚本批处理',
+    tabSchedules: '定时调度',
+    tabSwarm: '并行协作',
     createWorktree: '创建并绑定工作区',
     baseBranchPlaceholder: '基准分支 (如 main)',
     branchNamePlaceholder: '新分支名（留空自动生成）',
@@ -1574,6 +1606,8 @@ const EN_DICT: TranslationDictionary = {
     roleReasoningDesc: 'Complex breakdown & verification checks',
     roleJudge: 'Arena Judge',
     roleJudgeDesc: 'Scores multi-model comparisons',
+    roleFastDecision: 'Fast Decision (Optional)',
+    roleFastDecisionDesc: 'High-frequency safety & page-change check; falls back to Chat if unset',
     safetyHeading: 'Safety, Budget & Appearance',
     safetyDesc: 'Configure spend caps, default permissions, privacy masking, theme, and language.',
     dailyBudgetLabel: 'Daily Spend Cap (USD)',
@@ -1624,6 +1658,8 @@ const EN_DICT: TranslationDictionary = {
     tabHooks: 'Hooks',
     tabRecipes: 'Workflows',
     tabScripts: 'Scripts',
+    tabSchedules: 'Schedules',
+    tabSwarm: 'Swarm',
     createWorktree: 'Create & Bind Worktree',
     baseBranchPlaceholder: 'Base branch (e.g. main)',
     branchNamePlaceholder: 'Branch name (optional)',

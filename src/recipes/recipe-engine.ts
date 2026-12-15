@@ -40,6 +40,7 @@ const MODEL_ROLES = [
   'visionHelper',
   'reasoningHelper',
   'judge',
+  'fastDecision',
 ] as const;
 
 const SIDE_EFFECT_CLASSES = ['read_only', 'idempotent', 'external_side_effect'] as const;
@@ -89,6 +90,21 @@ const RecipeParameterSchema = z.object({
   required: z.boolean().optional(),
 });
 
+const RecipeBrowserInspectSchema = z.object({
+  url: z.string().min(1),
+  viewports: z
+    .array(
+      z.object({
+        width: z.number().int().positive().max(3840),
+        height: z.number().int().positive().max(2160),
+        label: z.string().optional(),
+      }),
+    )
+    .optional(),
+  checkOverflow: z.boolean().optional(),
+  expectedText: z.string().optional(),
+});
+
 const RecipeStepSchema = z.object({
   id: z.string().min(1).optional(),
   title: z.string().min(1),
@@ -97,6 +113,7 @@ const RecipeStepSchema = z.object({
   program: z.string().min(1).optional(),
   argv: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
   stdin: z.string().optional(),
+  browserInspect: RecipeBrowserInspectSchema.optional(),
   modelRole: z.enum(MODEL_ROLES).optional(),
   timeoutMs: z.number().int().positive().max(600_000).optional(),
   maxTokens: z.number().int().positive().max(32_768).optional(),
@@ -434,8 +451,8 @@ export function validateRecipeV2(
     }
     stepMap.set(step.id, step);
 
-    if (!step.prompt && !step.shell && !step.program) {
-      errors.push(`Step '${step.id}' must define prompt, shell, or program`);
+    if (!step.prompt && !step.shell && !step.program && !step.browserInspect) {
+      errors.push(`Step '${step.id}' must define prompt, shell, program, or browserInspect`);
     }
 
     if (step.outputSchema) {
@@ -504,6 +521,15 @@ export function validateRecipeV2(
     const templateFields: Array<{ label: string; text: string }> = [];
     if (step.prompt) templateFields.push({ label: 'prompt', text: step.prompt });
     if (step.stdin) templateFields.push({ label: 'stdin', text: step.stdin });
+    if (step.browserInspect?.url) {
+      templateFields.push({ label: 'browserInspect.url', text: step.browserInspect.url });
+    }
+    if (step.browserInspect?.expectedText) {
+      templateFields.push({
+        label: 'browserInspect.expectedText',
+        text: step.browserInspect.expectedText,
+      });
+    }
     if (Array.isArray(step.argv)) {
       step.argv.forEach((arg, idx) => {
         if (typeof arg === 'string') {
@@ -725,6 +751,19 @@ export class RecipeEngine {
   ) => void;
   private readonly onRunEvent?: (event: DurableRunEventRecord) => void;
   private readonly activeRunControllers = new Map<string, AbortController>();
+  private browserInspector?: (input: {
+    url: string;
+    viewports: Array<{ width: number; height: number; label?: string }>;
+    checkOverflow?: boolean;
+    expectedText?: string;
+    sessionId?: string;
+    spaceId?: string;
+  }) => Promise<{
+    ok: boolean;
+    summary: string;
+    data: Record<string, unknown>;
+    error?: string;
+  }>;
 
   constructor(deps: {
     dataDir: string;
@@ -752,6 +791,12 @@ export class RecipeEngine {
 
   setWorkspaceDir(workspaceDir: string): void {
     this.workspaceDir = path.resolve(workspaceDir);
+  }
+
+  setBrowserInspector(
+    fn: NonNullable<RecipeEngine['browserInspector']>,
+  ): void {
+    this.browserInspector = fn;
   }
 
   private pushDurableEvent(eventRecord?: DurableRunEventRecord): void {
@@ -1145,6 +1190,7 @@ export class RecipeEngine {
       ...(s.program !== undefined ? { program: s.program } : {}),
       ...(s.argv !== undefined ? { argv: s.argv } : {}),
       ...(s.stdin !== undefined ? { stdin: s.stdin } : {}),
+      ...(s.browserInspect !== undefined ? { browserInspect: s.browserInspect } : {}),
       ...(s.modelRole !== undefined ? { modelRole: s.modelRole as ModelRole } : {}),
       ...(s.timeoutMs !== undefined ? { timeoutMs: s.timeoutMs } : {}),
       ...(s.maxTokens !== undefined ? { maxTokens: s.maxTokens } : {}),
@@ -1177,6 +1223,62 @@ export class RecipeEngine {
       ...(doc.timeoutMs !== undefined ? { timeoutMs: doc.timeoutMs } : {}),
       ...(paramsOut ? { parameters: paramsOut } : {}),
       steps,
+    };
+  }
+
+  /**
+   * Computes deterministic SHA-256 hash of a recipe file + params and verifies
+   * whether every step is strictly read-only (safe for pre-approved unattended scheduling).
+   */
+  inspectRecipeTemplate(
+    recipeId: string,
+    params?: Record<string, unknown>,
+    workspaceDirOverride?: string,
+  ): {
+    found: boolean;
+    recipe?: RecipeSummary;
+    templateHash: string;
+    readOnly: boolean;
+    sideEffectReasons: string[];
+  } {
+    const recipes = this.listRecipes(workspaceDirOverride);
+    const recipe = recipes.find((r) => r.id === recipeId);
+    if (!recipe) {
+      return {
+        found: false,
+        templateHash: '',
+        readOnly: false,
+        sideEffectReasons: [`Recipe '${recipeId}' not found`],
+      };
+    }
+    const rawContent = fs.existsSync(recipe.filePath)
+      ? fs.readFileSync(recipe.filePath, 'utf8')
+      : JSON.stringify(recipe);
+    const canonicalParams = JSON.stringify(params ?? {}, Object.keys(params ?? {}).sort());
+    const templateHash = crypto
+      .createHash('sha256')
+      .update(`${recipe.id}\n---\n${rawContent}\n---\n${canonicalParams}`)
+      .digest('hex');
+
+    const sideEffectReasons: string[] = [];
+    for (const step of recipe.steps) {
+      if (step.shell) {
+        sideEffectReasons.push(`Step '${step.id}' executes shell command`);
+      }
+      if (step.program) {
+        sideEffectReasons.push(`Step '${step.id}' executes external program '${step.program}'`);
+      }
+      if (step.sideEffectClass && step.sideEffectClass !== 'read_only') {
+        sideEffectReasons.push(`Step '${step.id}' declares sideEffectClass='${step.sideEffectClass}'`);
+      }
+    }
+
+    return {
+      found: true,
+      recipe,
+      templateHash,
+      readOnly: sideEffectReasons.length === 0,
+      sideEffectReasons,
     };
   }
 
@@ -1347,7 +1449,7 @@ export class RecipeEngine {
 
     const persistStep = (
       step: RecipeStep,
-      kind: 'model' | 'shell' | 'program' | 'approval',
+      kind: 'model' | 'shell' | 'program' | 'approval' | 'browser_inspect',
       sideEffectClass: SideEffectClass,
       status: DurableStepStatus,
       fields: Partial<{
@@ -1407,13 +1509,18 @@ export class RecipeEngine {
       }
 
       const stepStarted = Date.now();
-      const stepKind: 'model' | 'shell' | 'program' = step.program
-        ? 'program'
-        : step.shell
-          ? 'shell'
-          : 'model';
+      const stepKind: 'model' | 'shell' | 'program' | 'browser_inspect' = step.browserInspect
+        ? 'browser_inspect'
+        : step.program
+          ? 'program'
+          : step.shell
+            ? 'shell'
+            : 'model';
       const sideEffectClass: SideEffectClass =
-        step.sideEffectClass ?? (stepKind === 'model' ? 'read_only' : 'external_side_effect');
+        step.sideEffectClass ??
+        (stepKind === 'model' || stepKind === 'browser_inspect'
+          ? 'read_only'
+          : 'external_side_effect');
 
       if (runSignal?.aborted) {
         runCancelled = true;
@@ -1453,6 +1560,52 @@ export class RecipeEngine {
       let inputSummary: Record<string, unknown> = {};
 
       try {
+        // 0. Read-only isolated browser viewport inspection (Wave 4)
+        if (step.browserInspect) {
+          if (!this.browserInspector) {
+            throw new Error('Isolated browser inspector is not attached or disabled');
+          }
+          const rawUrl = step.browserInspect.url;
+          const resolvedUrl = v2
+            ? interpolateV2Template(rawUrl, resolvedParams, stepOutputsMap, allowedDeps).rendered
+            : interpolateV1Template(rawUrl, resolvedParams);
+          const resolvedExpected = step.browserInspect.expectedText
+            ? v2
+              ? interpolateV2Template(
+                  step.browserInspect.expectedText,
+                  resolvedParams,
+                  stepOutputsMap,
+                  allowedDeps,
+                ).rendered
+              : interpolateV1Template(step.browserInspect.expectedText, resolvedParams)
+            : undefined;
+          const viewports =
+            step.browserInspect.viewports && step.browserInspect.viewports.length > 0
+              ? step.browserInspect.viewports
+              : [
+                  { width: 1280, height: 800, label: 'desktop' },
+                  { width: 640, height: 800, label: 'split' },
+                ];
+          inputSummary = { url: resolvedUrl, viewports };
+          persistStep(step, 'browser_inspect', 'read_only', 'running', {
+            inputSummaryJson: JSON.stringify(inputSummary),
+            startedAt: stepStarted,
+          });
+          const inspectRes = await this.browserInspector({
+            url: resolvedUrl,
+            viewports,
+            checkOverflow: step.browserInspect.checkOverflow !== false,
+            expectedText: resolvedExpected,
+            sessionId: input.sessionId,
+            spaceId: input.spaceId,
+          });
+          if (!inspectRes.ok) {
+            throw new Error(inspectRes.error || 'Browser viewport inspection failed');
+          }
+          outputs.push(inspectRes.summary);
+          outputData = inspectRes.data;
+        }
+
         // 1. Safe fixed-program execution (preferred in v2 for untrusted data)
         if (step.program) {
           const resolvedArgv: string[] = [];

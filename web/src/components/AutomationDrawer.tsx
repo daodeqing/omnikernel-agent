@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
+  CalendarClock,
   Check,
   Code2,
   GitBranch,
   GitMerge,
+  Layers,
   ListTree,
   Play,
   Plus,
@@ -31,17 +33,28 @@ import type {
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { MemoMarkdown } from './MemoMarkdown';
+import { SchedulesPanel, SwarmPanel } from './Wave4AutomationPanels';
+
+export type AutoTab =
+  | 'worktrees'
+  | 'extensions'
+  | 'hooks'
+  | 'recipes'
+  | 'script'
+  | 'schedules'
+  | 'swarm';
 
 export interface AutomationDrawerProps {
   open: boolean;
+  initialTab?: AutoTab;
+  activeSpaceId?: string;
   activeSessionId: string;
   activeSession?: SessionInboxItem;
   onSessionWorktreeChanged?: () => Promise<void>;
+  onInboxChanged?: () => void;
   onClose: () => void;
   refreshSignal?: number;
 }
-
-type AutoTab = 'worktrees' | 'extensions' | 'hooks' | 'recipes' | 'script';
 
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '0 KB';
@@ -78,16 +91,25 @@ function coerceRecipeParams(
 
 export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
   open,
+  initialTab,
+  activeSpaceId = 'default-space',
   activeSessionId,
   activeSession,
   onSessionWorktreeChanged,
+  onInboxChanged,
   onClose,
   refreshSignal = 0,
 }) => {
   const { locale, t } = useI18n();
-  const [tab, setTab] = useState<AutoTab>('worktrees');
+  const [tab, setTab] = useState<AutoTab>(initialTab ?? 'worktrees');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open && initialTab) {
+      setTab(initialTab);
+    }
+  }, [open, initialTab]);
 
   // Worktrees
   const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
@@ -464,6 +486,16 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
       id: 'script',
       label: t.automation.tabScripts,
       icon: <Code2 className="w-3.5 h-3.5" strokeWidth={1.5} />,
+    },
+    {
+      id: 'schedules',
+      label: t.automation.tabSchedules,
+      icon: <CalendarClock className="w-3.5 h-3.5" strokeWidth={1.5} />,
+    },
+    {
+      id: 'swarm',
+      label: t.automation.tabSwarm,
+      icon: <Layers className="w-3.5 h-3.5" strokeWidth={1.5} />,
     },
   ];
 
@@ -1283,6 +1315,27 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {/* 6. Local Schedules */}
+          {tab === 'schedules' && (
+            <SchedulesPanel
+              spaceId={activeSpaceId}
+              sessionId={activeSessionId}
+              recipes={recipes}
+              refreshSignal={refreshSignal}
+              onInboxChanged={onInboxChanged}
+            />
+          )}
+
+          {/* 7. Read-Only Swarm */}
+          {tab === 'swarm' && (
+            <SwarmPanel
+              spaceId={activeSpaceId}
+              sessionId={activeSessionId}
+              refreshSignal={refreshSignal}
+              onPatchApplied={onSessionWorktreeChanged}
+            />
           )}
         </div>
       </div>

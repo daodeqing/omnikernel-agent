@@ -4,6 +4,7 @@ import os from 'node:os';
 import { WebSocket, WebSocketServer } from 'ws';
 import { type AppConfig, ensureDaemonToken, loadConfig } from '../config.js';
 import { AcpManager } from '../ecosystem/acp-adapter.js';
+import { ControlledBrowserManager } from '../ecosystem/browser-controller.js';
 import { DocumentService } from '../ecosystem/document-parser.js';
 import { LocalRagEngine } from '../ecosystem/local-rag.js';
 import { LspManager } from '../ecosystem/lsp-manager.js';
@@ -13,6 +14,7 @@ import { ExtensionManager } from '../extensions/extension-manager.js';
 import { GeneCatalog } from '../genes/gene-catalog.js';
 import { Orchestrator } from '../genes/orchestrator.js';
 import { ResearchEngine } from '../genes/research-engine.js';
+import { SwarmCoordinator } from '../genes/swarm-coordinator.js';
 import { AgentLoop } from '../harness/agent-loop.js';
 import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
@@ -20,6 +22,7 @@ import { ToolRegistry } from '../harness/tool-registry.js';
 import { GatewayPool, PLAYGROUND_BASE_URL } from '../providers/gateway-pool.js';
 import { RoleRequestService } from '../providers/role-request-service.js';
 import { RecipeEngine } from '../recipes/recipe-engine.js';
+import { LocalScheduler } from '../recipes/scheduler.js';
 import { HookManager } from '../runtime/hook-manager.js';
 import { OmarchyThemeWatcher } from '../runtime/omarchy-theme.js';
 import { PiiRedactor } from '../runtime/pii-redactor.js';
@@ -64,6 +67,7 @@ import { handleGatewayRoutes } from './routes/gateways.js';
 import { handleSandboxRoute, handleSnapshotRoute, handleStaticUi } from './routes/sandbox.js';
 import { handleSessionRoutes } from './routes/sessions.js';
 import { handleWave3Routes } from './routes/wave3.js';
+import { handleWave4Routes } from './routes/wave4.js';
 import { StreamBuffer } from './stream-buffer.js';
 import crypto from 'node:crypto';
 
@@ -344,6 +348,67 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   });
   const memoryService = new MemoryService({ db, emitEvent });
 
+  let boundPort = config.port;
+  let boundHost = config.host;
+  let isStarted = false;
+  let isStopped = false;
+
+  function resolveWorkspaceDir(sessionId?: string): string {
+    if (sessionId) {
+      const sess = db.getSession(sessionId);
+      if (sess) {
+        if (sess.worktree_path && fs.existsSync(sess.worktree_path)) {
+          return sess.worktree_path;
+        }
+        const space = db.getSpace(sess.space_id);
+        if (space?.workspace_path) {
+          return space.workspace_path;
+        }
+      }
+    }
+    return db.getSpace('default-space')?.workspace_path || config.workspaceDir;
+  }
+
+  const browserManager = new ControlledBrowserManager({
+    db,
+    safetyGuard,
+    piiRedactor,
+    roleRequestService,
+    coreExecutor,
+    dataDir: config.dataDir,
+    getDaemonPort: () => boundPort,
+    getDaemonToken: () => token,
+    emitEvent,
+  });
+  const swarmCoordinator = new SwarmCoordinator({
+    db,
+    agentLoop,
+    orchestrator,
+    roleRequestService,
+    coreExecutor,
+    emitEvent,
+  });
+  const localScheduler = new LocalScheduler({
+    db,
+    recipeEngine,
+    safetyGuard,
+    geneCatalog,
+    emitEvent,
+    resolveWorkspaceDir,
+  });
+
+  recipeEngine.setBrowserInspector(async (inspectInput) => {
+    if (!geneCatalog.isEnabled('controlled_browser')) {
+      return {
+        ok: false,
+        summary: 'Capability disabled: controlled_browser',
+        data: { code: 'CAPABILITY_DISABLED' },
+        error: 'Capability disabled: controlled_browser',
+      };
+    }
+    return browserManager.inspectUrlAcrossViewports(inspectInput);
+  });
+
   documentService.setOnDocumentDeleted((spaceId, documentId) => {
     memoryService.invalidateBySource(spaceId, 'document', documentId);
   });
@@ -381,26 +446,13 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   toolRegistry.setWebResearchClient(webResearchClient);
   toolRegistry.setResearchEngine(researchEngine);
   toolRegistry.setMemoryService(memoryService);
+  toolRegistry.setLocalScheduler(localScheduler);
+  toolRegistry.setSwarmCoordinator(swarmCoordinator);
+  toolRegistry.setBrowserManager(browserManager);
 
   agentLoop.setHookManager(hookManager);
   agentLoop.setExtensionHooks(extensionManager);
   agentLoop.setObjectStore(objectStore);
-
-  function resolveWorkspaceDir(sessionId?: string): string {
-    if (sessionId) {
-      const sess = db.getSession(sessionId);
-      if (sess) {
-        if (sess.worktree_path && fs.existsSync(sess.worktree_path)) {
-          return sess.worktree_path;
-        }
-        const space = db.getSpace(sess.space_id);
-        if (space?.workspace_path) {
-          return space.workspace_path;
-        }
-      }
-    }
-    return db.getSpace('default-space')?.workspace_path || config.workspaceDir;
-  }
 
   const omarchyWatcher = new OmarchyThemeWatcher(config.omarchyThemePath, (palette) => {
     emitEvent('*', 'theme.omarchy_updated', palette as unknown as Record<string, unknown>);
@@ -563,11 +615,6 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     return getAppSettings();
   }
 
-  let boundPort = config.port;
-  let boundHost = config.host;
-  let isStarted = false;
-  let isStopped = false;
-
   const routeCtx: DaemonRouteContext = {
     config,
     token,
@@ -602,6 +649,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     webResearchClient,
     researchEngine,
     memoryService,
+    localScheduler,
+    swarmCoordinator,
+    browserManager,
     emitEvent,
     resolveWorkspaceDir,
     getAppSettings,
@@ -643,6 +693,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
     if (await handleAttachmentRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave3Routes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleWave4Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleSessionRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleGatewayRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleAutomationRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
@@ -909,9 +960,17 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
           event.type === 'arena.started' ||
           event.type === 'arena.delta' ||
           event.type === 'arena.candidate_done';
+        const isGlobalWave4Event =
+          event.type === 'schedule.updated' ||
+          event.type === 'swarm.updated' ||
+          event.type === 'browser.updated' ||
+          event.type === 'browser.dsl.step' ||
+          event.type === 'browser.takeover' ||
+          event.type === 'browser.emergency_stopped';
         if (
           event.type === 'extension.reloaded' ||
           event.type === 'worktree.updated' ||
+          (isGlobalWave4Event && (!state.sessionId || event.sessionId === 'global')) ||
           (isArenaEvent && (!state.sessionId || event.sessionId === 'global'))
         ) {
           if (state.sessionId && event.sessionId === state.sessionId) {
@@ -1007,6 +1066,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (geneCatalog.isEnabled('omarchy_theme_sync')) {
       omarchyWatcher.start();
     }
+    if (geneCatalog.isEnabled('local_scheduler')) {
+      localScheduler.start();
+    }
     await extensionManager.reload({ workspaceDir: resolveWorkspaceDir() });
     isStarted = true;
     return { host: boundHost, port: boundPort, token };
@@ -1019,6 +1081,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     isStopped = true;
 
     omarchyWatcher.stop();
+    localScheduler.stop();
+    await swarmCoordinator.stopAll().catch(() => {});
+    await browserManager.shutdownAll().catch(() => {});
     await mcpClient.shutdownAll().catch(() => {});
     await acpManager.stopAll().catch(() => {});
     await lspManager.sleep().catch(() => {});
@@ -1097,6 +1162,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     lspManager,
     ragEngine,
     mcpClient,
+    localScheduler,
+    swarmCoordinator,
+    browserManager,
     start,
     stop,
   };

@@ -656,6 +656,14 @@ const KNOWN_SAFE_BUILTIN_LAZY_TOOLS = new Set([
   'document_find',
   'document_read',
   'result_read',
+  'schedule_list',
+  'schedule_create',
+  'swarm_run',
+  'swarm_status',
+  'browser_start',
+  'browser_inspect',
+  'browser_action',
+  'browser_stream_dsl',
 ]);
 
 const MUTATING_MCP_TOOL_RE =
@@ -1236,6 +1244,50 @@ export class SafetyGuard {
       };
     }
 
+    // Wave 4: Hard-forbid arbitrary browser script execution and arbitrary local file access
+    if (
+      toolName === 'browser.evaluate' ||
+      toolName === 'browser.run_script' ||
+      toolName === 'browser.file_access' ||
+      toolName === 'browser.upload_file' ||
+      toolName === 'browser.download'
+    ) {
+      return {
+        allowed: false,
+        requiresApproval: true,
+        action: toolName,
+        riskLevel: 'high',
+        normalizedTarget: String(args.url ?? args.path ?? toolName),
+        riskReason: `Forbidden browser capability blocked by policy: ${toolName}`,
+      };
+    }
+
+    // Wave 4 + Freefall safety: External browser submit/write actions ALWAYS pause for explicit human approval (never auto-send)
+    if (toolName === 'browser.submit') {
+      return {
+        allowed: false,
+        requiresApproval: true,
+        action: 'browser.submit',
+        riskLevel: 'high',
+        normalizedTarget: String(args.url ?? args.refId ?? 'browser.submit'),
+        riskReason: `External browser submission requires explicit human approval (countdown auto-send forbidden): ${String(args.label ?? args.refId ?? 'submit')}`,
+      };
+    }
+
+    if (toolName === 'schedule_unattended_run') {
+      return {
+        allowed: false,
+        requiresApproval: true,
+        action: 'schedule_unattended_run',
+        riskLevel: 'high',
+        normalizedTarget: String(args.recipeId ?? args.scheduleId ?? 'schedule'),
+        riskReason: String(
+          args.reason ||
+            'Scheduled template changed or has side effects; requires explicit human review before running',
+        ),
+      };
+    }
+
     // Explicit approval flag on tool definition
     if (options?.requiresApproval) {
       return {
@@ -1265,7 +1317,12 @@ export class SafetyGuard {
 
     if (typeof args.url === 'string' && args.url.trim()) {
       const netErr = isBlockedNetworkUrl(args.url.trim());
-      if (netErr && toolName !== 'capture_screenshot') {
+      if (
+        netErr &&
+        toolName !== 'capture_screenshot' &&
+        toolName !== 'browser_start' &&
+        toolName !== 'browser_inspect'
+      ) {
         return {
           allowed: false,
           requiresApproval: true,

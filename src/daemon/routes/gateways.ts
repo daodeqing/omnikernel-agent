@@ -310,6 +310,16 @@ export async function handleGatewayRoutes(
         }
       } else if (geneId === 'pii_redactor') {
         ctx.saveAppSettings({ piiRedaction: body.enabled });
+      } else if (geneId === 'local_scheduler') {
+        if (body.enabled) {
+          ctx.localScheduler.start();
+        } else {
+          ctx.localScheduler.stop();
+        }
+      } else if (geneId === 'controlled_browser' && !body.enabled) {
+        await ctx.browserManager.shutdownAll().catch(() => {});
+      } else if (geneId === 'swarm_readonly' && !body.enabled) {
+        await ctx.swarmCoordinator.stopAll().catch(() => {});
       }
     }
     if (body.config && typeof body.config === 'object' && !Array.isArray(body.config)) {

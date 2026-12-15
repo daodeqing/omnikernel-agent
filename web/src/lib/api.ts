@@ -9,6 +9,13 @@ import type {
   ArtifactRecord,
   AttachmentInput,
   BootstrapPayload,
+  BrowserActionKind,
+  BrowserAdapterMode,
+  BrowserDslStreamResult,
+  BrowserElementRef,
+  BrowserEvidenceRecord,
+  BrowserPageSnapshot,
+  BrowserSessionView,
   CheckpointRecord,
   CitationRecord,
   ColdStartBreakdown,
@@ -28,6 +35,7 @@ import type {
   GrillSessionState,
   HandoffDraft,
   HookDefinition,
+  InboxReviewItem,
   LspDiagnostic,
   LspStatus,
   McpServerRecord,
@@ -51,6 +59,11 @@ import type {
   RecipeSummary,
   ResearchRunView,
   ResolvedCitationView,
+  ScheduleExecutionRecord,
+  ScheduleKind,
+  ScheduleMisfirePolicy,
+  ScheduleOccurrencePreview,
+  ScheduleView,
   ScriptRunResult,
   SendMode,
   SessionInboxItem,
@@ -59,6 +72,9 @@ import type {
   SkillRootConfig,
   SkillScanRejection,
   SpaceRecord,
+  SwarmCandidatePatchRecord,
+  SwarmRunRecord,
+  SwarmRunView,
   UiMode,
   UploadSessionRecord,
   WebFetchOutcome,
@@ -1728,6 +1744,353 @@ export const api = {
     return requestJson(`/api/memories/${encodeURIComponent(memoryId)}/forget`, {
       method: 'POST',
       body: JSON.stringify({ spaceId, blockSourceRecreation }),
+    });
+  },
+
+  // --- Wave 4: Local Scheduler, Read-Only /swarm, Isolated Controlled Browser ---
+
+  listSchedules(opts?: { spaceId?: string }): Promise<{
+    enabled: boolean;
+    schedules: ScheduleView[];
+  }> {
+    const qs = new URLSearchParams();
+    if (opts?.spaceId) qs.set('spaceId', opts.spaceId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/schedules${suffix}`);
+  },
+
+  previewSchedule(input: {
+    scheduleKind: ScheduleKind;
+    timezone: string;
+    onceLocalIso?: string | null;
+    dailyTime?: string | null;
+    expiresAt?: number | null;
+    fromUtcMs?: number;
+    count?: number;
+  }): Promise<{
+    scheduleKind: ScheduleKind;
+    timezone: string;
+    nextOccurrences: ScheduleOccurrencePreview[];
+  }> {
+    return requestJson('/api/schedules/preview', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  createSchedule(input: {
+    spaceId: string;
+    sessionId?: string | null;
+    name: string;
+    recipeId: string;
+    params?: Record<string, unknown>;
+    scheduleKind: ScheduleKind;
+    timezone: string;
+    onceLocalIso?: string | null;
+    dailyTime?: string | null;
+    misfirePolicy?: ScheduleMisfirePolicy;
+    expiresAt?: number | null;
+    approveReadOnly?: boolean;
+  }): Promise<{ schedule: ScheduleView }> {
+    return requestJson('/api/schedules', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  approveScheduleTemplate(scheduleId: string): Promise<{ schedule: ScheduleView }> {
+    return requestJson(`/api/schedules/${encodeURIComponent(scheduleId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  updateSchedule(
+    scheduleId: string,
+    patch: {
+      paused?: boolean;
+      misfirePolicy?: ScheduleMisfirePolicy;
+      expiresAt?: number | null;
+      name?: string;
+    },
+  ): Promise<{ schedule: ScheduleView }> {
+    return requestJson(`/api/schedules/${encodeURIComponent(scheduleId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteSchedule(scheduleId: string): Promise<{ deleted: boolean }> {
+    return requestJson(`/api/schedules/${encodeURIComponent(scheduleId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  tickSchedules(nowMs?: number): Promise<{
+    schedulerInstanceId: string;
+    nowMs: number;
+    checkedCount: number;
+    executedCount: number;
+    skippedMisfireCount: number;
+    awaitingApprovalCount: number;
+    raceLostCount: number;
+    executions: ScheduleExecutionRecord[];
+  }> {
+    return requestJson('/api/schedules/tick', {
+      method: 'POST',
+      body: JSON.stringify(nowMs !== undefined ? { nowMs } : {}),
+    });
+  },
+
+  listInboxReviews(spaceId?: string): Promise<{ items: InboxReviewItem[] }> {
+    const q = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : '';
+    return requestJson(`/api/schedules/inbox${q}`);
+  },
+
+  ackScheduleExecution(executionId: string): Promise<{ execution: ScheduleExecutionRecord }> {
+    return requestJson(
+      `/api/schedules/executions/${encodeURIComponent(executionId)}/ack`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+  },
+
+  listSwarmRuns(opts?: { spaceId?: string; sessionId?: string; limit?: number }): Promise<{
+    enabled: boolean;
+    swarms: SwarmRunRecord[];
+    activeWorkers: number;
+  }> {
+    const qs = new URLSearchParams();
+    if (opts?.spaceId) qs.set('spaceId', opts.spaceId);
+    if (opts?.sessionId) qs.set('sessionId', opts.sessionId);
+    if (opts?.limit) qs.set('limit', String(opts.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/swarm${suffix}`);
+  },
+
+  startSwarm(input: {
+    sessionId: string;
+    spaceId?: string;
+    goal: string;
+    tasks?: Array<{ title: string; prompt: string; allowedTools?: string[] }>;
+    depth?: number;
+    maxConcurrency?: number;
+    maxTurnsPerAgent?: number;
+    budgetMicroUsd?: number;
+    deadlineMs?: number;
+    waitForCompletion?: boolean;
+  }): Promise<SwarmRunView> {
+    return requestJson('/api/swarm', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getSwarm(swarmId: string): Promise<SwarmRunView> {
+    return requestJson(`/api/swarm/${encodeURIComponent(swarmId)}`);
+  },
+
+  cancelSwarm(swarmId: string, reason?: string): Promise<SwarmRunView> {
+    return requestJson(`/api/swarm/${encodeURIComponent(swarmId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    });
+  },
+
+  applySwarmPatch(patchId: string): Promise<{
+    ok: boolean;
+    patch?: SwarmCandidatePatchRecord;
+    checkpointId?: string;
+    error?: string;
+  }> {
+    return requestJson(`/api/swarm/patches/${encodeURIComponent(patchId)}/apply`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  rejectSwarmPatch(patchId: string): Promise<{ patch: SwarmCandidatePatchRecord }> {
+    return requestJson(`/api/swarm/patches/${encodeURIComponent(patchId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  getBrowserCapabilities(): Promise<{
+    enabled: boolean;
+    available: boolean;
+    adapterMode: BrowserAdapterMode;
+    executablePath?: string | null;
+    reason?: string;
+  }> {
+    return requestJson('/api/browser/capabilities');
+  },
+
+  listBrowserSessions(sessionId?: string): Promise<{
+    enabled: boolean;
+    sessions: BrowserSessionView[];
+  }> {
+    const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    return requestJson(`/api/browser/sessions${q}`);
+  },
+
+  startBrowserSession(input: {
+    sessionId: string;
+    spaceId?: string;
+    url: string;
+    allowedOrigins?: string[];
+    authorizedActions?: BrowserActionKind[];
+    viewport?: { width: number; height: number };
+  }): Promise<{
+    ok: boolean;
+    session?: BrowserSessionView;
+    snapshot?: BrowserPageSnapshot;
+    code?: string;
+    error?: string;
+  }> {
+    return requestJson('/api/browser/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  inspectBrowserSession(browserSessionId: string): Promise<{
+    session: BrowserSessionView;
+    snapshot: BrowserPageSnapshot;
+  }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/inspect`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  pickBrowserElement(
+    browserSessionId: string,
+    query: { refId?: string; role?: string; name?: string; x?: number; y?: number },
+  ): Promise<{
+    ok: boolean;
+    code?: string;
+    pickedElement?: BrowserElementRef;
+    candidates?: BrowserElementRef[];
+    snapshot?: BrowserPageSnapshot;
+    error?: string;
+  }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/pick`, {
+      method: 'POST',
+      body: JSON.stringify(query),
+    });
+  },
+
+  executeBrowserAction(
+    browserSessionId: string,
+    input: {
+      action: BrowserActionKind;
+      url?: string;
+      refId?: string;
+      docVersion?: number;
+      tabId?: string;
+      frameId?: string;
+      text?: string;
+      key?: string;
+      direction?: 'up' | 'down' | 'left' | 'right';
+      pixels?: number;
+      useFastDecisionModel?: boolean;
+    },
+  ): Promise<{
+    ok: boolean;
+    code?: string;
+    approvalId?: string;
+    error?: string;
+    session?: BrowserSessionView;
+  }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/action`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  streamBrowserDsl(
+    browserSessionId: string,
+    input: {
+      dslLines?: string[];
+      prompt?: string;
+      chunkDelayMs?: number;
+      useFastDecisionModel?: boolean;
+      refreshRefsBetweenLines?: boolean;
+    },
+  ): Promise<BrowserDslStreamResult & { session?: BrowserSessionView }> {
+    return requestJson(
+      `/api/browser/sessions/${encodeURIComponent(browserSessionId)}/stream-dsl`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  browserTakeover(
+    browserSessionId: string,
+    reason: 'manual' | 'human_input_detected' | 'credential_input' = 'manual',
+  ): Promise<{ session: BrowserSessionView }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/takeover`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+
+  browserHumanInput(
+    browserSessionId: string,
+    kind: 'click' | 'keydown' | 'type' = 'click',
+    isCredentialField = false,
+  ): Promise<{ session: BrowserSessionView }> {
+    return requestJson(
+      `/api/browser/sessions/${encodeURIComponent(browserSessionId)}/human-input`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ kind, isCredentialField }),
+      },
+    );
+  },
+
+  browserHandback(browserSessionId: string): Promise<{
+    session: BrowserSessionView;
+    snapshot?: BrowserPageSnapshot;
+  }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/handback`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  browserEmergencyStop(
+    browserSessionId: string,
+    reason = 'double_esc',
+  ): Promise<{ session: BrowserSessionView }> {
+    return requestJson(
+      `/api/browser/sessions/${encodeURIComponent(browserSessionId)}/emergency-stop`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      },
+    );
+  },
+
+  browserApplyEdit(
+    browserSessionId: string,
+    input: { filePath: string; content: string; confirmed: boolean },
+  ): Promise<{ ok: boolean; checkpointId?: string; approvalId?: string; error?: string }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/apply-edit`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listBrowserEvidence(browserSessionId: string): Promise<{ evidence: BrowserEvidenceRecord[] }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/evidence`);
+  },
+
+  closeBrowserSession(browserSessionId: string): Promise<{ closed: boolean }> {
+    return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}`, {
+      method: 'DELETE',
     });
   },
 };

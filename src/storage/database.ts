@@ -8,6 +8,7 @@ import type {
   ArtifactCategory,
   ArtifactRecord,
   BlobRecord,
+  BrowserEvidenceRecord,
   CheckpointRecord,
   CitationRecord,
   CostHoldRecord,
@@ -30,9 +31,15 @@ import type {
   MemorySourceType,
   MemoryStatus,
   MessageAttachmentRecord,
+  ModelRole,
   PermissionMode,
   ResearchRunRecord,
   ResearchRunStatus,
+  ScheduleExecutionRecord,
+  ScheduleExecutionStatus,
+  ScheduleKind,
+  ScheduleMisfirePolicy,
+  ScheduleRecord,
   SessionInboxItem,
   SessionRecord,
   SessionStatus,
@@ -40,6 +47,12 @@ import type {
   SkillScope,
   SkillTrustRecord,
   SpaceRecord,
+  SwarmCandidatePatchRecord,
+  SwarmPatchStatus,
+  SwarmRunRecord,
+  SwarmStatus,
+  SwarmTaskRecord,
+  SwarmTaskStatus,
   ToolOutputObjectRecord,
   UiMode,
   UploadSessionRecord,
@@ -863,6 +876,154 @@ export class OmniDatabase {
           deleted_at INTEGER NOT NULL,
           PRIMARY KEY (space_id, source_type, source_id)
         );
+      `);
+    });
+
+    // Migration 5 (Wave 4): Local Scheduler, Read-Only /swarm Coordination, and Isolated Browser Evidence
+    runMigration(5, 'wave4_scheduler_swarm_browser', () => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS schedules (
+          schedule_id TEXT PRIMARY KEY,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          session_id TEXT,
+          actor_id TEXT NOT NULL DEFAULT 'local-master',
+          name TEXT NOT NULL,
+          recipe_id TEXT NOT NULL,
+          params_json TEXT NOT NULL DEFAULT '{}',
+          template_hash TEXT NOT NULL,
+          approved_template_hash TEXT,
+          approved_by TEXT,
+          approved_at INTEGER,
+          schedule_kind TEXT NOT NULL DEFAULT 'daily',
+          timezone TEXT NOT NULL DEFAULT 'UTC',
+          once_local_iso TEXT,
+          daily_time TEXT,
+          misfire_policy TEXT NOT NULL DEFAULT 'skip',
+          paused INTEGER NOT NULL DEFAULT 0,
+          expires_at INTEGER,
+          next_run_utc INTEGER,
+          next_local_slot_key TEXT,
+          last_run_utc INTEGER,
+          missed_count INTEGER NOT NULL DEFAULT 0,
+          version INTEGER NOT NULL DEFAULT 1,
+          lease_owner TEXT,
+          lease_expires_at INTEGER,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(paused, next_run_utc);
+        CREATE INDEX IF NOT EXISTS idx_schedules_space ON schedules(space_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS schedule_executions (
+          execution_id TEXT PRIMARY KEY,
+          schedule_id TEXT NOT NULL REFERENCES schedules(schedule_id) ON DELETE CASCADE,
+          scheduled_for_utc INTEGER NOT NULL,
+          local_slot_key TEXT NOT NULL,
+          run_id TEXT,
+          status TEXT NOT NULL DEFAULT 'claimed',
+          approval_id TEXT,
+          summary TEXT,
+          result_json TEXT,
+          missed_slots INTEGER NOT NULL DEFAULT 0,
+          inbox_acknowledged INTEGER NOT NULL DEFAULT 0,
+          scheduler_instance_id TEXT NOT NULL,
+          lease_owner TEXT,
+          lease_expires_at INTEGER,
+          version INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          UNIQUE(schedule_id, scheduled_for_utc),
+          UNIQUE(schedule_id, local_slot_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_sched_exec_sched ON schedule_executions(schedule_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_sched_exec_inbox ON schedule_executions(inbox_acknowledged, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS swarm_runs (
+          swarm_id TEXT PRIMARY KEY,
+          parent_run_id TEXT NOT NULL,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          actor_id TEXT NOT NULL DEFAULT 'local-master',
+          goal TEXT NOT NULL,
+          depth INTEGER NOT NULL DEFAULT 1,
+          max_concurrency INTEGER NOT NULL DEFAULT 2,
+          max_turns_per_agent INTEGER NOT NULL DEFAULT 6,
+          budget_micro_usd INTEGER NOT NULL,
+          spent_micro_usd INTEGER NOT NULL DEFAULT 0,
+          held_micro_usd INTEGER NOT NULL DEFAULT 0,
+          deadline_at INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'running',
+          cancel_requested INTEGER NOT NULL DEFAULT 0,
+          summary_json TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_swarm_runs_session ON swarm_runs(session_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS swarm_tasks (
+          task_id TEXT PRIMARY KEY,
+          swarm_id TEXT NOT NULL REFERENCES swarm_runs(swarm_id) ON DELETE CASCADE,
+          child_session_id TEXT,
+          title TEXT NOT NULL,
+          prompt TEXT NOT NULL,
+          depends_on_json TEXT NOT NULL DEFAULT '[]',
+          model_role TEXT NOT NULL DEFAULT 'executor',
+          model_id TEXT,
+          gateway_id TEXT,
+          allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+          input_refs_json TEXT NOT NULL DEFAULT '[]',
+          max_turns INTEGER NOT NULL DEFAULT 6,
+          deadline_at INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          lease_owner TEXT,
+          lease_expires_at INTEGER,
+          version INTEGER NOT NULL DEFAULT 1,
+          turns_used INTEGER NOT NULL DEFAULT 0,
+          spent_micro_usd INTEGER NOT NULL DEFAULT 0,
+          result_json TEXT,
+          error_message TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_swarm_tasks_swarm ON swarm_tasks(swarm_id, status);
+
+        CREATE TABLE IF NOT EXISTS swarm_candidate_patches (
+          patch_id TEXT PRIMARY KEY,
+          swarm_id TEXT NOT NULL REFERENCES swarm_runs(swarm_id) ON DELETE CASCADE,
+          task_id TEXT NOT NULL REFERENCES swarm_tasks(task_id) ON DELETE CASCADE,
+          session_id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          file_path TEXT NOT NULL,
+          unified_diff TEXT NOT NULL,
+          proposed_content TEXT,
+          rationale TEXT,
+          status TEXT NOT NULL DEFAULT 'pending_review',
+          checkpoint_id TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_swarm_patches_swarm ON swarm_candidate_patches(swarm_id, status);
+
+        CREATE TABLE IF NOT EXISTS browser_evidence (
+          evidence_id TEXT PRIMARY KEY,
+          browser_session_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          action_kind TEXT NOT NULL,
+          phase TEXT NOT NULL,
+          url TEXT NOT NULL,
+          tab_id TEXT NOT NULL,
+          frame_id TEXT NOT NULL,
+          doc_version INTEGER NOT NULL,
+          viewport_width INTEGER NOT NULL,
+          viewport_height INTEGER NOT NULL,
+          dom_summary_json TEXT NOT NULL DEFAULT '{}',
+          screenshot_path TEXT,
+          screenshot_suppressed INTEGER NOT NULL DEFAULT 0,
+          suppression_reason TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_browser_evidence_sess ON browser_evidence(browser_session_id, created_at DESC);
       `);
     });
   }
@@ -1810,7 +1971,7 @@ export class OmniDatabase {
   createDurableRun(input: {
     runId?: string;
     parentRunId?: string | null;
-    kind?: 'recipe' | 'chat' | 'replay' | 'grill' | 'research';
+    kind?: DurableRunRecord['kind'];
     recipeId?: string | null;
     recipeVersion?: string | null;
     sessionId?: string | null;
@@ -2001,7 +2162,7 @@ export class OmniDatabase {
       stepId: string;
       attempt?: number;
       title: string;
-      kind: 'model' | 'shell' | 'program' | 'approval' | 'wait';
+      kind: DurableRunStepRecord['kind'];
       sideEffectClass: SideEffectClass;
       status: DurableStepStatus;
       modelRole?: string | null;
@@ -3423,6 +3584,1115 @@ export class OmniDatabase {
       )
       .run(now, spaceId, sourceType, sourceId);
     return Number(res.changes ?? 0);
+  }
+
+  // --- Wave 4: Local Schedules & Atomic Slot Claiming ---
+
+  private mapScheduleRow(row: SqlRow): ScheduleRecord {
+    return {
+      schedule_id: asString(row.schedule_id),
+      space_id: asString(row.space_id),
+      session_id: asNullableString(row.session_id),
+      actor_id: asString(row.actor_id, 'local-master'),
+      name: asString(row.name),
+      recipe_id: asString(row.recipe_id),
+      params_json: asString(row.params_json, '{}'),
+      template_hash: asString(row.template_hash),
+      approved_template_hash: asNullableString(row.approved_template_hash),
+      approved_by: asNullableString(row.approved_by),
+      approved_at: asNullableNumber(row.approved_at),
+      schedule_kind: asString(row.schedule_kind, 'daily') as ScheduleKind,
+      timezone: asString(row.timezone, 'UTC'),
+      once_local_iso: asNullableString(row.once_local_iso),
+      daily_time: asNullableString(row.daily_time),
+      misfire_policy: asString(row.misfire_policy, 'skip') as ScheduleMisfirePolicy,
+      paused: asNumber(row.paused, 0),
+      expires_at: asNullableNumber(row.expires_at),
+      next_run_utc: asNullableNumber(row.next_run_utc),
+      next_local_slot_key: asNullableString(row.next_local_slot_key),
+      last_run_utc: asNullableNumber(row.last_run_utc),
+      missed_count: asNumber(row.missed_count, 0),
+      version: asNumber(row.version, 1),
+      lease_owner: asNullableString(row.lease_owner),
+      lease_expires_at: asNullableNumber(row.lease_expires_at),
+      created_at: asNumber(row.created_at),
+      updated_at: asNumber(row.updated_at),
+    };
+  }
+
+  private mapScheduleExecutionRow(row: SqlRow): ScheduleExecutionRecord {
+    return {
+      execution_id: asString(row.execution_id),
+      schedule_id: asString(row.schedule_id),
+      scheduled_for_utc: asNumber(row.scheduled_for_utc),
+      local_slot_key: asString(row.local_slot_key),
+      run_id: asNullableString(row.run_id),
+      status: asString(row.status, 'claimed') as ScheduleExecutionStatus,
+      approval_id: asNullableString(row.approval_id),
+      summary: asNullableString(row.summary),
+      result_json: asNullableString(row.result_json),
+      missed_slots: asNumber(row.missed_slots, 0),
+      inbox_acknowledged: asNumber(row.inbox_acknowledged, 0),
+      scheduler_instance_id: asString(row.scheduler_instance_id),
+      lease_owner: asNullableString(row.lease_owner),
+      lease_expires_at: asNullableNumber(row.lease_expires_at),
+      version: asNumber(row.version, 1),
+      created_at: asNumber(row.created_at),
+      updated_at: asNumber(row.updated_at),
+    };
+  }
+
+  createSchedule(input: {
+    scheduleId?: string;
+    spaceId: string;
+    sessionId?: string | null;
+    actorId?: string;
+    name: string;
+    recipeId: string;
+    paramsJson?: string;
+    templateHash: string;
+    approvedTemplateHash?: string | null;
+    approvedBy?: string | null;
+    approvedAt?: number | null;
+    scheduleKind: ScheduleKind;
+    timezone: string;
+    onceLocalIso?: string | null;
+    dailyTime?: string | null;
+    misfirePolicy?: ScheduleMisfirePolicy;
+    paused?: boolean;
+    expiresAt?: number | null;
+    nextRunUtc: number | null;
+    nextLocalSlotKey: string | null;
+    nowMs?: number;
+  }): ScheduleRecord {
+    const id = input.scheduleId?.trim() || `sched_${crypto.randomUUID().slice(0, 12)}`;
+    const now = input.nowMs ?? Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO schedules (
+           schedule_id, space_id, session_id, actor_id, name, recipe_id, params_json,
+           template_hash, approved_template_hash, approved_by, approved_at,
+           schedule_kind, timezone, once_local_iso, daily_time, misfire_policy,
+           paused, expires_at, next_run_utc, next_local_slot_key, last_run_utc,
+           missed_count, version, lease_owner, lease_expires_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 1, NULL, NULL, ?, ?)`,
+      )
+      .run(
+        id,
+        input.spaceId,
+        input.sessionId ?? null,
+        input.actorId ?? 'local-master',
+        input.name,
+        input.recipeId,
+        input.paramsJson ?? '{}',
+        input.templateHash,
+        input.approvedTemplateHash ?? null,
+        input.approvedBy ?? null,
+        input.approvedAt ?? null,
+        input.scheduleKind,
+        input.timezone,
+        input.onceLocalIso ?? null,
+        input.dailyTime ?? null,
+        input.misfirePolicy ?? 'skip',
+        input.paused ? 1 : 0,
+        input.expiresAt ?? null,
+        input.nextRunUtc,
+        input.nextLocalSlotKey,
+        now,
+        now,
+      );
+    return this.getSchedule(id)!;
+  }
+
+  getSchedule(scheduleId: string): ScheduleRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM schedules WHERE schedule_id = ?')
+      .get(scheduleId) as SqlRow | undefined;
+    return row ? this.mapScheduleRow(row) : undefined;
+  }
+
+  listSchedules(spaceId?: string): ScheduleRecord[] {
+    const rows = (
+      spaceId
+        ? this.db
+            .prepare('SELECT * FROM schedules WHERE space_id = ? ORDER BY created_at DESC')
+            .all(spaceId)
+        : this.db.prepare('SELECT * FROM schedules ORDER BY created_at DESC').all()
+    ) as SqlRow[];
+    return rows.map((r) => this.mapScheduleRow(r));
+  }
+
+  updateSchedule(
+    scheduleId: string,
+    patch: {
+      name?: string;
+      paused?: boolean;
+      misfirePolicy?: ScheduleMisfirePolicy;
+      expiresAt?: number | null;
+      templateHash?: string;
+      approvedTemplateHash?: string | null;
+      approvedBy?: string | null;
+      approvedAt?: number | null;
+      nextRunUtc?: number | null;
+      nextLocalSlotKey?: string | null;
+      missedCount?: number;
+      nowMs?: number;
+    },
+  ): ScheduleRecord | undefined {
+    const cur = this.getSchedule(scheduleId);
+    if (!cur) return undefined;
+    const now = patch.nowMs ?? Date.now();
+    this.db
+      .prepare(
+        `UPDATE schedules
+         SET name = ?, paused = ?, misfire_policy = ?, expires_at = ?,
+             template_hash = ?, approved_template_hash = ?, approved_by = ?, approved_at = ?,
+             next_run_utc = ?, next_local_slot_key = ?, missed_count = ?,
+             version = version + 1, updated_at = ?
+         WHERE schedule_id = ?`,
+      )
+      .run(
+        patch.name ?? cur.name,
+        patch.paused !== undefined ? (patch.paused ? 1 : 0) : cur.paused,
+        patch.misfirePolicy ?? cur.misfire_policy,
+        patch.expiresAt !== undefined ? patch.expiresAt : cur.expires_at,
+        patch.templateHash ?? cur.template_hash,
+        patch.approvedTemplateHash !== undefined
+          ? patch.approvedTemplateHash
+          : cur.approved_template_hash,
+        patch.approvedBy !== undefined ? patch.approvedBy : cur.approved_by,
+        patch.approvedAt !== undefined ? patch.approvedAt : cur.approved_at,
+        patch.nextRunUtc !== undefined ? patch.nextRunUtc : cur.next_run_utc,
+        patch.nextLocalSlotKey !== undefined ? patch.nextLocalSlotKey : cur.next_local_slot_key,
+        patch.missedCount !== undefined ? patch.missedCount : cur.missed_count,
+        now,
+        scheduleId,
+      );
+    return this.getSchedule(scheduleId);
+  }
+
+  deleteSchedule(scheduleId: string): boolean {
+    const res = this.db.prepare('DELETE FROM schedules WHERE schedule_id = ?').run(scheduleId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  hasScheduleExecutionForSlot(
+    scheduleId: string,
+    scheduledForUtc: number,
+    localSlotKey: string,
+  ): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS found FROM schedule_executions
+         WHERE schedule_id = ? AND (scheduled_for_utc = ? OR local_slot_key = ?)
+         LIMIT 1`,
+      )
+      .get(scheduleId, scheduledForUtc, localSlotKey) as SqlRow | undefined;
+    return Boolean(row);
+  }
+
+  /**
+   * Atomically claims a schedule slot inside a SQLite BEGIN IMMEDIATE transaction.
+   * Prevents duplicate triggers across concurrent scheduler instances via optimistic
+   * version + lease + UNIQUE(schedule_id, scheduled_for_utc) + UNIQUE(schedule_id, local_slot_key).
+   */
+  claimScheduleSlotAtomic(input: {
+    scheduleId: string;
+    expectedVersion: number;
+    schedulerInstanceId: string;
+    scheduledForUtc: number;
+    localSlotKey: string;
+    nextRunUtc: number | null;
+    nextLocalSlotKey: string | null;
+    addedMissedCount: number;
+    missedSlotsInBatch: number;
+    leaseMs: number;
+    nowMs: number;
+    skipOnly?: boolean;
+  }): { claimed: boolean; execution?: ScheduleExecutionRecord; schedule?: ScheduleRecord } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT * FROM schedules WHERE schedule_id = ?')
+        .get(input.scheduleId) as SqlRow | undefined;
+      if (!row) {
+        this.db.exec('ROLLBACK');
+        return { claimed: false };
+      }
+      const sched = this.mapScheduleRow(row);
+      if (sched.paused === 1) {
+        this.db.exec('ROLLBACK');
+        return { claimed: false };
+      }
+      if (sched.version !== input.expectedVersion) {
+        this.db.exec('ROLLBACK');
+        return { claimed: false };
+      }
+      if (
+        sched.lease_owner &&
+        sched.lease_owner !== input.schedulerInstanceId &&
+        sched.lease_expires_at !== null &&
+        sched.lease_expires_at > input.nowMs
+      ) {
+        this.db.exec('ROLLBACK');
+        return { claimed: false };
+      }
+
+      const upd = this.db
+        .prepare(
+          `UPDATE schedules
+           SET next_run_utc = ?,
+               next_local_slot_key = ?,
+               last_run_utc = ?,
+               missed_count = missed_count + ?,
+               version = version + 1,
+               lease_owner = ?,
+               lease_expires_at = ?,
+               updated_at = ?
+           WHERE schedule_id = ? AND version = ?`,
+        )
+        .run(
+          input.nextRunUtc,
+          input.nextLocalSlotKey,
+          input.skipOnly ? sched.last_run_utc : input.scheduledForUtc,
+          Math.max(0, Math.floor(input.addedMissedCount)),
+          input.schedulerInstanceId,
+          input.nowMs + Math.max(1000, input.leaseMs),
+          input.nowMs,
+          input.scheduleId,
+          input.expectedVersion,
+        );
+
+      if (Number(upd.changes ?? 0) !== 1) {
+        this.db.exec('ROLLBACK');
+        return { claimed: false };
+      }
+
+      if (input.skipOnly) {
+        this.db.exec('COMMIT');
+        return { claimed: true, schedule: this.getSchedule(input.scheduleId) };
+      }
+
+      const execId = `sexec_${crypto.randomUUID().slice(0, 12)}`;
+      const ins = this.db
+        .prepare(
+          `INSERT OR IGNORE INTO schedule_executions (
+             execution_id, schedule_id, scheduled_for_utc, local_slot_key, run_id, status,
+             approval_id, summary, result_json, missed_slots, inbox_acknowledged,
+             scheduler_instance_id, lease_owner, lease_expires_at, version, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, NULL, 'claimed', NULL, NULL, NULL, ?, 0, ?, ?, ?, 1, ?, ?)`,
+        )
+        .run(
+          execId,
+          input.scheduleId,
+          input.scheduledForUtc,
+          input.localSlotKey,
+          Math.max(0, Math.floor(input.missedSlotsInBatch)),
+          input.schedulerInstanceId,
+          input.schedulerInstanceId,
+          input.nowMs + Math.max(1000, input.leaseMs),
+          input.nowMs,
+          input.nowMs,
+        );
+
+      if (Number(ins.changes ?? 0) !== 1) {
+        this.db.exec('ROLLBACK');
+        return { claimed: false };
+      }
+
+      this.db.exec('COMMIT');
+      return {
+        claimed: true,
+        execution: this.getScheduleExecution(execId),
+        schedule: this.getSchedule(input.scheduleId),
+      };
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw error;
+    }
+  }
+
+  getScheduleExecution(executionId: string): ScheduleExecutionRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM schedule_executions WHERE execution_id = ?')
+      .get(executionId) as SqlRow | undefined;
+    return row ? this.mapScheduleExecutionRow(row) : undefined;
+  }
+
+  listScheduleExecutions(opts?: {
+    scheduleId?: string;
+    unacknowledgedOnly?: boolean;
+    limit?: number;
+  }): ScheduleExecutionRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts?.scheduleId) {
+      clauses.push('schedule_id = ?');
+      params.push(opts.scheduleId);
+    }
+    if (opts?.unacknowledgedOnly) {
+      clauses.push('inbox_acknowledged = 0');
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.min(Math.max(Math.floor(opts?.limit ?? 50), 1), 500);
+    params.push(limit);
+    const rows = this.db
+      .prepare(`SELECT * FROM schedule_executions ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params) as SqlRow[];
+    return rows.map((r) => this.mapScheduleExecutionRow(r));
+  }
+
+  updateScheduleExecution(
+    executionId: string,
+    patch: {
+      status?: ScheduleExecutionStatus;
+      runId?: string | null;
+      approvalId?: string | null;
+      summary?: string | null;
+      resultJson?: string | null;
+      inboxAcknowledged?: boolean;
+      releaseScheduleLease?: boolean;
+      nowMs?: number;
+    },
+  ): ScheduleExecutionRecord | undefined {
+    const cur = this.getScheduleExecution(executionId);
+    if (!cur) return undefined;
+    const now = patch.nowMs ?? Date.now();
+    this.db
+      .prepare(
+        `UPDATE schedule_executions
+         SET status = ?, run_id = ?, approval_id = ?, summary = ?, result_json = ?,
+             inbox_acknowledged = ?, lease_owner = NULL, lease_expires_at = NULL,
+             version = version + 1, updated_at = ?
+         WHERE execution_id = ?`,
+      )
+      .run(
+        patch.status ?? cur.status,
+        patch.runId !== undefined ? patch.runId : cur.run_id,
+        patch.approvalId !== undefined ? patch.approvalId : cur.approval_id,
+        patch.summary !== undefined ? patch.summary : cur.summary,
+        patch.resultJson !== undefined ? patch.resultJson : cur.result_json,
+        patch.inboxAcknowledged !== undefined
+          ? patch.inboxAcknowledged
+            ? 1
+            : 0
+          : cur.inbox_acknowledged,
+        now,
+        executionId,
+      );
+    if (patch.releaseScheduleLease) {
+      this.db
+        .prepare(
+          `UPDATE schedules SET lease_owner = NULL, lease_expires_at = NULL, updated_at = ? WHERE schedule_id = ?`,
+        )
+        .run(now, cur.schedule_id);
+    }
+    return this.getScheduleExecution(executionId);
+  }
+
+  // --- Wave 4: Read-Only /swarm Coordination, Atomic Leases & Shared Micro-USD Budget ---
+
+  private mapSwarmRunRow(row: SqlRow): SwarmRunRecord {
+    return {
+      swarm_id: asString(row.swarm_id),
+      parent_run_id: asString(row.parent_run_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      actor_id: asString(row.actor_id, 'local-master'),
+      goal: asString(row.goal),
+      depth: asNumber(row.depth, 1),
+      max_concurrency: asNumber(row.max_concurrency, 2),
+      max_turns_per_agent: asNumber(row.max_turns_per_agent, 6),
+      budget_micro_usd: asNumber(row.budget_micro_usd, 0),
+      spent_micro_usd: asNumber(row.spent_micro_usd, 0),
+      held_micro_usd: asNumber(row.held_micro_usd, 0),
+      deadline_at: asNumber(row.deadline_at),
+      status: asString(row.status, 'running') as SwarmStatus,
+      cancel_requested: asNumber(row.cancel_requested, 0),
+      summary_json: asNullableString(row.summary_json),
+      created_at: asNumber(row.created_at),
+      updated_at: asNumber(row.updated_at),
+    };
+  }
+
+  private mapSwarmTaskRow(row: SqlRow): SwarmTaskRecord {
+    return {
+      task_id: asString(row.task_id),
+      swarm_id: asString(row.swarm_id),
+      child_session_id: asNullableString(row.child_session_id),
+      title: asString(row.title),
+      prompt: asString(row.prompt),
+      depends_on_json: asString(row.depends_on_json, '[]'),
+      model_role: asString(row.model_role, 'executor') as ModelRole,
+      model_id: asNullableString(row.model_id),
+      gateway_id: asNullableString(row.gateway_id),
+      allowed_tools_json: asString(row.allowed_tools_json, '[]'),
+      input_refs_json: asString(row.input_refs_json, '[]'),
+      max_turns: asNumber(row.max_turns, 6),
+      deadline_at: asNumber(row.deadline_at),
+      status: asString(row.status, 'pending') as SwarmTaskStatus,
+      lease_owner: asNullableString(row.lease_owner),
+      lease_expires_at: asNullableNumber(row.lease_expires_at),
+      version: asNumber(row.version, 1),
+      turns_used: asNumber(row.turns_used, 0),
+      spent_micro_usd: asNumber(row.spent_micro_usd, 0),
+      result_json: asNullableString(row.result_json),
+      error_message: asNullableString(row.error_message),
+      created_at: asNumber(row.created_at),
+      updated_at: asNumber(row.updated_at),
+    };
+  }
+
+  private mapSwarmPatchRow(row: SqlRow): SwarmCandidatePatchRecord {
+    return {
+      patch_id: asString(row.patch_id),
+      swarm_id: asString(row.swarm_id),
+      task_id: asString(row.task_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      file_path: asString(row.file_path),
+      unified_diff: asString(row.unified_diff),
+      proposed_content: asNullableString(row.proposed_content),
+      rationale: asNullableString(row.rationale),
+      status: asString(row.status, 'pending_review') as SwarmPatchStatus,
+      checkpoint_id: asNullableString(row.checkpoint_id),
+      created_at: asNumber(row.created_at),
+      updated_at: asNumber(row.updated_at),
+    };
+  }
+
+  createSwarmRun(input: {
+    swarmId?: string;
+    parentRunId: string;
+    sessionId: string;
+    spaceId: string;
+    actorId: string;
+    goal: string;
+    depth: number;
+    maxConcurrency: number;
+    maxTurnsPerAgent: number;
+    budgetMicroUsd: number;
+    deadlineAt: number;
+    status?: SwarmStatus;
+  }): SwarmRunRecord {
+    const id = input.swarmId?.trim() || `swarm_${crypto.randomUUID().slice(0, 12)}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO swarm_runs (
+           swarm_id, parent_run_id, session_id, space_id, actor_id, goal,
+           depth, max_concurrency, max_turns_per_agent, budget_micro_usd,
+           spent_micro_usd, held_micro_usd, deadline_at, status, cancel_requested,
+           summary_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, NULL, ?, ?)`,
+      )
+      .run(
+        id,
+        input.parentRunId,
+        input.sessionId,
+        input.spaceId,
+        input.actorId,
+        input.goal,
+        input.depth,
+        input.maxConcurrency,
+        input.maxTurnsPerAgent,
+        Math.max(0, Math.floor(input.budgetMicroUsd)),
+        input.deadlineAt,
+        input.status ?? 'running',
+        now,
+        now,
+      );
+    return this.getSwarmRun(id)!;
+  }
+
+  getSwarmRun(swarmId: string): SwarmRunRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM swarm_runs WHERE swarm_id = ?')
+      .get(swarmId) as SqlRow | undefined;
+    return row ? this.mapSwarmRunRow(row) : undefined;
+  }
+
+  listSwarmRuns(opts?: { sessionId?: string; spaceId?: string; limit?: number }): SwarmRunRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts?.sessionId) {
+      clauses.push('session_id = ?');
+      params.push(opts.sessionId);
+    }
+    if (opts?.spaceId) {
+      clauses.push('space_id = ?');
+      params.push(opts.spaceId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.min(Math.max(Math.floor(opts?.limit ?? 30), 1), 200);
+    params.push(limit);
+    const rows = this.db
+      .prepare(`SELECT * FROM swarm_runs ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params) as SqlRow[];
+    return rows.map((r) => this.mapSwarmRunRow(r));
+  }
+
+  updateSwarmRun(
+    swarmId: string,
+    patch: { status?: SwarmStatus; cancelRequested?: boolean; summaryJson?: string | null },
+  ): SwarmRunRecord | undefined {
+    const cur = this.getSwarmRun(swarmId);
+    if (!cur) return undefined;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE swarm_runs
+         SET status = ?, cancel_requested = ?, summary_json = ?, updated_at = ?
+         WHERE swarm_id = ?`,
+      )
+      .run(
+        patch.status ?? cur.status,
+        patch.cancelRequested !== undefined
+          ? patch.cancelRequested
+            ? 1
+            : 0
+          : cur.cancel_requested,
+        patch.summaryJson !== undefined ? patch.summaryJson : cur.summary_json,
+        now,
+        swarmId,
+      );
+    return this.getSwarmRun(swarmId);
+  }
+
+  reserveSwarmBudgetAtomic(
+    swarmId: string,
+    amountMicroUsd: number,
+  ): { ok: boolean; remainingMicroUsd: number; spentMicroUsd: number; heldMicroUsd: number } {
+    const reserve = Math.max(0, Math.floor(amountMicroUsd));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT budget_micro_usd, spent_micro_usd, held_micro_usd, cancel_requested FROM swarm_runs WHERE swarm_id = ?')
+        .get(swarmId) as SqlRow | undefined;
+      if (!row) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, remainingMicroUsd: 0, spentMicroUsd: 0, heldMicroUsd: 0 };
+      }
+      const budget = asNumber(row.budget_micro_usd, 0);
+      const spent = asNumber(row.spent_micro_usd, 0);
+      const held = asNumber(row.held_micro_usd, 0);
+      const cancelled = asNumber(row.cancel_requested, 0) === 1;
+      if (cancelled || spent + held + reserve > budget) {
+        this.db.exec('ROLLBACK');
+        return {
+          ok: false,
+          remainingMicroUsd: Math.max(0, budget - spent - held),
+          spentMicroUsd: spent,
+          heldMicroUsd: held,
+        };
+      }
+      this.db
+        .prepare('UPDATE swarm_runs SET held_micro_usd = held_micro_usd + ?, updated_at = ? WHERE swarm_id = ?')
+        .run(reserve, Date.now(), swarmId);
+      this.db.exec('COMMIT');
+      return {
+        ok: true,
+        remainingMicroUsd: Math.max(0, budget - spent - held - reserve),
+        spentMicroUsd: spent,
+        heldMicroUsd: held + reserve,
+      };
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw error;
+    }
+  }
+
+  settleSwarmBudgetAtomic(swarmId: string, reservedMicroUsd: number, actualMicroUsd: number): void {
+    const reserved = Math.max(0, Math.floor(reservedMicroUsd));
+    const actual = Math.max(0, Math.floor(actualMicroUsd));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `UPDATE swarm_runs
+           SET held_micro_usd = MAX(0, held_micro_usd - ?),
+               spent_micro_usd = spent_micro_usd + ?,
+               updated_at = ?
+           WHERE swarm_id = ?`,
+        )
+        .run(reserved, actual, Date.now(), swarmId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw error;
+    }
+  }
+
+  releaseSwarmBudgetAtomic(swarmId: string, reservedMicroUsd: number): void {
+    const reserved = Math.max(0, Math.floor(reservedMicroUsd));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `UPDATE swarm_runs
+           SET held_micro_usd = MAX(0, held_micro_usd - ?),
+               updated_at = ?
+           WHERE swarm_id = ?`,
+        )
+        .run(reserved, Date.now(), swarmId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw error;
+    }
+  }
+
+  createSwarmTask(input: {
+    taskId?: string;
+    swarmId: string;
+    childSessionId?: string | null;
+    title: string;
+    prompt: string;
+    dependsOn?: string[];
+    modelRole?: ModelRole;
+    modelId?: string | null;
+    gatewayId?: string | null;
+    allowedTools: string[];
+    inputRefs?: string[];
+    maxTurns: number;
+    deadlineAt: number;
+  }): SwarmTaskRecord {
+    const id = input.taskId?.trim() || `stask_${crypto.randomUUID().slice(0, 12)}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO swarm_tasks (
+           task_id, swarm_id, child_session_id, title, prompt, depends_on_json,
+           model_role, model_id, gateway_id, allowed_tools_json, input_refs_json,
+           max_turns, deadline_at, status, lease_owner, lease_expires_at, version,
+           turns_used, spent_micro_usd, result_json, error_message, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, 1, 0, 0, NULL, NULL, ?, ?)`,
+      )
+      .run(
+        id,
+        input.swarmId,
+        input.childSessionId ?? null,
+        input.title,
+        input.prompt,
+        JSON.stringify(input.dependsOn ?? []),
+        input.modelRole ?? 'executor',
+        input.modelId ?? null,
+        input.gatewayId ?? null,
+        JSON.stringify(input.allowedTools),
+        JSON.stringify(input.inputRefs ?? []),
+        Math.min(Math.max(1, Math.floor(input.maxTurns)), 6),
+        input.deadlineAt,
+        now,
+        now,
+      );
+    return this.getSwarmTask(id)!;
+  }
+
+  getSwarmTask(taskId: string): SwarmTaskRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM swarm_tasks WHERE task_id = ?')
+      .get(taskId) as SqlRow | undefined;
+    return row ? this.mapSwarmTaskRow(row) : undefined;
+  }
+
+  listSwarmTasks(swarmId: string): SwarmTaskRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM swarm_tasks WHERE swarm_id = ? ORDER BY created_at ASC, rowid ASC')
+      .all(swarmId) as SqlRow[];
+    return rows.map((r) => this.mapSwarmTaskRow(r));
+  }
+
+  claimSwarmTaskAtomic(input: {
+    taskId: string;
+    workerId: string;
+    leaseMs: number;
+    nowMs?: number;
+  }): { claimed: boolean; task?: SwarmTaskRecord; reason?: string } {
+    const now = input.nowMs ?? Date.now();
+    const leaseUntil = now + Math.max(500, Math.floor(input.leaseMs));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT * FROM swarm_tasks WHERE task_id = ?')
+        .get(input.taskId) as SqlRow | undefined;
+      if (!row) {
+        this.db.exec('ROLLBACK');
+        return { claimed: false, reason: 'TASK_NOT_FOUND' };
+      }
+      const task = this.mapSwarmTaskRow(row);
+      const swarm = this.getSwarmRun(task.swarm_id);
+      if (!swarm || swarm.cancel_requested === 1 || swarm.status === 'cancelled') {
+        this.db.exec('ROLLBACK');
+        return { claimed: false, reason: 'PARENT_CANCELLED' };
+      }
+      const canClaim =
+        task.status === 'pending' ||
+        ((task.status === 'claimed' || task.status === 'running') &&
+          task.lease_expires_at !== null &&
+          task.lease_expires_at <= now);
+      if (!canClaim) {
+        this.db.exec('ROLLBACK');
+        return { claimed: false, reason: 'ALREADY_CLAIMED_OR_DONE' };
+      }
+
+      const upd = this.db
+        .prepare(
+          `UPDATE swarm_tasks
+           SET status = 'claimed',
+               lease_owner = ?,
+               lease_expires_at = ?,
+               version = version + 1,
+               updated_at = ?
+           WHERE task_id = ?
+             AND version = ?
+             AND (status = 'pending' OR (status IN ('claimed', 'running') AND lease_expires_at <= ?))`,
+        )
+        .run(input.workerId, leaseUntil, now, input.taskId, task.version, now);
+
+      if (Number(upd.changes ?? 0) !== 1) {
+        this.db.exec('ROLLBACK');
+        return { claimed: false, reason: 'RACE_LOST' };
+      }
+
+      this.db.exec('COMMIT');
+      return { claimed: true, task: this.getSwarmTask(input.taskId) };
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw error;
+    }
+  }
+
+  renewSwarmTaskLeaseAtomic(input: {
+    taskId: string;
+    workerId: string;
+    expectedVersion: number;
+    leaseMs: number;
+    nextStatus?: 'claimed' | 'running';
+    nowMs?: number;
+  }): { ok: boolean; task?: SwarmTaskRecord; reason?: string } {
+    const now = input.nowMs ?? Date.now();
+    const leaseUntil = now + Math.max(500, Math.floor(input.leaseMs));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const upd = this.db
+        .prepare(
+          `UPDATE swarm_tasks
+           SET status = COALESCE(?, status),
+               lease_expires_at = ?,
+               version = version + 1,
+               updated_at = ?
+           WHERE task_id = ?
+             AND lease_owner = ?
+             AND version = ?
+             AND status IN ('claimed', 'running')
+             AND (lease_expires_at IS NULL OR lease_expires_at > ?)`,
+        )
+        .run(
+          input.nextStatus ?? null,
+          leaseUntil,
+          now,
+          input.taskId,
+          input.workerId,
+          input.expectedVersion,
+          now,
+        );
+      if (Number(upd.changes ?? 0) !== 1) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, reason: 'STALE_LEASE_OR_VERSION' };
+      }
+      this.db.exec('COMMIT');
+      return { ok: true, task: this.getSwarmTask(input.taskId) };
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw error;
+    }
+  }
+
+  completeSwarmTaskAtomic(input: {
+    taskId: string;
+    workerId: string;
+    expectedVersion: number;
+    status: 'completed' | 'failed' | 'cancelled' | 'timed_out';
+    turnsUsed?: number;
+    spentMicroUsd?: number;
+    resultJson?: string | null;
+    errorMessage?: string | null;
+    nowMs?: number;
+  }): { ok: boolean; task?: SwarmTaskRecord; reason?: string } {
+    const now = input.nowMs ?? Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const upd = this.db
+        .prepare(
+          `UPDATE swarm_tasks
+           SET status = ?,
+               turns_used = COALESCE(?, turns_used),
+               spent_micro_usd = COALESCE(?, spent_micro_usd),
+               result_json = ?,
+               error_message = ?,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               version = version + 1,
+               updated_at = ?
+           WHERE task_id = ?
+             AND lease_owner = ?
+             AND version = ?
+             AND status IN ('claimed', 'running')
+             AND lease_expires_at > ?`,
+        )
+        .run(
+          input.status,
+          input.turnsUsed ?? null,
+          input.spentMicroUsd ?? null,
+          input.resultJson ?? null,
+          input.errorMessage ?? null,
+          now,
+          input.taskId,
+          input.workerId,
+          input.expectedVersion,
+          now,
+        );
+      if (Number(upd.changes ?? 0) !== 1) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, reason: 'STALE_OWNER_OR_EXPIRED_LEASE' };
+      }
+      this.db.exec('COMMIT');
+      return { ok: true, task: this.getSwarmTask(input.taskId) };
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw error;
+    }
+  }
+
+  forceCancelSwarmTasks(swarmId: string, reason: string): number {
+    const now = Date.now();
+    const res = this.db
+      .prepare(
+        `UPDATE swarm_tasks
+         SET status = 'cancelled', error_message = COALESCE(error_message, ?),
+             lease_owner = NULL, lease_expires_at = NULL,
+             version = version + 1, updated_at = ?
+         WHERE swarm_id = ? AND status IN ('pending', 'claimed', 'running')`,
+      )
+      .run(reason, now, swarmId);
+    return Number(res.changes ?? 0);
+  }
+
+  createSwarmCandidatePatch(input: {
+    patchId?: string;
+    swarmId: string;
+    taskId: string;
+    sessionId: string;
+    spaceId: string;
+    filePath: string;
+    unifiedDiff: string;
+    proposedContent?: string | null;
+    rationale?: string | null;
+    status?: SwarmPatchStatus;
+  }): SwarmCandidatePatchRecord {
+    const id = input.patchId?.trim() || `spatch_${crypto.randomUUID().slice(0, 12)}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO swarm_candidate_patches (
+           patch_id, swarm_id, task_id, session_id, space_id, file_path,
+           unified_diff, proposed_content, rationale, status, checkpoint_id,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+      )
+      .run(
+        id,
+        input.swarmId,
+        input.taskId,
+        input.sessionId,
+        input.spaceId,
+        input.filePath,
+        input.unifiedDiff,
+        input.proposedContent ?? null,
+        input.rationale ?? null,
+        input.status ?? 'pending_review',
+        now,
+        now,
+      );
+    return this.getSwarmCandidatePatch(id)!;
+  }
+
+  getSwarmCandidatePatch(patchId: string): SwarmCandidatePatchRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM swarm_candidate_patches WHERE patch_id = ?')
+      .get(patchId) as SqlRow | undefined;
+    return row ? this.mapSwarmPatchRow(row) : undefined;
+  }
+
+  listSwarmCandidatePatches(opts?: {
+    swarmId?: string;
+    spaceId?: string;
+    status?: SwarmPatchStatus;
+  }): SwarmCandidatePatchRecord[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (opts?.swarmId) {
+      clauses.push('swarm_id = ?');
+      params.push(opts.swarmId);
+    }
+    if (opts?.spaceId) {
+      clauses.push('space_id = ?');
+      params.push(opts.spaceId);
+    }
+    if (opts?.status) {
+      clauses.push('status = ?');
+      params.push(opts.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM swarm_candidate_patches ${where} ORDER BY created_at DESC`)
+      .all(...params) as SqlRow[];
+    return rows.map((r) => this.mapSwarmPatchRow(r));
+  }
+
+  updateSwarmCandidatePatch(
+    patchId: string,
+    patch: { status: SwarmPatchStatus; checkpointId?: string | null },
+  ): SwarmCandidatePatchRecord | undefined {
+    const cur = this.getSwarmCandidatePatch(patchId);
+    if (!cur) return undefined;
+    this.db
+      .prepare(
+        `UPDATE swarm_candidate_patches
+         SET status = ?, checkpoint_id = COALESCE(?, checkpoint_id), updated_at = ?
+         WHERE patch_id = ?`,
+      )
+      .run(patch.status, patch.checkpointId ?? null, Date.now(), patchId);
+    return this.getSwarmCandidatePatch(patchId);
+  }
+
+  // --- Wave 4: Desensitized Browser Evidence ---
+
+  createBrowserEvidence(input: {
+    evidenceId?: string;
+    browserSessionId: string;
+    sessionId: string;
+    spaceId: string;
+    actionKind: string;
+    phase: 'before' | 'after' | 'inspect' | 'blocked';
+    url: string;
+    tabId: string;
+    frameId: string;
+    docVersion: number;
+    viewportWidth: number;
+    viewportHeight: number;
+    domSummaryJson: string;
+    screenshotPath?: string | null;
+    screenshotSuppressed?: boolean;
+    suppressionReason?: string | null;
+  }): BrowserEvidenceRecord {
+    const id = input.evidenceId?.trim() || `bevid_${crypto.randomUUID().slice(0, 12)}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO browser_evidence (
+           evidence_id, browser_session_id, session_id, space_id, action_kind, phase,
+           url, tab_id, frame_id, doc_version, viewport_width, viewport_height,
+           dom_summary_json, screenshot_path, screenshot_suppressed, suppression_reason, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.browserSessionId,
+        input.sessionId,
+        input.spaceId,
+        input.actionKind,
+        input.phase,
+        input.url,
+        input.tabId,
+        input.frameId,
+        input.docVersion,
+        input.viewportWidth,
+        input.viewportHeight,
+        input.domSummaryJson,
+        input.screenshotPath ?? null,
+        input.screenshotSuppressed ? 1 : 0,
+        input.suppressionReason ?? null,
+        now,
+      );
+    const row = this.db
+      .prepare('SELECT * FROM browser_evidence WHERE evidence_id = ?')
+      .get(id) as SqlRow;
+    return {
+      evidence_id: asString(row.evidence_id),
+      browser_session_id: asString(row.browser_session_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      action_kind: asString(row.action_kind),
+      phase: asString(row.phase, 'inspect') as BrowserEvidenceRecord['phase'],
+      url: asString(row.url),
+      tab_id: asString(row.tab_id),
+      frame_id: asString(row.frame_id),
+      doc_version: asNumber(row.doc_version, 1),
+      viewport_width: asNumber(row.viewport_width, 1280),
+      viewport_height: asNumber(row.viewport_height, 800),
+      dom_summary_json: asString(row.dom_summary_json, '{}'),
+      screenshot_path: asNullableString(row.screenshot_path),
+      screenshot_suppressed: asNumber(row.screenshot_suppressed, 0),
+      suppression_reason: asNullableString(row.suppression_reason),
+      created_at: asNumber(row.created_at),
+    };
+  }
+
+  listBrowserEvidence(browserSessionId: string, limit = 50): BrowserEvidenceRecord[] {
+    const capped = Math.min(Math.max(Math.floor(limit), 1), 200);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM browser_evidence WHERE browser_session_id = ? ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(browserSessionId, capped) as SqlRow[];
+    return rows.map((row) => ({
+      evidence_id: asString(row.evidence_id),
+      browser_session_id: asString(row.browser_session_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      action_kind: asString(row.action_kind),
+      phase: asString(row.phase, 'inspect') as BrowserEvidenceRecord['phase'],
+      url: asString(row.url),
+      tab_id: asString(row.tab_id),
+      frame_id: asString(row.frame_id),
+      doc_version: asNumber(row.doc_version, 1),
+      viewport_width: asNumber(row.viewport_width, 1280),
+      viewport_height: asNumber(row.viewport_height, 800),
+      dom_summary_json: asString(row.dom_summary_json, '{}'),
+      screenshot_path: asNullableString(row.screenshot_path),
+      screenshot_suppressed: asNumber(row.screenshot_suppressed, 0),
+      suppression_reason: asNullableString(row.suppression_reason),
+      created_at: asNumber(row.created_at),
+    }));
   }
 
   // --- KV Settings ---

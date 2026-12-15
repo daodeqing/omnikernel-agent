@@ -72,6 +72,8 @@ export interface RoleRequestInput {
 export interface RoleRequestResult {
   requestId: string;
   role: UsageRoleTag;
+  resolvedRole?: ModelRole;
+  fallbackUsed?: boolean;
   gatewayId: string;
   modelUsed: string;
   pricingVersion: string;
@@ -170,13 +172,23 @@ export class RoleRequestService {
     modelId: string;
     pricing: ModelPricing;
     isPlayground: boolean;
+    resolvedRole: ModelRole;
+    fallbackUsed: boolean;
   } {
     const routing = this.db.getSetting<Partial<ModelRoutingConfig>>(ROUTING_KV_KEY, {});
     const roleKey: ModelRole = input.role === 'arena' ? 'chat' : (input.role as ModelRole);
     const roleRoute = routing[roleKey];
     const chatRoute = routing.chat;
 
-    let gatewayId = input.gatewayId?.trim() || roleRoute?.gatewayId?.trim() || chatRoute?.gatewayId?.trim();
+    // Optional fastDecision role: explicitly fall back to default chat route when unconfigured; NEVER silently upgrade.
+    const explicitRoleConfigured = Boolean(input.modelId?.trim() || roleRoute?.modelId?.trim());
+    const fallbackUsed = roleKey !== 'chat' && !explicitRoleConfigured;
+    const resolvedRole: ModelRole = fallbackUsed ? 'chat' : roleKey;
+
+    let gatewayId =
+      input.gatewayId?.trim() ||
+      (fallbackUsed ? chatRoute?.gatewayId?.trim() : roleRoute?.gatewayId?.trim()) ||
+      chatRoute?.gatewayId?.trim();
     let modelId =
       input.modelId?.trim() ||
       roleRoute?.modelId?.trim() ||
@@ -227,6 +239,8 @@ export class RoleRequestService {
       modelId,
       pricing,
       isPlayground,
+      resolvedRole,
+      fallbackUsed,
     };
   }
 
@@ -339,6 +353,8 @@ export class RoleRequestService {
       return {
         requestId,
         role: input.role,
+        resolvedRole: locked.resolvedRole,
+        fallbackUsed: locked.fallbackUsed,
         gatewayId: resp.gatewayId,
         modelUsed: resp.modelUsed,
         pricingVersion: locked.pricing.pricingVersion,

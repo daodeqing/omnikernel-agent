@@ -549,5 +549,198 @@ export async function handleAutomationRoutes(
     return true;
   }
 
+  // =========================================================================
+  // Wave 4: Local Scheduler (/api/schedules/*)
+  // =========================================================================
+
+  // GET /api/schedules/inbox
+  if (method === 'GET' && pathname === '/api/schedules/inbox') {
+    const spaceId = url.searchParams.get('spaceId') || undefined;
+    sendJson(res, 200, {
+      items: ctx.localScheduler.listInboxReviews(spaceId),
+    });
+    return true;
+  }
+
+  // GET /api/schedules
+  if (method === 'GET' && pathname === '/api/schedules') {
+    const spaceId = url.searchParams.get('spaceId') || undefined;
+    sendJson(res, 200, {
+      enabled: ctx.geneCatalog.isEnabled('local_scheduler'),
+      schedules: ctx.localScheduler.listSchedules(spaceId),
+    });
+    return true;
+  }
+
+  // POST /api/schedules/preview
+  if (method === 'POST' && pathname === '/api/schedules/preview') {
+    if (!ctx.geneCatalog.isEnabled('local_scheduler')) {
+      throw new HttpRequestError(403, 'Capability disabled: local_scheduler');
+    }
+    const body = await readJsonBody(req);
+    const scheduleKind = body.scheduleKind === 'once' ? 'once' : 'daily';
+    const timezone = typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim() : 'UTC';
+    try {
+      const nextOccurrences = ctx.localScheduler.previewOccurrences({
+        scheduleKind,
+        timezone,
+        onceLocalIso: typeof body.onceLocalIso === 'string' ? body.onceLocalIso : null,
+        dailyTime: typeof body.dailyTime === 'string' ? body.dailyTime : null,
+        expiresAt: typeof body.expiresAt === 'number' && Number.isFinite(body.expiresAt) ? body.expiresAt : null,
+        fromUtcMs: typeof body.fromUtcMs === 'number' && Number.isFinite(body.fromUtcMs) ? body.fromUtcMs : undefined,
+        count: typeof body.count === 'number' ? body.count : 3,
+      });
+      sendJson(res, 200, { scheduleKind, timezone, nextOccurrences });
+    } catch (err) {
+      throw new HttpRequestError(400, err instanceof Error ? err.message : String(err));
+    }
+    return true;
+  }
+
+  // POST /api/schedules
+  if (method === 'POST' && pathname === '/api/schedules') {
+    const principal = assertMasterPrincipal(req, 'POST /api/schedules');
+    if (!ctx.geneCatalog.isEnabled('local_scheduler')) {
+      throw new HttpRequestError(403, 'Capability disabled: local_scheduler');
+    }
+    const body = await readJsonBody(req);
+    const sessionId =
+      typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null;
+    const spaceId =
+      typeof body.spaceId === 'string' && body.spaceId.trim()
+        ? body.spaceId.trim()
+        : (sessionId ? ctx.db.getSession(sessionId)?.space_id : undefined) || 'default-space';
+    const workspaceDir =
+      typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+        ? path.resolve(body.workspaceDir.trim())
+        : ctx.resolveWorkspaceDir(sessionId ?? undefined);
+    try {
+      const schedule = ctx.localScheduler.createSchedule({
+        spaceId,
+        sessionId,
+        actorId: principal.actorId,
+        name: typeof body.name === 'string' ? body.name : '',
+        recipeId: typeof body.recipeId === 'string' ? body.recipeId : '',
+        params:
+          body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+            ? (body.params as Record<string, unknown>)
+            : undefined,
+        scheduleKind: body.scheduleKind === 'once' ? 'once' : 'daily',
+        timezone: typeof body.timezone === 'string' ? body.timezone : 'UTC',
+        onceLocalIso: typeof body.onceLocalIso === 'string' ? body.onceLocalIso : null,
+        dailyTime: typeof body.dailyTime === 'string' ? body.dailyTime : null,
+        misfirePolicy: body.misfirePolicy === 'coalesce_once' ? 'coalesce_once' : 'skip',
+        expiresAt:
+          typeof body.expiresAt === 'number' && Number.isFinite(body.expiresAt)
+            ? body.expiresAt
+            : null,
+        approveReadOnly: body.approveReadOnly === true,
+        workspaceDir,
+      });
+      sendJson(res, 201, { schedule });
+    } catch (err) {
+      throw new HttpRequestError(400, err instanceof Error ? err.message : String(err));
+    }
+    return true;
+  }
+
+  // POST /api/schedules/tick
+  if (method === 'POST' && pathname === '/api/schedules/tick') {
+    assertMasterPrincipal(req, 'POST /api/schedules/tick');
+    if (!ctx.geneCatalog.isEnabled('local_scheduler')) {
+      throw new HttpRequestError(403, 'Capability disabled: local_scheduler');
+    }
+    const body = await readJsonBody(req);
+    const nowMs =
+      typeof body.nowMs === 'number' && Number.isFinite(body.nowMs) ? body.nowMs : undefined;
+    const report = await ctx.localScheduler.tick(nowMs);
+    sendJson(res, 200, report);
+    return true;
+  }
+
+  // POST /api/schedules/executions/:execId/ack
+  if (
+    method === 'POST' &&
+    segments.length === 5 &&
+    segments[1] === 'schedules' &&
+    segments[2] === 'executions' &&
+    segments[4] === 'ack'
+  ) {
+    assertMasterPrincipal(req, 'POST /api/schedules/executions/:execId/ack');
+    const updated = ctx.localScheduler.acknowledgeExecution(segments[3]);
+    if (!updated) {
+      throw new HttpRequestError(404, `Schedule execution not found: ${segments[3]}`);
+    }
+    sendJson(res, 200, { execution: updated });
+    return true;
+  }
+
+  // /api/schedules/:id/...
+  if (segments.length >= 3 && segments[1] === 'schedules') {
+    const scheduleId = segments[2];
+
+    if (method === 'GET' && segments.length === 3) {
+      const schedule = ctx.localScheduler.getSchedule(scheduleId);
+      if (!schedule) {
+        throw new HttpRequestError(404, `Schedule not found: ${scheduleId}`);
+      }
+      sendJson(res, 200, { schedule });
+      return true;
+    }
+
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'approve') {
+      const principal = assertMasterPrincipal(req, 'POST /api/schedules/:id/approve');
+      if (!ctx.geneCatalog.isEnabled('local_scheduler')) {
+        throw new HttpRequestError(403, 'Capability disabled: local_scheduler');
+      }
+      try {
+        const schedule = ctx.localScheduler.approveScheduleTemplate(scheduleId, principal.actorId);
+        sendJson(res, 200, { schedule });
+      } catch (err) {
+        throw new HttpRequestError(400, err instanceof Error ? err.message : String(err));
+      }
+      return true;
+    }
+
+    if (method === 'PATCH' && segments.length === 3) {
+      assertMasterPrincipal(req, 'PATCH /api/schedules/:id');
+      if (!ctx.geneCatalog.isEnabled('local_scheduler')) {
+        throw new HttpRequestError(403, 'Capability disabled: local_scheduler');
+      }
+      const body = await readJsonBody(req);
+      const existing = ctx.db.getSchedule(scheduleId);
+      if (!existing) {
+        throw new HttpRequestError(404, `Schedule not found: ${scheduleId}`);
+      }
+      if (typeof body.paused === 'boolean') {
+        const schedule = ctx.localScheduler.setSchedulePaused(scheduleId, body.paused);
+        sendJson(res, 200, { schedule });
+        return true;
+      }
+      ctx.db.updateSchedule(scheduleId, {
+        ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim() } : {}),
+        ...(body.misfirePolicy === 'skip' || body.misfirePolicy === 'coalesce_once'
+          ? { misfirePolicy: body.misfirePolicy }
+          : {}),
+        ...(body.expiresAt === null || typeof body.expiresAt === 'number'
+          ? { expiresAt: body.expiresAt }
+          : {}),
+      });
+      const updated = ctx.localScheduler.getSchedule(scheduleId);
+      sendJson(res, 200, { schedule: updated });
+      return true;
+    }
+
+    if (method === 'DELETE' && segments.length === 3) {
+      assertMasterPrincipal(req, 'DELETE /api/schedules/:id');
+      const deleted = ctx.localScheduler.deleteSchedule(scheduleId);
+      if (!deleted) {
+        throw new HttpRequestError(404, `Schedule not found: ${scheduleId}`);
+      }
+      sendJson(res, 200, { deleted: true });
+      return true;
+    }
+  }
+
   return false;
 }

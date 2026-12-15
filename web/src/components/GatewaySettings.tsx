@@ -267,6 +267,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     { role: 'visionHelper', label: t.settings.roleVision, desc: t.settings.roleVisionDesc },
     { role: 'reasoningHelper', label: t.settings.roleReasoning, desc: t.settings.roleReasoningDesc },
     { role: 'judge', label: t.settings.roleJudge, desc: t.settings.roleJudgeDesc },
+    { role: 'fastDecision', label: t.settings.roleFastDecision, desc: t.settings.roleFastDecisionDesc },
   ];
 
   const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [

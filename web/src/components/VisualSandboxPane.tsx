@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   Camera,
   ExternalLink,
+  Globe,
   Image as ImageIcon,
   Monitor,
   SlidersHorizontal,
@@ -17,14 +18,19 @@ import {
 import type { ArtifactRecord } from '../../../src/types';
 import { buildAuthorizedUrl, openTauriSandboxWindow, resolveDaemonUrl } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { ControlledBrowserBar } from './ControlledBrowserBar';
 
 export interface VisualSandboxPaneProps {
+  sessionId?: string;
+  spaceId?: string;
   artifacts: ArtifactRecord[];
   activeArtifactId: string | null;
   onSelectArtifact: (id: string) => void;
   onCaptureSnapshot: (artifactId: string) => Promise<void>;
   onQuickCreatePreview?: () => void;
   onFixRuntimeError?: (summaryPrompt: string) => Promise<void>;
+  browserOpenSignal?: number;
+  onWorkspaceEdited?: () => Promise<void>;
 }
 
 interface SandboxRuntimeError {
@@ -53,16 +59,21 @@ function snapshotUrl(snapshotPath: string | null | undefined): string | null {
 }
 
 export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
+  sessionId,
+  spaceId,
   artifacts,
   activeArtifactId,
   onSelectArtifact,
   onCaptureSnapshot,
   onQuickCreatePreview,
   onFixRuntimeError,
+  browserOpenSignal = 0,
+  onWorkspaceEdited,
 }) => {
   const { locale, t } = useI18n();
   const [viewport, setViewport] = useState<ViewportPreset>('desktop');
   const [compareOpen, setCompareOpen] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(false);
   const [splitPct, setSplitPct] = useState(50);
   const [capturing, setCapturing] = useState(false);
   const [fixing, setFixing] = useState(false);
@@ -71,6 +82,12 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
   const [consoleLogs, setConsoleLogs] = useState<SandboxConsoleEntry[]>([]);
   const compareRef = useRef<HTMLDivElement | null>(null);
   const consoleSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (browserOpenSignal > 0) {
+      setBrowserOpen(true);
+    }
+  }, [browserOpenSignal]);
 
   const activeIndex = useMemo(() => {
     if (artifacts.length === 0) return -1;
@@ -225,6 +242,20 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
         <div className="flex flex-nowrap items-center gap-1.5 text-[11px] shrink-0">
           <button
             type="button"
+            data-testid="sandbox-controlled-browser-btn"
+            onClick={() => setBrowserOpen((v) => !v)}
+            className={`omni-touch-target inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border whitespace-nowrap cursor-pointer ${
+              browserOpen
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)]'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+            <span>{locale === 'en' ? 'Browser' : '受控浏览器'}</span>
+          </button>
+
+          <button
+            type="button"
             disabled={!activeArtifact}
             onClick={() => setCompareOpen((v) => !v)}
             className={`omni-touch-target inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border whitespace-nowrap disabled:opacity-40 cursor-pointer ${
@@ -249,6 +280,15 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
           </button>
         </div>
       </div>
+
+      {browserOpen && (
+        <ControlledBrowserBar
+          sessionId={sessionId}
+          spaceId={spaceId}
+          onClose={() => setBrowserOpen(false)}
+          onWorkspaceEdited={onWorkspaceEdited}
+        />
+      )}
 
       {/* Main Live Canvas Stage */}
       <div className="flex-1 overflow-auto p-3.5 flex items-center justify-center bg-[var(--bg-canvas)] min-h-0">

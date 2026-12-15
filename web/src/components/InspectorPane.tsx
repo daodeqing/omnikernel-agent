@@ -47,6 +47,7 @@ import {
 export interface InspectorPaneProps {
   variant: 'desktop' | 'drawer';
   activeSessionId: string;
+  activeSpaceId?: string;
   activeSession?: SessionInboxItem;
   rightTab: InspectorTab;
   onSelectTab: (tab: InspectorTab) => void;
@@ -58,6 +59,8 @@ export interface InspectorPaneProps {
   onCaptureSnapshot: (artifactId: string) => Promise<void>;
   onQuickCreatePreview: () => void;
   onFixSandboxError: (summaryPrompt: string) => Promise<void>;
+  browserOpenSignal?: number;
+  onWorkspaceEdited?: () => Promise<void>;
   checkpoints: CheckpointRecord[];
   latestReview: CrossReviewResult | null;
   reviewing: boolean;
@@ -146,6 +149,7 @@ function formatDocSize(bytes: number): string {
 export const InspectorPane: React.FC<InspectorPaneProps> = ({
   variant,
   activeSessionId,
+  activeSpaceId,
   activeSession,
   rightTab,
   onSelectTab,
@@ -157,6 +161,8 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onCaptureSnapshot,
   onQuickCreatePreview,
   onFixSandboxError,
+  browserOpenSignal = 0,
+  onWorkspaceEdited,
   checkpoints,
   latestReview,
   reviewing,
@@ -319,12 +325,16 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
 
         {rightTab === 'canvas' && (
           <VisualSandboxPane
+            sessionId={activeSessionId}
+            spaceId={activeSpaceId}
             artifacts={artifacts}
             activeArtifactId={activeArtifactId}
             onSelectArtifact={onSelectArtifact}
             onCaptureSnapshot={onCaptureSnapshot}
             onQuickCreatePreview={onQuickCreatePreview}
             onFixRuntimeError={onFixSandboxError}
+            browserOpenSignal={browserOpenSignal}
+            onWorkspaceEdited={onWorkspaceEdited}
           />
         )}
 

@@ -13,7 +13,7 @@ import { applyThemeState } from './lib/ws-client';
 import { useBootstrap } from './hooks/useBootstrap';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useSessionStream, type InspectorTab } from './hooks/useSessionStream';
-import { AutomationDrawer } from './components/AutomationDrawer';
+import { AutomationDrawer, type AutoTab } from './components/AutomationDrawer';
 import { ChatMessageList } from './components/ChatMessageList';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { DualComposer } from './components/DualComposer';
@@ -44,6 +44,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const [arenaOpen, setArenaOpen] = useState(false);
   const [genesOpen, setGenesOpen] = useState(false);
   const [automationOpen, setAutomationOpen] = useState(false);
+  const [automationInitialTab, setAutomationInitialTab] = useState<AutoTab>('worktrees');
+  const [browserOpenSignal, setBrowserOpenSignal] = useState(0);
   const [ecosystemOpen, setEcosystemOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -59,6 +61,11 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const [tokenInput, setTokenInput] = useState('');
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const handleOpenAutomationTab = useCallback((tab: AutoTab) => {
+    setAutomationInitialTab(tab);
+    setAutomationOpen(true);
+  }, []);
 
   const handleAutoOpenInspector = useCallback((tab?: InspectorTab) => {
     if (tab) setRightTab(tab);
@@ -87,6 +94,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     onAutoOpenInspector: handleAutoOpenInspector,
     onOpenArena: () => setArenaOpen(true),
     onOpenHandoff: () => void handleOpenHandoff(),
+    onOpenAutomationTab: handleOpenAutomationTab,
   });
 
   useEffect(() => {
@@ -308,6 +316,29 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         },
       },
       {
+        id: 'open-schedules',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Local Task Scheduler' : '本地计划调度 (Schedules)',
+        run: () => handleOpenAutomationTab('schedules'),
+      },
+      {
+        id: 'open-swarm',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Read-Only Parallel Swarm (/swarm)' : '只读并行协作 (/swarm)',
+        run: () => handleOpenAutomationTab('swarm'),
+      },
+      {
+        id: 'open-controlled-browser',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Isolated Controlled Browser' : '隔离受控浏览器',
+        run: () => {
+          setBrowserOpenSignal((n) => n + 1);
+          if (uiMode === 'control') {
+            handleAutoOpenInspector('canvas');
+          }
+        },
+      },
+      {
         id: 'fork-latest',
         group: t.palette.groupBranch,
         label: t.palette.forkCurrent,
@@ -380,6 +411,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     handleToggleUiMode,
     handleToggleRightInspector,
     handleAutoOpenInspector,
+    handleOpenAutomationTab,
     stream,
     handleOpenHandoff,
     handleOpenMobileQr,
@@ -577,6 +609,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
   const inspectorSharedProps = {
     activeSessionId: boot.activeSessionId,
+    activeSpaceId: boot.activeSpace?.id ?? boot.activeSpaceId,
     activeSession: boot.activeSession,
     rightTab,
     onSelectTab: setRightTab,
@@ -595,6 +628,12 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           : '请创建一个可以交互体验的网页预览画布作品。',
       ),
     onFixSandboxError: handleFixSandboxError,
+    browserOpenSignal,
+    onWorkspaceEdited: async () => {
+      await stream.loadSessionDetails(boot.activeSessionId);
+      await stream.refreshGitDiff(boot.activeSessionId);
+      stream.setFilesRefreshSignal((n) => n + 1);
+    },
     checkpoints: stream.checkpoints,
     latestReview: stream.latestReview,
     reviewing: stream.reviewing,
@@ -757,6 +796,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           }}
           onQuickCreatePreview={inspectorSharedProps.onQuickCreatePreview}
           onFixSandboxError={handleFixSandboxError}
+          browserOpenSignal={browserOpenSignal}
+          onWorkspaceEdited={inspectorSharedProps.onWorkspaceEdited}
         />
       ) : (
         <div
@@ -773,6 +814,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                 activeSessionId={boot.activeSessionId}
                 nodes={stream.nodes}
                 activeLeafId={stream.activeLeafId}
+                inboxReviews={stream.inboxReviews}
+                onAckScheduleExecution={stream.handleAckScheduleExecution}
+                onOpenScheduleOrSwarm={handleOpenAutomationTab}
                 onSelectSession={handleSelectSession}
                 onCreateSession={() =>
                   void boot.handleCreateSession(uiMode, locale, () => {
@@ -800,6 +844,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                 activeSessionId={boot.activeSessionId}
                 nodes={stream.nodes}
                 activeLeafId={stream.activeLeafId}
+                inboxReviews={stream.inboxReviews}
+                onAckScheduleExecution={stream.handleAckScheduleExecution}
+                onOpenScheduleOrSwarm={handleOpenAutomationTab}
                 onSelectSession={handleSelectSession}
                 onCreateSession={() =>
                   void boot.handleCreateSession(uiMode, locale, () => {
@@ -847,6 +894,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   activeSessionId={boot.activeSessionId}
                   nodes={stream.nodes}
                   activeLeafId={stream.activeLeafId}
+                  inboxReviews={stream.inboxReviews}
+                  onAckScheduleExecution={stream.handleAckScheduleExecution}
+                  onOpenScheduleOrSwarm={handleOpenAutomationTab}
                   onSelectSession={handleSelectSession}
                   onCreateSession={() =>
                     void boot.handleCreateSession(uiMode, locale, () => {
@@ -1098,6 +1148,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
       <AutomationDrawer
         open={automationOpen}
+        initialTab={automationInitialTab}
+        activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
         activeSessionId={boot.activeSessionId}
         activeSession={boot.activeSession}
         onSessionWorktreeChanged={async () => {
@@ -1105,6 +1157,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           await stream.refreshGitDiff(boot.activeSessionId);
           stream.setFilesRefreshSignal((n) => n + 1);
         }}
+        onInboxChanged={() =>
+          void stream.refreshInboxReviews(boot.activeSpace?.id ?? boot.activeSpaceId)
+        }
         onClose={() => setAutomationOpen(false)}
         refreshSignal={stream.automationRefreshSignal}
       />

@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
   Command,
   FileText,
   GitBranch,
+  Layers,
   Pencil,
   Plus,
   Save,
@@ -14,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { MessageRecord, SessionInboxItem, SpaceRecord } from '../../../src/types';
+import type { InboxReviewItem, MessageRecord, SessionInboxItem, SpaceRecord } from '../../../src/types';
 import { localizeDefaultName, useI18n, type AppLocale } from '../lib/i18n';
 
 export interface InboxTreeSidebarProps {
@@ -23,6 +25,9 @@ export interface InboxTreeSidebarProps {
   activeSessionId: string;
   nodes: MessageRecord[];
   activeLeafId: string | null;
+  inboxReviews?: InboxReviewItem[];
+  onAckScheduleExecution?: (executionId: string) => Promise<void>;
+  onOpenScheduleOrSwarm?: (kind: 'schedules' | 'swarm') => void;
   onSelectSession: (sessionId: string) => void;
   onCreateSession: () => void;
   onRenameSession?: (sessionId: string, title: string) => Promise<void>;
@@ -189,6 +194,9 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   activeSessionId,
   nodes,
   activeLeafId,
+  inboxReviews = [],
+  onAckScheduleExecution,
+  onOpenScheduleOrSwarm,
   onSelectSession,
   onCreateSession,
   onRenameSession,
@@ -203,6 +211,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
 }) => {
   const { locale, t } = useI18n();
   const [inboxOpen, setInboxOpen] = useState(true);
+  const [inboxMode, setInboxMode] = useState<'all' | 'reviews'>('all');
   const [treeOpen, setTreeOpen] = useState(true);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
@@ -354,23 +363,108 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
-        {/* Section 1: Chats */}
+        {/* Section 1: Chats & Pending Reviews */}
         <section className="p-2.5">
-          <button
-            type="button"
-            onClick={() => setInboxOpen((v) => !v)}
-            className="w-full flex items-center justify-between text-[11px] font-medium text-[var(--fg-muted)] hover:text-[var(--fg-primary)] py-1 px-1 cursor-pointer transition-colors"
-          >
-            <span>
-              {t.sidebar.chats} ({sessions.length})
-            </span>
-            {inboxOpen ? (
-              <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
-            )}
-          </button>
-          {inboxOpen && (
+          <div className="flex items-center justify-between gap-1 py-1 px-1">
+            <button
+              type="button"
+              onClick={() => setInboxOpen((v) => !v)}
+              className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer transition-colors"
+            >
+              <span>
+                {t.sidebar.chats} ({sessions.length})
+              </span>
+              {inboxOpen ? (
+                <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
+              )}
+            </button>
+            <div className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-[10px]">
+              <button
+                type="button"
+                data-testid="inbox-filter-all"
+                onClick={() => setInboxMode('all')}
+                className={`px-1.5 py-0.5 rounded-[3px] cursor-pointer ${
+                  inboxMode === 'all'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--fg-primary)] font-medium'
+                    : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                }`}
+              >
+                {locale === 'en' ? 'All' : '全部'}
+              </button>
+              <button
+                type="button"
+                data-testid="inbox-filter-reviews"
+                onClick={() => {
+                  setInboxOpen(true);
+                  setInboxMode('reviews');
+                }}
+                className={`px-1.5 py-0.5 rounded-[3px] cursor-pointer tabular-nums ${
+                  inboxMode === 'reviews'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                    : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                }`}
+              >
+                {locale === 'en' ? 'Reviews' : '待审'}
+                {inboxReviews.length > 0 ? ` (${inboxReviews.length})` : ''}
+              </button>
+            </div>
+          </div>
+          {inboxOpen && inboxMode === 'reviews' && (
+            <div className="mt-1.5 space-y-1.5" data-testid="inbox-reviews-list">
+              {inboxReviews.length === 0 ? (
+                <div className="px-2 py-3 text-[11px] text-[var(--fg-muted)] text-center">
+                  {locale === 'en' ? 'No pending schedule or swarm reviews.' : '当前暂无待审定时报告或协作补丁。'}
+                </div>
+              ) : (
+                inboxReviews.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1 text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="inline-flex items-center gap-1 font-medium text-[var(--fg-primary)] truncate">
+                        {item.kind === 'swarm_patch' ? (
+                          <Layers className="w-3 h-3 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+                        ) : (
+                          <CalendarClock className="w-3 h-3 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+                        )}
+                        <span className="truncate">{item.title}</span>
+                      </span>
+                      <span className="text-[10px] text-[var(--fg-muted)] shrink-0">{item.status}</span>
+                    </div>
+                    {item.summary && (
+                      <p className="text-[10px] text-[var(--fg-muted)] line-clamp-2">{item.summary}</p>
+                    )}
+                    <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                      {onOpenScheduleOrSwarm && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenScheduleOrSwarm(item.kind === 'swarm_patch' ? 'swarm' : 'schedules')
+                          }
+                          className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] text-[var(--fg-primary)] hover:border-[var(--accent)] cursor-pointer"
+                        >
+                          {locale === 'en' ? 'Open' : '查看'}
+                        </button>
+                      )}
+                      {item.kind === 'schedule_execution' && item.executionId && onAckScheduleExecution && (
+                        <button
+                          type="button"
+                          onClick={() => void onAckScheduleExecution(item.executionId!)}
+                          className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] text-[var(--status-ok)] cursor-pointer"
+                        >
+                          {locale === 'en' ? 'Ack' : '已读'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+          {inboxOpen && inboxMode === 'all' && (
             <div className="mt-1.5 space-y-0.5">
               {sessions.length > 1 && (
                 <div className="relative mb-2">

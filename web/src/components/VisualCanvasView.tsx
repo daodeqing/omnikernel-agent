@@ -56,6 +56,8 @@ export interface VisualCanvasViewProps {
   onCaptureSnapshot: (artifactId: string) => Promise<void>;
   onQuickCreatePreview: () => void;
   onFixSandboxError: (summaryPrompt: string) => Promise<void>;
+  browserOpenSignal?: number;
+  onWorkspaceEdited?: () => Promise<void>;
 }
 
 function isReadableCanvasMessage(msg: MessageRecord): boolean {
@@ -111,6 +113,8 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
   onCaptureSnapshot,
   onQuickCreatePreview,
   onFixSandboxError,
+  browserOpenSignal = 0,
+  onWorkspaceEdited,
 }) => {
   const { t } = useI18n();
   const cleanFeed = ancestryChain.filter(isReadableCanvasMessage);
@@ -209,12 +213,16 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
 
       <main className="flex-1 min-w-0 h-full overflow-hidden">
         <VisualSandboxPane
+          sessionId={sessionId}
+          spaceId={spaceId}
           artifacts={artifacts}
           activeArtifactId={activeArtifactId}
           onSelectArtifact={onSelectArtifact}
           onCaptureSnapshot={onCaptureSnapshot}
           onQuickCreatePreview={onQuickCreatePreview}
           onFixRuntimeError={onFixSandboxError}
+          browserOpenSignal={browserOpenSignal}
+          onWorkspaceEdited={onWorkspaceEdited}
         />
       </main>
     </div>

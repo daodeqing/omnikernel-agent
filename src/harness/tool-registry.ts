@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { ControlledBrowserManager } from '../ecosystem/browser-controller.js';
 import {
   type DocumentService,
   formatUntrustedDocumentBlock,
@@ -12,6 +13,8 @@ import {
 import type { GeneCatalog } from '../genes/gene-catalog.js';
 import type { Orchestrator } from '../genes/orchestrator.js';
 import type { ResearchEngine } from '../genes/research-engine.js';
+import type { SwarmCoordinator } from '../genes/swarm-coordinator.js';
+import type { LocalScheduler } from '../recipes/scheduler.js';
 import { captureScreenshot } from '../runtime/screenshot.js';
 import type { GrillManager } from '../skills/grill-manager.js';
 import type { SkillRegistry } from '../skills/skill-registry.js';
@@ -243,6 +246,9 @@ export class ToolRegistry {
   private webResearchClient?: WebResearchClient;
   private researchEngine?: ResearchEngine;
   private memoryService?: MemoryService;
+  private localScheduler?: LocalScheduler;
+  private swarmCoordinator?: SwarmCoordinator;
+  private browserManager?: ControlledBrowserManager;
 
   setDocumentService(service: DocumentService): void {
     this.documentService = service;
@@ -266,6 +272,18 @@ export class ToolRegistry {
 
   setMemoryService(service: MemoryService): void {
     this.memoryService = service;
+  }
+
+  setLocalScheduler(scheduler: LocalScheduler): void {
+    this.localScheduler = scheduler;
+  }
+
+  setSwarmCoordinator(coordinator: SwarmCoordinator): void {
+    this.swarmCoordinator = coordinator;
+  }
+
+  setBrowserManager(manager: ControlledBrowserManager): void {
+    this.browserManager = manager;
   }
 
   private registerBuiltinLazyTools(): void {
@@ -1666,6 +1684,312 @@ export class ToolRegistry {
           sourceId: ctx.sessionId,
         });
         return { toolCallId: '', name: 'memory_propose', ok: true, output: JSON.stringify(mem) };
+      },
+    );
+
+    // --- Wave 4 Lazy Tools (0 Cold-Start Schema Tokens) ---
+
+    this.registerLazyTool(
+      {
+        name: 'schedule_list',
+        description:
+          'List local schedules (once/daily, IANA timezone, next 3 triggers, missed count, approval state) and pending review inbox items.',
+        geneId: 'local_scheduler',
+        category: 'workflow',
+        keywords: ['schedule', 'cron', 'timer', 'daily', 'inbox'],
+        parameters: {
+          type: 'object',
+          properties: {
+            spaceId: { type: 'string', description: 'Optional space ID filter' },
+          },
+        },
+      },
+      async (args, ctx) => {
+        if (!this.localScheduler) {
+          return { toolCallId: '', name: 'schedule_list', ok: false, output: '', error: 'LocalScheduler not attached' };
+        }
+        const spaceId =
+          typeof args.spaceId === 'string' && args.spaceId.trim()
+            ? args.spaceId.trim()
+            : ctx.spaceId || this.db.getSession(ctx.sessionId)?.space_id || 'default-space';
+        const schedules = this.localScheduler.listSchedules(spaceId);
+        const inbox = this.localScheduler.listInboxReviews(spaceId);
+        return {
+          toolCallId: '',
+          name: 'schedule_list',
+          ok: true,
+          output: JSON.stringify({ schedules, inbox }),
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'schedule_create',
+        description:
+          'Create a local once or daily schedule with IANA timezone and misfire policy (unattended runs require pre-approved read-only templates).',
+        geneId: 'local_scheduler',
+        category: 'workflow',
+        keywords: ['schedule', 'create', 'daily', 'once', 'timezone'],
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Schedule name' },
+            recipeId: { type: 'string', description: 'Recipe ID to schedule' },
+            scheduleKind: { type: 'string', enum: ['once', 'daily'] },
+            timezone: { type: 'string', description: 'IANA timezone (e.g. Asia/Shanghai, America/New_York, UTC)' },
+            dailyTime: { type: 'string', description: 'HH:MM for daily schedule' },
+            onceLocalIso: { type: 'string', description: 'YYYY-MM-DDTHH:MM for once schedule' },
+            misfirePolicy: { type: 'string', enum: ['skip', 'coalesce_once'] },
+          },
+          required: ['name', 'recipeId', 'scheduleKind', 'timezone'],
+        },
+      },
+      async (args, ctx) => {
+        if (!this.localScheduler) {
+          return { toolCallId: '', name: 'schedule_create', ok: false, output: '', error: 'LocalScheduler not attached' };
+        }
+        const spaceId = ctx.spaceId || this.db.getSession(ctx.sessionId)?.space_id || 'default-space';
+        const schedule = this.localScheduler.createSchedule({
+          spaceId,
+          sessionId: ctx.sessionId,
+          actorId: ctx.actorId || 'local-master',
+          name: String(args.name ?? ''),
+          recipeId: String(args.recipeId ?? ''),
+          scheduleKind: args.scheduleKind === 'once' ? 'once' : 'daily',
+          timezone: String(args.timezone ?? 'UTC'),
+          dailyTime: typeof args.dailyTime === 'string' ? args.dailyTime : null,
+          onceLocalIso: typeof args.onceLocalIso === 'string' ? args.onceLocalIso : null,
+          misfirePolicy: args.misfirePolicy === 'coalesce_once' ? 'coalesce_once' : 'skip',
+          approveReadOnly: false, // Model tool call NEVER self-approves unattended runs
+          workspaceDir: ctx.workspaceDir,
+        });
+        return { toolCallId: '', name: 'schedule_create', ok: true, output: JSON.stringify(schedule) };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'swarm_run',
+        description:
+          'Launch bounded read-only /swarm parallel subagents (max depth 1, max concurrency 2, <=6 turns/agent, shared micro-USD budget; edits emit candidate patches only).',
+        geneId: 'swarm_readonly',
+        category: 'workflow',
+        keywords: ['swarm', 'subagent', 'parallel', 'readonly', 'delegate'],
+        parameters: {
+          type: 'object',
+          properties: {
+            goal: { type: 'string', description: 'Overall research or inspection goal' },
+            maxConcurrency: { type: 'number', description: 'Concurrency 1-2 (default 2)' },
+            budgetMicroUsd: { type: 'number', description: 'Shared parent budget in integer micro-USD' },
+            inputRefs: { type: 'array', items: { type: 'string' }, description: 'Authorized input file/document refs' },
+          },
+          required: ['goal'],
+        },
+      },
+      async (args, ctx) => {
+        if (!this.swarmCoordinator) {
+          return { toolCallId: '', name: 'swarm_run', ok: false, output: '', error: 'SwarmCoordinator not attached' };
+        }
+        const spaceId = ctx.spaceId || this.db.getSession(ctx.sessionId)?.space_id || 'default-space';
+        const view = await this.swarmCoordinator.startSwarm({
+          sessionId: ctx.sessionId,
+          spaceId,
+          actorId: ctx.actorId || 'local-master',
+          goal: String(args.goal ?? ''),
+          maxConcurrency: typeof args.maxConcurrency === 'number' ? args.maxConcurrency : 2,
+          budgetMicroUsd: typeof args.budgetMicroUsd === 'number' ? args.budgetMicroUsd : undefined,
+          inputRefs: Array.isArray(args.inputRefs) ? args.inputRefs.map(String) : undefined,
+          workspaceDir: ctx.workspaceDir,
+        });
+        return { toolCallId: '', name: 'swarm_run', ok: true, output: JSON.stringify(view) };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'swarm_status',
+        description: 'Inspect status, task claims, spent micro-USD, and candidate patches for /swarm runs.',
+        geneId: 'swarm_readonly',
+        category: 'workflow',
+        keywords: ['swarm', 'status', 'tasks', 'patches'],
+        parameters: {
+          type: 'object',
+          properties: {
+            swarmId: { type: 'string', description: 'Optional swarmId to fetch details' },
+          },
+        },
+      },
+      async (args, ctx) => {
+        if (!this.swarmCoordinator) {
+          return { toolCallId: '', name: 'swarm_status', ok: false, output: '', error: 'SwarmCoordinator not attached' };
+        }
+        if (typeof args.swarmId === 'string' && args.swarmId.trim()) {
+          const view = this.swarmCoordinator.getSwarmView(args.swarmId.trim());
+          if (!view) {
+            return { toolCallId: '', name: 'swarm_status', ok: false, output: '', error: `Swarm not found: ${args.swarmId}` };
+          }
+          return { toolCallId: '', name: 'swarm_status', ok: true, output: JSON.stringify(view) };
+        }
+        const list = this.swarmCoordinator.listSwarms({ sessionId: ctx.sessionId, limit: 10 });
+        return { toolCallId: '', name: 'swarm_status', ok: true, output: JSON.stringify({ swarms: list }) };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'browser_start',
+        description:
+          'Start an isolated unauthenticated browser context scoped to explicitly authorized local origins (never exposes daemon token).',
+        geneId: 'controlled_browser',
+        category: 'visual',
+        keywords: ['browser', 'isolated', 'web', 'inspect', 'start'],
+        parameters: {
+          type: 'object',
+          properties: {
+            url: { type: 'string', description: 'Authorized target URL' },
+            allowedOrigins: { type: 'array', items: { type: 'string' }, description: 'Authorized origin allowlist' },
+            width: { type: 'number', description: 'Viewport width' },
+            height: { type: 'number', description: 'Viewport height' },
+          },
+          required: ['url'],
+        },
+      },
+      async (args, ctx) => {
+        if (!this.browserManager) {
+          return { toolCallId: '', name: 'browser_start', ok: false, output: '', error: 'ControlledBrowserManager not attached' };
+        }
+        const spaceId = ctx.spaceId || this.db.getSession(ctx.sessionId)?.space_id || 'default-space';
+        const res = await this.browserManager.startSession({
+          sessionId: ctx.sessionId,
+          spaceId,
+          actorId: ctx.actorId || 'local-master',
+          workspaceDir: ctx.workspaceDir,
+          url: String(args.url ?? ''),
+          allowedOrigins: Array.isArray(args.allowedOrigins) ? args.allowedOrigins.map(String) : undefined,
+          viewport:
+            typeof args.width === 'number' || typeof args.height === 'number'
+              ? { width: Number(args.width ?? 1280), height: Number(args.height ?? 800) }
+              : undefined,
+        });
+        return {
+          toolCallId: '',
+          name: 'browser_start',
+          ok: res.ok,
+          output: JSON.stringify(res),
+          ...(res.ok ? {} : { error: res.error }),
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'browser_inspect',
+        description:
+          'Read-only inspection of current controlled browser tab, frames (marking cross-origin iframes), docVersion, and element refs.',
+        geneId: 'controlled_browser',
+        category: 'visual',
+        keywords: ['browser', 'inspect', 'dom', 'elements', 'refs'],
+        parameters: {
+          type: 'object',
+          properties: {
+            browserSessionId: { type: 'string', description: 'Active browserSessionId' },
+          },
+          required: ['browserSessionId'],
+        },
+      },
+      async (args) => {
+        if (!this.browserManager) {
+          return { toolCallId: '', name: 'browser_inspect', ok: false, output: '', error: 'ControlledBrowserManager not attached' };
+        }
+        const snap = await this.browserManager.inspectPage(String(args.browserSessionId ?? ''));
+        return { toolCallId: '', name: 'browser_inspect', ok: true, output: JSON.stringify(snap) };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'browser_action',
+        description:
+          'Perform a verified action (click/type/press/scroll) bound to tabId, frameId, docVersion, and refId. External submits always pause for approval.',
+        geneId: 'controlled_browser',
+        category: 'visual',
+        keywords: ['browser', 'click', 'type', 'press', 'scroll', 'action'],
+        parameters: {
+          type: 'object',
+          properties: {
+            browserSessionId: { type: 'string' },
+            action: { type: 'string', enum: ['click', 'type', 'press', 'scroll', 'navigate'] },
+            refId: { type: 'string' },
+            docVersion: { type: 'number' },
+            text: { type: 'string' },
+            key: { type: 'string' },
+            url: { type: 'string' },
+          },
+          required: ['browserSessionId', 'action'],
+        },
+      },
+      async (args) => {
+        if (!this.browserManager) {
+          return { toolCallId: '', name: 'browser_action', ok: false, output: '', error: 'ControlledBrowserManager not attached' };
+        }
+        const res = await this.browserManager.executeAction(String(args.browserSessionId ?? ''), {
+          action: String(args.action ?? ''),
+          refId: typeof args.refId === 'string' ? args.refId : undefined,
+          docVersion: typeof args.docVersion === 'number' ? args.docVersion : undefined,
+          text: typeof args.text === 'string' ? args.text : undefined,
+          key: typeof args.key === 'string' ? args.key : undefined,
+          url: typeof args.url === 'string' ? args.url : undefined,
+        });
+        return {
+          toolCallId: '',
+          name: 'browser_action',
+          ok: res.ok,
+          output: JSON.stringify(res),
+          ...(res.approvalId ? { approvalId: res.approvalId } : {}),
+          ...(res.ok ? {} : { error: res.error }),
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'browser_stream_dsl',
+        description:
+          'Execute line-delimited browser Streaming Action DSL (click/type/press/scroll/done) with per-line safety classification and instant stop/takeover.',
+        geneId: 'controlled_browser',
+        category: 'visual',
+        keywords: ['browser', 'stream', 'dsl', 'fastDecision', 'freefall'],
+        parameters: {
+          type: 'object',
+          properties: {
+            browserSessionId: { type: 'string' },
+            dslLines: { type: 'array', items: { type: 'string' } },
+            prompt: { type: 'string' },
+            useFastDecisionModel: { type: 'boolean' },
+          },
+          required: ['browserSessionId'],
+        },
+      },
+      async (args) => {
+        if (!this.browserManager) {
+          return { toolCallId: '', name: 'browser_stream_dsl', ok: false, output: '', error: 'ControlledBrowserManager not attached' };
+        }
+        const res = await this.browserManager.executeStreamingDsl(
+          String(args.browserSessionId ?? ''),
+          {
+            dslLines: Array.isArray(args.dslLines) ? args.dslLines.map(String) : undefined,
+            prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+            useFastDecisionModel: args.useFastDecisionModel === true,
+          },
+        );
+        return {
+          toolCallId: '',
+          name: 'browser_stream_dsl',
+          ok: res.ok,
+          output: JSON.stringify(res),
+          ...(res.awaitingApprovalId ? { approvalId: res.awaitingApprovalId } : {}),
+        };
       },
     );
   }
