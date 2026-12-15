@@ -5,6 +5,7 @@ import {
   Cpu,
   FlaskConical,
   GitFork,
+  Network,
   Plus,
   Radar,
   RefreshCw,
@@ -60,7 +61,7 @@ export interface GatewaySettingsProps {
   onClose: () => void;
 }
 
-type SettingsTab = 'providers' | 'routing' | 'capabilities' | 'safety' | 'diagnostics';
+type SettingsTab = 'providers' | 'routing' | 'capabilities' | 'integrations' | 'safety' | 'diagnostics';
 type LogLevelFilter = 'ALL' | 'INFO' | 'WARN' | 'ERROR';
 
 const DEFAULT_DOC_PARSER: DocumentParserConfig = {
@@ -152,6 +153,33 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   );
   const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
 
+  // Wave 7: Integrations & Channels state (all default OFF)
+  const [imEnabledDraft, setImEnabledDraft] = useState<boolean>(
+    Boolean(genes.find((g) => g.id === 'im_bridge')?.enabled),
+  );
+  const [a2aEnabledDraft, setA2aEnabledDraft] = useState<boolean>(
+    Boolean(genes.find((g) => g.id === 'a2a_bridge')?.enabled),
+  );
+  const [mcpAppsEnabledDraft, setMcpAppsEnabledDraft] = useState<boolean>(
+    Boolean(genes.find((g) => g.id === 'mcp_apps')?.enabled),
+  );
+  const [w7Summary, setW7Summary] = useState<{
+    imChannels: number;
+    imPendingDrafts: number;
+    a2aEndpoints: number;
+    a2aTasks: number;
+    a2aReconcile: number;
+    mcpUiResources: number;
+  }>({
+    imChannels: 0,
+    imPendingDrafts: 0,
+    a2aEndpoints: 0,
+    a2aTasks: 0,
+    a2aReconcile: 0,
+    mcpUiResources: 0,
+  });
+  const [integrationsLoaded, setIntegrationsLoaded] = useState(false);
+
   const prevOpenRef = useRef(false);
 
   const loadLocalModels = async () => {
@@ -177,10 +205,13 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
 
   const loadCapabilities = async () => {
     try {
-      const [docRes, webRes, voiceRes] = await Promise.all([
+      const [docRes, webRes, voiceRes, imSt, a2aSt, mcpAppSt] = await Promise.all([
         api.getDocumentParserConfig().catch(() => null),
         api.getWebSearchConfig().catch(() => null),
         api.getVoiceStatus().catch(() => null),
+        api.getImStatus().catch(() => null),
+        api.getA2aStatus().catch(() => null),
+        api.listMcpAppResources().catch(() => null),
       ]);
       if (docRes?.config) {
         setDocParserConfig({ ...DEFAULT_DOC_PARSER, ...docRes.config });
@@ -193,9 +224,22 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         setVoiceConfig({ ...DEFAULT_VOICE_CFG, ...voiceRes.config });
         setVoiceEnabledDraft(Boolean(voiceRes.enabled));
       }
+      if (imSt) setImEnabledDraft(Boolean(imSt.enabled));
+      if (a2aSt) setA2aEnabledDraft(Boolean(a2aSt.enabled));
+      if (mcpAppSt) setMcpAppsEnabledDraft(Boolean(mcpAppSt.enabled));
+      setW7Summary({
+        imChannels: imSt?.channelsCount ?? 0,
+        imPendingDrafts: imSt?.pendingDraftsCount ?? 0,
+        a2aEndpoints: a2aSt?.endpointsCount ?? 0,
+        a2aTasks: a2aSt?.tasksCount ?? 0,
+        a2aReconcile: a2aSt?.needsReconcileCount ?? 0,
+        mcpUiResources: mcpAppSt?.resources?.length ?? 0,
+      });
       setCapabilitiesLoaded(true);
+      setIntegrationsLoaded(true);
     } catch {
       setCapabilitiesLoaded(true);
+      setIntegrationsLoaded(true);
     }
   };
 
@@ -428,6 +472,18 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         ]);
       }
 
+      if (integrationsLoaded) {
+        const applyGene = (id: string, val: boolean) =>
+          onToggleGene
+            ? onToggleGene(id, val)
+            : api.patchGene(id, { enabled: val }).then(() => undefined);
+        await Promise.all([
+          applyGene('im_bridge', imEnabledDraft),
+          applyGene('a2a_bridge', a2aEnabledDraft),
+          applyGene('mcp_apps', mcpAppsEnabledDraft),
+        ]);
+      }
+
       await onSaveAll({
         gateways,
         routing,
@@ -468,6 +524,11 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       id: 'capabilities',
       label: locale === 'en' ? 'Capabilities & Sources' : '能力与工具源',
       icon: <Sliders className="w-3.5 h-3.5" strokeWidth={1.5} />,
+    },
+    {
+      id: 'integrations',
+      label: locale === 'en' ? 'Integrations & Channels' : '集成与通道',
+      icon: <Network className="w-3.5 h-3.5" strokeWidth={1.5} />,
     },
     { id: 'safety', label: t.settings.tabSafety, icon: <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.5} /> },
     { id: 'diagnostics', label: t.settings.tabLogs, icon: <ScrollText className="w-3.5 h-3.5" strokeWidth={1.5} /> },
@@ -1324,7 +1385,114 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
               </section>
             )}
 
-            {/* Tab 4: Safety, Theme & Language */}
+            {/* Tab 4: Integrations & Channels (Wave 7 Optional Packs — all default OFF) */}
+            {activeTab === 'integrations' && (
+              <section className="space-y-4 text-xs" data-settings-panel="integrations">
+                <div>
+                  <h3 className="text-xs font-semibold text-[var(--fg-primary)]">
+                    {locale === 'en' ? 'External Channels & Protocol Bridges' : '外部通道与跨代理协议'}
+                  </h3>
+                  <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
+                    {locale === 'en'
+                      ? 'All optional external bridges are disabled by default with zero idle outbound traffic and zero cold-start token cost.'
+                      : '所有可选外部扩展包均默认关闭，空闲零外联且冷启动 0 Token 开销；按需开启后可在扩展面板进行通道与端点管理。'}
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  {/* 1. IM External Task Entry */}
+                  <label className="flex items-start gap-2.5 p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer hover:border-[var(--accent)]">
+                    <input
+                      type="checkbox"
+                      data-testid="settings-im-bridge-toggle"
+                      checked={imEnabledDraft}
+                      onChange={(e) => setImEnabledDraft(e.target.checked)}
+                      className="accent-[var(--accent)] mt-0.5"
+                    />
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-[var(--fg-primary)]">
+                          {locale === 'en'
+                            ? 'IM External Task Entry (Telegram Long-Polling / Discord / Webhook)'
+                            : 'IM 外部任务入口（Telegram 长轮询 / Discord / Webhook）'}
+                        </span>
+                        <span className="text-[10px] omni-mono text-[var(--fg-muted)]">
+                          {w7Summary.imChannels} {locale === 'en' ? 'channels' : '通道'} ·{' '}
+                          {w7Summary.imPendingDrafts} {locale === 'en' ? 'pending drafts' : '待审草稿'}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en'
+                          ? 'Pairing-code allowlist + persistent idempotent cursors. External IM identities can only view own status and submit drafts; high-risk SafetyGuard approvals are strictly forbidden (HTTP 403).'
+                          : '配对码白名单 + 持久化幂等游标，通道失败绝不丢信；外部 IM 身份仅可查本人状态与提交待审草稿，绝对无权批准高危操作，回传前须本地预览确认。'}
+                      </span>
+                    </div>
+                  </label>
+
+                  {/* 2. A2A v1.0 Remote Bridge */}
+                  <label className="flex items-start gap-2.5 p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer hover:border-[var(--accent)]">
+                    <input
+                      type="checkbox"
+                      data-testid="settings-a2a-bridge-toggle"
+                      checked={a2aEnabledDraft}
+                      onChange={(e) => setA2aEnabledDraft(e.target.checked)}
+                      className="accent-[var(--accent)] mt-0.5"
+                    />
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-[var(--fg-primary)]">
+                          {locale === 'en'
+                            ? 'A2A v1.0 Cross-Agent Remote Bridge'
+                            : 'A2A v1.0 跨代理交接桥'}
+                        </span>
+                        <span className="text-[10px] omni-mono text-[var(--fg-muted)]">
+                          {w7Summary.a2aEndpoints} {locale === 'en' ? 'endpoints' : '端点'} ·{' '}
+                          {w7Summary.a2aTasks} {locale === 'en' ? 'tasks' : '任务'}
+                          {w7Summary.a2aReconcile > 0
+                            ? ` · ${w7Summary.a2aReconcile} needs_reconcile`
+                            : ''}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en'
+                          ? 'Connects strictly to explicitly configured remote A2A endpoints with isolated credentials (never forwards daemon Bearer token). Supports shared contextId, artifact isolation, and needs_reconcile on cancel disconnect.'
+                          : '仅连接用户显式配置的远端 A2A 端点并隔离凭证（绝不透传主守护令牌）；支持多任务共用 contextId、产物归属隔离与断线取消标记待核。'}
+                      </span>
+                    </div>
+                  </label>
+
+                  {/* 3. MCP Apps Interactive Views */}
+                  <label className="flex items-start gap-2.5 p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer hover:border-[var(--accent)]">
+                    <input
+                      type="checkbox"
+                      data-testid="settings-mcp-apps-toggle"
+                      checked={mcpAppsEnabledDraft}
+                      onChange={(e) => setMcpAppsEnabledDraft(e.target.checked)}
+                      className="accent-[var(--accent)] mt-0.5"
+                    />
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-[var(--fg-primary)]">
+                          {locale === 'en'
+                            ? 'MCP Apps Interactive Tool Views (ui:// Sandbox)'
+                            : 'MCP Apps 工具交互视图（ui:// 隔离沙盒）'}
+                        </span>
+                        <span className="text-[10px] omni-mono text-[var(--fg-muted)]">
+                          {w7Summary.mcpUiResources} {locale === 'en' ? 'ui:// views' : '个只读视图'}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en'
+                          ? 'Isolated opaque-origin iframe with strict CSP, per-render nonce, zero master token, zero external links, and cross-instance message rejection. Host-forwarded actions re-run SafetyGuard; unsupported clients degrade cleanly to plain text.'
+                          : '独立隔离源 + 严格 CSP + 每实例独立 nonce，绝不携带主令牌、禁止外链/直接调工具、拒绝跨实例消息；宿主转交动作重走 SafetyGuard，不支持隔离时自动纯文本回退。'}
+                      </span>
+                    </div>
+                  </label>
+                </div>
+              </section>
+            )}
+
+            {/* Tab 5: Safety, Theme & Language */}
             {activeTab === 'safety' && (
               <section className="space-y-4" data-settings-panel="safety">
                 <div>

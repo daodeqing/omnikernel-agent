@@ -556,8 +556,25 @@ export async function handleAutomationRoutes(
   // GET /api/schedules/inbox
   if (method === 'GET' && pathname === '/api/schedules/inbox') {
     const spaceId = url.searchParams.get('spaceId') || undefined;
+    const baseItems = ctx.localScheduler.listInboxReviews(spaceId);
+    const imDraftItems = ctx.imBridge
+      .listDrafts({ status: 'pending_review', limit: 30 })
+      .filter((d) => !spaceId || d.space_id === spaceId)
+      .map((d) => ({
+        id: `im_draft_${d.draft_id}`,
+        kind: 'im_draft' as const,
+        title: `[IM:${d.platform}] ${d.title}`,
+        status: d.status,
+        summary: `${d.sender_name || d.sender_id}: ${d.content.slice(0, 120)}`,
+        sessionId: d.session_id,
+        spaceId: d.space_id,
+        imDraftId: d.draft_id,
+        imPlatform: d.platform,
+        createdAt: d.created_at,
+      }));
+    const merged = [...baseItems, ...imDraftItems].sort((a, b) => b.createdAt - a.createdAt);
     sendJson(res, 200, {
-      items: ctx.localScheduler.listInboxReviews(spaceId),
+      items: merged,
     });
     return true;
   }

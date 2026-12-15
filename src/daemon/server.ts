@@ -3,9 +3,11 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import { WebSocket, WebSocketServer } from 'ws';
 import { type AppConfig, ensureDaemonToken, loadConfig } from '../config.js';
+import { A2aBridgeManager } from '../ecosystem/a2a-bridge.js';
 import { AcpManager } from '../ecosystem/acp-adapter.js';
 import { ControlledBrowserManager } from '../ecosystem/browser-controller.js';
 import { DocumentService } from '../ecosystem/document-parser.js';
+import { ImBridgeManager } from '../ecosystem/im-bridge.js';
 import { LocalRagEngine } from '../ecosystem/local-rag.js';
 import { LspManager } from '../ecosystem/lsp-manager.js';
 import { McpClientManager } from '../ecosystem/mcp-client.js';
@@ -56,6 +58,7 @@ import {
   type DaemonRouteContext,
   decodeSegment,
   HttpRequestError,
+  isImChannelRouteAllowed,
   isMobileRouteAllowed,
   isValidLocale,
   isValidPermissionMode,
@@ -69,12 +72,18 @@ import {
 } from './routes/context.js';
 import { handleEcosystemRoutes } from './routes/ecosystem.js';
 import { handleGatewayRoutes } from './routes/gateways.js';
-import { handleSandboxRoute, handleSnapshotRoute, handleStaticUi } from './routes/sandbox.js';
+import {
+  handleSandboxRoute,
+  handleSnapshotRoute,
+  handleStaticUi,
+  McpAppSandboxManager,
+} from './routes/sandbox.js';
 import { handleSessionRoutes } from './routes/sessions.js';
 import { handleWave3Routes } from './routes/wave3.js';
 import { handleWave4Routes } from './routes/wave4.js';
 import { handleWave5Routes } from './routes/wave5.js';
 import { handleWave6Routes } from './routes/wave6.js';
+import { handleWave7Routes } from './routes/wave7.js';
 import { StreamBuffer } from './stream-buffer.js';
 import crypto from 'node:crypto';
 
@@ -314,7 +323,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     ...(lspIdleMs !== undefined ? { idleSleepMs: lspIdleMs } : {}),
   });
   const ragEngine = new LocalRagEngine(config.dataDir);
-  const mcpClient = new McpClientManager({ db, toolRegistry, safetyGuard });
+  const mcpClient = new McpClientManager({ db, toolRegistry, safetyGuard, geneCatalog });
 
   const parsePositiveEnvInt = (name: string): number | undefined => {
     const raw = process.env[name]?.trim();
@@ -432,6 +441,18 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     gatewayPool,
     geneCatalog,
   });
+  const imBridge = new ImBridgeManager({
+    db,
+    geneCatalog,
+    emitEvent,
+  });
+  const a2aBridge = new A2aBridgeManager({
+    db,
+    geneCatalog,
+    daemonMasterToken: token,
+    emitEvent,
+  });
+  const mcpAppSandbox = new McpAppSandboxManager();
 
   recipeEngine.setBrowserInspector(async (inspectInput) => {
     if (!geneCatalog.isEnabled('controlled_browser')) {
@@ -489,6 +510,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   toolRegistry.setLivePilotBridge(livePilotBridge);
   toolRegistry.setRepoMapService(repoMapService);
   toolRegistry.setLocalModelLifecycle(localModelLifecycle);
+  toolRegistry.setA2aBridge(a2aBridge);
 
   agentLoop.setHookManager(hookManager);
   agentLoop.setExtensionHooks(extensionManager);
@@ -546,6 +568,10 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         scopes: [...MOBILE_ALLOWED_SCOPES],
         tokenId: matchedMeta.id,
       };
+    }
+    const imPrincipal = imBridge.authenticateImToken(candidate);
+    if (imPrincipal) {
+      return imPrincipal;
     }
     return null;
   }
@@ -702,6 +728,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     voiceAdapter,
     repoMapService,
     localModelLifecycle,
+    imBridge,
+    a2aBridge,
+    mcpAppSandbox,
     emitEvent,
     resolveWorkspaceDir,
     getAppSettings,
@@ -746,6 +775,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (await handleWave4Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave5Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave6Routes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleWave7Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleSessionRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleGatewayRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleAutomationRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
@@ -768,6 +798,28 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
     if (method === 'GET' && pathname === '/healthz') {
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Isolated MCP Apps sandbox route: authenticated strictly by ephemeral renderTicket (NEVER master Bearer token)
+    if (pathname.startsWith('/sandbox/mcp-app/')) {
+      const settings = getAppSettings();
+      if (!isAllowedOriginHeader(req.headers.origin, settings.allowLanRemote)) {
+        sendJson(res, 403, { error: 'Forbidden origin' });
+        return;
+      }
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return;
+      }
+      if (url.searchParams.has('token') || extractBearerToken(req)) {
+        sendJson(res, 400, {
+          error: 'Daemon master token is strictly forbidden on MCP App sandbox routes; use ephemeral render ticket',
+          code: 'MASTER_TOKEN_FORBIDDEN_IN_SANDBOX',
+        });
+        return;
+      }
+      handleSandboxRoute(routeCtx, pathname, res, url);
       return;
     }
 
@@ -809,6 +861,17 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         return;
       }
 
+      if (principal.role === 'im_channel' && !isImChannelRouteAllowed(method, pathname)) {
+        const isApprovalAttempt = pathname.includes('/approvals/');
+        sendJson(res, 403, {
+          error: isApprovalAttempt
+            ? `Forbidden: IM identity (${principal.actorId}) cannot approve SafetyGuard actions`
+            : `Forbidden: IM identity (${principal.actorId}) cannot access ${method} ${pathname}`,
+          code: isApprovalAttempt ? 'IM_APPROVAL_FORBIDDEN' : 'IM_ROUTE_FORBIDDEN',
+        });
+        return;
+      }
+
       try {
         if (isApi) {
           await handleApiRoute(method, pathname, url, req, res);
@@ -817,7 +880,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
             sendJson(res, 405, { error: 'Method not allowed' });
             return;
           }
-          handleSandboxRoute(routeCtx, pathname, res);
+          handleSandboxRoute(routeCtx, pathname, res, url);
         } else if (isSnapshot) {
           if (method !== 'GET') {
             sendJson(res, 405, { error: 'Method not allowed' });
@@ -972,6 +1035,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       socket.destroy();
       return;
     }
+    if (principal.role === 'im_channel') {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
 
     const initialSessionId = url.searchParams.get('sessionId')?.trim() || '';
     const initialRunId = url.searchParams.get('runId')?.trim() || '';
@@ -1018,7 +1086,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
           event.type === 'browser.updated' ||
           event.type === 'browser.dsl.step' ||
           event.type === 'browser.takeover' ||
-          event.type === 'browser.emergency_stopped';
+          event.type === 'browser.emergency_stopped' ||
+          event.type === 'im.draft_created' ||
+          event.type === 'im.updated' ||
+          event.type === 'a2a.task_updated' ||
+          event.type === 'mcp_app.updated';
         if (
           event.type === 'extension.reloaded' ||
           event.type === 'worktree.updated' ||
@@ -1122,6 +1194,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       localScheduler.start();
     }
     localModelLifecycle.startSweepLoop();
+    imBridge.startPolling();
     await extensionManager.reload({ workspaceDir: resolveWorkspaceDir() });
     isStarted = true;
     return { host: boundHost, port: boundPort, token };
@@ -1136,6 +1209,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     omarchyWatcher.stop();
     localScheduler.stop();
     localModelLifecycle.stop();
+    imBridge.stop();
     await swarmCoordinator.stopAll().catch(() => {});
     await browserManager.shutdownAll().catch(() => {});
     await ptyManager.shutdownAll().catch(() => {});
@@ -1235,6 +1309,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     voiceAdapter,
     repoMapService,
     localModelLifecycle,
+    imBridge,
+    a2aBridge,
+    mcpAppSandbox,
     start,
     stop,
   };

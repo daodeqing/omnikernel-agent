@@ -39,6 +39,46 @@ This repository is pre-configured for autonomous end-to-end coding, testing, and
 
 ---
 
+## Implemented Capabilities Overview (Phase 1–3 + Incremental Waves 1–7)
+
+All optional capability packs keep **0 cold-start Schema Tokens** (lazy `ToolSearch` registration). Optional integrations that touch external networks, desktop input, audio devices, or third-party protocols ship **disabled by default (`enabled: false`, zero idle egress, zero telemetry)** until explicitly enabled by the user.
+
+| Layer / Wave | Capabilities | Default State & Security Invariant |
+| :--- | :--- | :--- |
+| **Phase 1 Core** | `< 1,400` token microkernel (`read_file`, `write_file`, `edit_file`, `run_shell`), SQLite session tree (`/fork`), `SafetyGuard` + Checkpoint Undo, local PII redaction, `8317` multi-key failover pool, dual-mode UI (Control / Visual), Omarchy live `colors.toml` sync, LAN Mobile QR companion | Core ON; `127.0.0.1` + 256-bit Bearer + `Origin` check; `0` telemetry |
+| **Phase 2 & 3** | Lazy Git Worktrees (NTFS Junction / symlink `node_modules`), hot-reload TS extensions (`/reload`), 3-layer deterministic Hooks, YAML Recipes, isolated Script Mode, Tauri v2 native desktop shell, ACP CLI workers, auto-sleeping LSP, dormant transparent local RAG | Lazy / dormant by default (`0` idle RAM / `0` cold-start tokens) |
+| **Wave 1** | Verifiable execution kernel, `RoleRequestService` explicit routing, micro-USD budget pre-reservation, RBAC principal isolation, Recipe v2 | Core ON; zero silent model upgrades |
+| **Wave 2** | Streaming chunked uploads, large tool output spill objects, versioned document citations & parser adapter (Docling / CLI) | Lazy on demand |
+| **Wave 3** | Declarative `SKILL.md` trust verification, `/grill-me` structured interview, controlled `/research` web search, cross-session long-term memories | `/research` web search **default OFF** (explicit domain allowlist) |
+| **Wave 4** | Local task scheduler, read-only `/swarm` investigation, isolated browser automation & Freefall streaming action DSL with physical takeover yield | Browser / automation **default OFF**; high-risk actions require `SafetyGuard` |
+| **Wave 5** | Reconnectable PTY terminal (zero Node C++ native addons; Rust `portable-pty` helper / controlled process bridge, Takeover clears queued agent input, password masking), Freefall-style **LivePilot** desktop sidecar (`live_pilot`), pluggable offline **Voice Input** (`voice_input`) | `live_pilot` & `voice_input` **default OFF**; double-`Esc` kill switch; voice inserts into draft only (never auto-sends) |
+| **Wave 6** | `/honest` (`/strict`) truthfulness & blocker-first mode + `[STRICT_HONESTY_SIGNAL]`, **Repo Symbol Map** (`repo_map` reusing LSP with honest degraded fallback), **Local Model Residency & Idle TTL** (`local_model_lifecycle`, strict client-ownership eviction), Unified Settings Center | `/honest` **default OFF** (`0` cold-start token tax); `repo_map` & `local_model_lifecycle` lazy |
+| **Wave 7** | **IM External Task Entry** (`im_bridge`: Telegram long-polling / Discord / Webhook, single-use pairing, allowlist, crash-safe atomic cursor, inbox drafts), **A2A v1.0 Remote Bridge** (`a2a_bridge`: shared `contextId`, cross-task artifact isolation, `needs_reconcile` cancel), **MCP Apps** (`mcp_apps`: read-only `ui://` sandboxed iframe with strict CSP + per-render `nonce` + plain-text fallback) | `im_bridge`, `a2a_bridge`, `mcp_apps` **all default OFF (0 idle egress)**; IM receives `403` on approvals; master Bearer token never sent to A2A endpoints or MCP App sandboxes |
+
+---
+
+## Local Build & Verification (Node.js >= 24)
+
+```bash
+npm ci && npm --prefix web ci
+npm run typecheck
+npm run build
+# Full regression gate (13 suites):
+node scripts/verify-phase1.mjs
+node scripts/verify-phase2.mjs
+node scripts/verify-phase3.mjs
+node scripts/verify-wave1.mjs
+node scripts/verify-wave2.mjs
+node scripts/verify-wave3.mjs
+node scripts/verify-wave4.mjs
+node scripts/verify-wave5.mjs
+node scripts/verify-wave6.mjs
+node scripts/verify-wave7.mjs
+npm run verify:ui
+```
+
+---
+
 ## Launching in Antigravity Cloud
 
 1. Open this repository (`daodeqing/omnikernel-agent`) in **Antigravity Cloud**.

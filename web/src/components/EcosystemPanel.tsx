@@ -37,6 +37,7 @@ import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
 const LazyLivePilotPanel = lazy(() => import('./LivePilotPanel'));
+const LazyWave7IntegrationsPanel = lazy(() => import('./Wave7IntegrationsPanel'));
 
 export interface EcosystemPanelProps {
   open: boolean;
@@ -48,7 +49,7 @@ export interface EcosystemPanelProps {
   onClose: () => void;
 }
 
-type EcoTab = 'mcp' | 'acp' | 'lsp' | 'rag' | 'livepilot';
+type EcoTab = 'mcp' | 'acp' | 'lsp' | 'rag' | 'livepilot' | 'integrations';
 
 interface McpPresetTemplate {
   id: string;
@@ -658,6 +659,20 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           >
             <Monitor className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>{locale === 'en' ? 'Desktop Sidecar' : '桌面操控'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="ecosystem-tab-integrations"
+            onClick={() => setTab('integrations')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
+              tab === 'integrations'
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <span>{locale === 'en' ? 'Channels & Apps' : '通道与协议'}</span>
           </button>
         </div>
 
@@ -1416,6 +1431,18 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                 enabled={livePilotEnabled}
                 onEnableGene={onEnableLivePilot}
               />
+            </Suspense>
+          )}
+
+          {tab === 'integrations' && (
+            <Suspense
+              fallback={
+                <div className="py-6 text-center text-xs text-[var(--fg-muted)]">
+                  {locale === 'en' ? 'Loading channels and protocols...' : '正在加载外部通道与协议面板...'}
+                </div>
+              }
+            >
+              <LazyWave7IntegrationsPanel sessionId={activeSessionId} />
             </Suspense>
           )}
         </div>

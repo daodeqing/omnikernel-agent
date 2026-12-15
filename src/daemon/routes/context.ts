@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AppConfig } from '../../config.js';
+import type { A2aBridgeManager } from '../../ecosystem/a2a-bridge.js';
 import type { AcpManager } from '../../ecosystem/acp-adapter.js';
 import type { ControlledBrowserManager } from '../../ecosystem/browser-controller.js';
 import type { DocumentService } from '../../ecosystem/document-parser.js';
+import type { ImBridgeManager } from '../../ecosystem/im-bridge.js';
 import type { LocalRagEngine } from '../../ecosystem/local-rag.js';
 import type { LspManager } from '../../ecosystem/lsp-manager.js';
 import type { McpClientManager } from '../../ecosystem/mcp-client.js';
@@ -48,6 +50,7 @@ import type {
   ThemeMode,
   UiMode,
 } from '../../types.js';
+import type { McpAppSandboxManager } from './sandbox.js';
 
 export const MAX_JSON_BODY_BYTES = 10 * 1024 * 1024;
 export const PAIRING_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -81,6 +84,17 @@ export function getRequestPrincipal(req: IncomingMessage): CallerPrincipal {
       tokenId: 'master',
     }
   );
+}
+
+/**
+ * External IM principals can ONLY check status or submit inbound IM events.
+ * They can NEVER approve SafetyGuard actions or access local admin APIs.
+ */
+export function isImChannelRouteAllowed(method: string, pathname: string): boolean {
+  const m = method.toUpperCase();
+  if (m === 'GET' && pathname === '/api/im/status') return true;
+  if (m === 'POST' && /^\/api\/im\/channels\/[^/]+\/events$/.test(pathname)) return true;
+  return false;
 }
 
 export function isMobileRouteAllowed(method: string, pathname: string): boolean {
@@ -143,7 +157,7 @@ export function assertMasterPrincipal(req: IncomingMessage, actionLabel: string)
   if (principal.role !== 'master') {
     throw new HttpRequestError(
       403,
-      `Forbidden: mobile pairing credential (${principal.actorId}) cannot perform ${actionLabel}`,
+      `Forbidden: ${principal.role} credential (${principal.actorId}) cannot perform ${actionLabel}`,
     );
   }
   return principal;
@@ -208,6 +222,9 @@ export interface DaemonRouteContext {
   voiceAdapter: VoiceInputAdapter;
   repoMapService: RepoMapService;
   localModelLifecycle: LocalModelLifecycleManager;
+  imBridge: ImBridgeManager;
+  a2aBridge: A2aBridgeManager;
+  mcpAppSandbox: McpAppSandboxManager;
   emitEvent: (sessionId: string, type: StreamEventType, payload: Record<string, unknown>) => void;
   resolveWorkspaceDir: (sessionId?: string) => string;
   getAppSettings: () => AppSettings;

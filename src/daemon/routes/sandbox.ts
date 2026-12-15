@@ -1,8 +1,392 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { McpAppInstanceView } from '../../types.js';
 import { type DaemonRouteContext, decodeSegment, sendJson } from './context.js';
+
+export class McpAppSandboxError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'McpAppSandboxError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+interface StoredMcpAppInstance {
+  view: McpAppInstanceView;
+  renderTicket: string | null;
+  sanitizedHtml: string | null;
+  expiresAt: number;
+}
+
+const ALLOWED_MCP_APP_MSG_TYPES = new Set([
+  'mcp_app:ready',
+  'mcp_app:filter',
+  'mcp_app:action_request',
+  'mcp_app:resize',
+]);
+
+function stripHtmlForFallback(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizeMcpAppHtml(rawHtml: string, instanceId: string, nonce: string): string {
+  // Strip any external scripts, external stylesheets/links, nested frames, base tags, objects, or inline event handlers
+  let cleaned = rawHtml
+    .replace(/<script\b[^>]*\bsrc\s*=[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<link\b[^>]*\bhref\s*=\s*["']?\s*(?:https?:|\/\/)[^>]*>/gi, '')
+    .replace(/<(?:iframe|object|embed|applet|base|meta[^>]+http-equiv\s*=\s*["']?refresh)[^>]*>(?:[\s\S]*?<\/(?:iframe|object|embed|applet)>)?/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/href\s*=\s*["']\s*(?:https?:|javascript:)[^"']*["']/gi, 'href="#blocked-external"')
+    .replace(/action\s*=\s*["']\s*(?:https?:|\/\/)[^"']*["']/gi, 'action="#blocked-external"');
+
+  // Attach strict per-render nonce to remaining inline <script> tags, stripping any foreign nonce
+  cleaned = cleaned.replace(/<script\b([^>]*)>/gi, (_m, attrs: string) => {
+    const safeAttrs = attrs.replace(/\bnonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '').trim();
+    return `<script nonce="${nonce}"${safeAttrs ? ` ${safeAttrs}` : ''}>`;
+  });
+
+  // Strict isolated bridge script: NO daemon token, NO Tauri IPC, NO direct MCP tool calls
+  const bridgeScript = `<script nonce="${nonce}">
+(function(){
+  try { delete window.__OMNIKERNEL_DAEMON__; } catch (_) {}
+  try { delete window.__TAURI__; } catch (_) {}
+  try { delete window.__TAURI_INTERNALS__; } catch (_) {}
+  var INSTANCE_ID = ${JSON.stringify(instanceId)};
+  var NONCE = ${JSON.stringify(nonce)};
+  var ALLOWED = { 'mcp_app:ready': 1, 'mcp_app:filter': 1, 'mcp_app:action_request': 1, 'mcp_app:resize': 1 };
+  window.__MCP_APP_HOST__ = Object.freeze({
+    instanceId: INSTANCE_ID,
+    post: function(type, payload) {
+      if (!ALLOWED[type]) throw new Error('Disallowed MCP App message type: ' + type);
+      window.parent.postMessage({
+        type: type,
+        sourceInstanceId: INSTANCE_ID,
+        nonce: NONCE,
+        payload: payload || {}
+      }, '*');
+    }
+  });
+  window.parent.postMessage({
+    type: 'mcp_app:ready',
+    sourceInstanceId: INSTANCE_ID,
+    nonce: NONCE,
+    payload: { readOnly: true }
+  }, '*');
+})();
+</script>`;
+
+  if (/<\/head>/i.test(cleaned)) {
+    return cleaned.replace(/<\/head>/i, `${bridgeScript}\n</head>`);
+  }
+  if (/<body[^>]*>/i.test(cleaned)) {
+    return cleaned.replace(/<body[^>]*>/i, (m) => `${m}\n${bridgeScript}`);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8" />${bridgeScript}</head><body>${cleaned}</body></html>`;
+}
+
+export class McpAppSandboxManager {
+  private readonly instances = new Map<string, StoredMcpAppInstance>();
+
+  private pruneExpired(): void {
+    const now = Date.now();
+    for (const [id, rec] of this.instances.entries()) {
+      if (rec.expiresAt <= now) {
+        this.instances.delete(id);
+      }
+    }
+    while (this.instances.size > 128) {
+      const oldest = this.instances.keys().next().value;
+      if (!oldest) break;
+      this.instances.delete(oldest);
+    }
+  }
+
+  createRenderInstance(input: {
+    serverId: string;
+    resourceUri: string;
+    sessionId: string;
+    html: string;
+    textFallback?: string;
+    clientSupportsIsolation?: boolean;
+    isolationAvailable?: boolean;
+  }): McpAppInstanceView {
+    this.pruneExpired();
+    const now = Date.now();
+    const instanceId = `mcpa_${crypto.randomBytes(8).toString('hex')}`;
+    const textContent = (input.textFallback && input.textFallback.trim()) || stripHtmlForFallback(input.html);
+
+    const canIsolate =
+      input.clientSupportsIsolation !== false && input.isolationAvailable !== false;
+
+    if (!canIsolate) {
+      const view: McpAppInstanceView = {
+        instanceId,
+        serverId: input.serverId,
+        resourceUri: input.resourceUri,
+        sessionId: input.sessionId,
+        renderMode: 'text_fallback',
+        fallbackReason:
+          input.clientSupportsIsolation === false
+            ? 'CLIENT_UNSUPPORTED_TEXT_FALLBACK'
+            : 'ISOLATION_UNAVAILABLE_TEXT_FALLBACK',
+        iframeUrl: null,
+        textContent,
+        nonce: null,
+        csp: null,
+        filterState: {},
+        createdAt: now,
+      };
+      this.instances.set(instanceId, {
+        view,
+        renderTicket: null,
+        sanitizedHtml: null,
+        expiresAt: now + 30 * 60_000,
+      });
+      return { ...view };
+    }
+
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const renderTicket = `rtk_${crypto.randomBytes(24).toString('hex')}`;
+    const csp = [
+      'sandbox allow-scripts',
+      "default-src 'none'",
+      `script-src 'nonce-${nonce}'`,
+      "style-src 'unsafe-inline'",
+      'img-src data:',
+      "connect-src 'none'",
+      "form-action 'none'",
+      "base-uri 'none'",
+      "frame-ancestors 'self'",
+    ].join('; ');
+    const sanitizedHtml = sanitizeMcpAppHtml(input.html, instanceId, nonce);
+    const view: McpAppInstanceView = {
+      instanceId,
+      serverId: input.serverId,
+      resourceUri: input.resourceUri,
+      sessionId: input.sessionId,
+      renderMode: 'sandboxed_iframe',
+      iframeUrl: `/sandbox/mcp-app/${encodeURIComponent(instanceId)}?ticket=${encodeURIComponent(renderTicket)}`,
+      textContent,
+      nonce,
+      csp,
+      filterState: {},
+      createdAt: now,
+    };
+    this.instances.set(instanceId, {
+      view,
+      renderTicket,
+      sanitizedHtml,
+      expiresAt: now + 30 * 60_000,
+    });
+    return { ...view };
+  }
+
+  getInstance(instanceId: string): McpAppInstanceView | undefined {
+    this.pruneExpired();
+    const rec = this.instances.get(instanceId);
+    return rec ? { ...rec.view, filterState: { ...rec.view.filterState } } : undefined;
+  }
+
+  listInstances(sessionId?: string): McpAppInstanceView[] {
+    this.pruneExpired();
+    const out: McpAppInstanceView[] = [];
+    for (const rec of this.instances.values()) {
+      if (!sessionId || rec.view.sessionId === sessionId) {
+        out.push({ ...rec.view, filterState: { ...rec.view.filterState } });
+      }
+    }
+    return out.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  validateRenderTicket(instanceId: string, ticket: string): boolean {
+    this.pruneExpired();
+    const rec = this.instances.get(instanceId);
+    if (!rec || !rec.renderTicket || !ticket) return false;
+    const a = Buffer.from(rec.renderTicket, 'utf8');
+    const b = Buffer.from(ticket, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  serveSandboxedHtml(instanceId: string, ticket: string, res: ServerResponse): boolean {
+    this.pruneExpired();
+    const rec = this.instances.get(instanceId);
+    if (!rec || rec.view.renderMode !== 'sandboxed_iframe' || !rec.sanitizedHtml || !rec.view.csp) {
+      sendJson(res, 404, { error: 'MCP App sandbox instance not found' });
+      return true;
+    }
+    if (!this.validateRenderTicket(instanceId, ticket)) {
+      sendJson(res, 401, { error: 'Invalid MCP App render ticket' });
+      return true;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': rec.view.csp,
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Cache-Control': 'no-store',
+    });
+    res.end(rec.sanitizedHtml);
+    return true;
+  }
+
+  async handleMessage(
+    ctx: DaemonRouteContext,
+    instanceId: string,
+    input: {
+      type: string;
+      sourceInstanceId?: string;
+      nonce?: string;
+      payload?: Record<string, unknown>;
+      directToolCall?: boolean;
+      waitForApprovalDecision?: boolean;
+    },
+  ): Promise<{
+    ok: boolean;
+    type: string;
+    readOnly?: boolean;
+    filterState?: Record<string, unknown>;
+    approvalId?: string;
+    status?: string;
+    toolExecuted?: boolean;
+    toolOutput?: unknown;
+  }> {
+    this.pruneExpired();
+    const rec = this.instances.get(instanceId);
+    if (!rec) {
+      throw new McpAppSandboxError(404, 'INSTANCE_NOT_FOUND', `MCP App instance not found: ${instanceId}`);
+    }
+    if (input.directToolCall) {
+      throw new McpAppSandboxError(
+        403,
+        'DIRECT_TOOL_CALL_FORBIDDEN',
+        'MCP App sandbox views cannot directly invoke tools; actions must be forwarded to host SafetyGuard',
+      );
+    }
+    if (!ALLOWED_MCP_APP_MSG_TYPES.has(input.type)) {
+      throw new McpAppSandboxError(400, 'DISALLOWED_MESSAGE_TYPE', `Message type not allowed: ${input.type}`);
+    }
+    // Cross-instance isolation & cryptographic nonce check
+    if (
+      rec.view.renderMode === 'sandboxed_iframe' &&
+      (input.sourceInstanceId !== instanceId || !input.nonce || input.nonce !== rec.view.nonce)
+    ) {
+      throw new McpAppSandboxError(
+        403,
+        'CROSS_INSTANCE_MESSAGE_REJECTED',
+        'Rejected cross-instance or mismatched-nonce MCP App message',
+      );
+    }
+
+    if (input.type === 'mcp_app:ready' || input.type === 'mcp_app:resize') {
+      return { ok: true, type: input.type, readOnly: true };
+    }
+
+    if (input.type === 'mcp_app:filter') {
+      const nextFilter =
+        input.payload && typeof input.payload === 'object' ? { ...rec.view.filterState, ...input.payload } : {};
+      rec.view.filterState = nextFilter;
+      return {
+        ok: true,
+        type: 'mcp_app:filter',
+        readOnly: true,
+        filterState: { ...rec.view.filterState },
+        toolExecuted: false,
+      };
+    }
+
+    // mcp_app:action_request -> MUST ALWAYS pass through host SafetyGuard approval!
+    const payload = input.payload ?? {};
+    const toolName = typeof payload.toolName === 'string' ? payload.toolName.trim() : '';
+    const toolArgs =
+      payload.arguments && typeof payload.arguments === 'object' && !Array.isArray(payload.arguments)
+        ? (payload.arguments as Record<string, unknown>)
+        : {};
+    if (!toolName) {
+      throw new McpAppSandboxError(400, 'MISSING_TOOL_NAME', 'action_request requires payload.toolName');
+    }
+
+    const actionName = `mcp_app:${rec.view.serverId}:${toolName}`;
+    const target = `${rec.view.serverId}/${toolName}`;
+    const riskReason = `MCP App (${rec.view.resourceUri}) requested host action "${toolName}". Explicit SafetyGuard approval is required.`;
+    const { approval, decisionPromise } = ctx.safetyGuard.requestApproval(
+      rec.view.sessionId,
+      actionName,
+      toolArgs,
+      riskReason,
+      {
+        actorId: 'local-master',
+        spaceId: 'default-space',
+        action: actionName,
+        target,
+      },
+    );
+
+    if (input.waitForApprovalDecision === false) {
+      return {
+        ok: false,
+        type: 'mcp_app:action_request',
+        approvalId: approval.id,
+        status: 'pending_approval',
+        toolExecuted: false,
+      };
+    }
+
+    const decision = await decisionPromise;
+    if (!decision.approved) {
+      return {
+        ok: false,
+        type: 'mcp_app:action_request',
+        approvalId: approval.id,
+        status: 'rejected',
+        toolExecuted: false,
+      };
+    }
+
+    const verified = ctx.safetyGuard.verifyAndConsumeApproval(approval.id, {
+      actorId: 'local-master',
+      spaceId: 'default-space',
+      sessionId: rec.view.sessionId,
+      action: actionName,
+      target,
+      args: toolArgs,
+      policyVersion: approval.policy_version ?? undefined,
+    });
+    if (!verified.valid) {
+      throw new McpAppSandboxError(403, 'APPROVAL_INVALID', verified.reason || 'Approval invalid');
+    }
+
+    const toolOutput = await ctx.mcpClient.callTool(rec.view.serverId, toolName, toolArgs, {
+      sessionId: rec.view.sessionId,
+      spaceId: 'default-space',
+      actorId: 'local-master',
+      workspaceDir: ctx.resolveWorkspaceDir(rec.view.sessionId),
+      permissionMode: 'workspace',
+      approvalId: approval.id,
+      policyVersion: approval.policy_version ?? undefined,
+    });
+    return {
+      ok: true,
+      type: 'mcp_app:action_request',
+      approvalId: approval.id,
+      status: 'approved_and_executed',
+      toolExecuted: true,
+      toolOutput,
+    };
+  }
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -166,7 +550,16 @@ export function handleSandboxRoute(
   ctx: DaemonRouteContext,
   pathname: string,
   res: ServerResponse,
+  url?: URL,
 ): void {
+  if (pathname.startsWith('/sandbox/mcp-app/')) {
+    const rawId = pathname.slice('/sandbox/mcp-app/'.length);
+    const instanceId = decodeSegment(rawId.split('/')[0] || '');
+    const ticket = url?.searchParams.get('ticket')?.trim() || '';
+    ctx.mcpAppSandbox.serveSandboxedHtml(instanceId, ticket, res);
+    return;
+  }
+
   const rawId = pathname.slice('/sandbox/'.length);
   const artifactId = decodeSegment(rawId.split('/')[0] || '');
   const artifact = artifactId ? ctx.db.getArtifact(artifactId) : undefined;

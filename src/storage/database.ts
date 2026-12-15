@@ -1093,6 +1093,104 @@ export class OmniDatabase {
         CREATE INDEX IF NOT EXISTS idx_live_pilot_audit_sess ON live_pilot_audit(pilot_session_id, created_at DESC);
       `);
     });
+
+    // Migration 7 (Wave 7): IM external task entry & A2A v1.0 remote bridge
+    runMigration(7, 'wave7_im_a2a_mcp_apps', () => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS im_channels (
+          channel_id TEXT PRIMARY KEY,
+          platform TEXT NOT NULL,
+          name TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          config_json TEXT NOT NULL DEFAULT '{}',
+          pairing_code TEXT,
+          pairing_expires_at INTEGER,
+          allowed_senders_json TEXT NOT NULL DEFAULT '[]',
+          status TEXT NOT NULL DEFAULT 'disabled',
+          last_error TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS im_cursors (
+          channel_id TEXT NOT NULL REFERENCES im_channels(channel_id) ON DELETE CASCADE,
+          event_id TEXT NOT NULL,
+          sender_id TEXT NOT NULL,
+          draft_id TEXT,
+          status TEXT NOT NULL DEFAULT 'processed',
+          processed_at INTEGER NOT NULL,
+          PRIMARY KEY (channel_id, event_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_im_cursors_channel ON im_cursors(channel_id, processed_at DESC);
+
+        CREATE TABLE IF NOT EXISTS im_inbox_drafts (
+          draft_id TEXT PRIMARY KEY,
+          channel_id TEXT NOT NULL REFERENCES im_channels(channel_id) ON DELETE CASCADE,
+          event_id TEXT NOT NULL,
+          sender_id TEXT NOT NULL,
+          sender_name TEXT,
+          platform TEXT NOT NULL,
+          session_id TEXT,
+          space_id TEXT NOT NULL DEFAULT 'default-space',
+          title TEXT NOT NULL,
+          content TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending_review',
+          outbound_reply_preview TEXT,
+          outbound_confirmed INTEGER NOT NULL DEFAULT 0,
+          outbound_sent_at INTEGER,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          UNIQUE(channel_id, event_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_im_drafts_status ON im_inbox_drafts(status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_im_drafts_sender ON im_inbox_drafts(channel_id, sender_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS a2a_endpoints (
+          endpoint_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          base_url TEXT NOT NULL,
+          agent_card_url TEXT,
+          auth_header_name TEXT NOT NULL DEFAULT 'Authorization',
+          auth_token TEXT,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS a2a_tasks (
+          task_id TEXT PRIMARY KEY,
+          endpoint_id TEXT NOT NULL REFERENCES a2a_endpoints(endpoint_id) ON DELETE CASCADE,
+          remote_task_id TEXT,
+          context_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          space_id TEXT NOT NULL DEFAULT 'default-space',
+          status TEXT NOT NULL DEFAULT 'submitted',
+          prompt TEXT NOT NULL,
+          input_prompt TEXT,
+          last_message TEXT,
+          error_message TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_a2a_tasks_ctx ON a2a_tasks(context_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_a2a_tasks_sess ON a2a_tasks(session_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS a2a_artifacts (
+          artifact_id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES a2a_tasks(task_id) ON DELETE CASCADE,
+          context_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          mime_type TEXT NOT NULL DEFAULT 'text/plain',
+          content TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_a2a_artifacts_task ON a2a_artifacts(task_id, created_at ASC);
+      `);
+    });
+  }
+
+  getRawDb(): DatabaseSync {
+    return this.db;
   }
 
   getSchemaVersion(): number {
