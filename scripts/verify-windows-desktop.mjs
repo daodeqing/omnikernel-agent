@@ -59,6 +59,9 @@ async function waitForReady(label, check) {
     if (await check()) return;
     await delay(200);
   }
+  if (label === 'WebView2') {
+    console.error('WebView2 created its profile:', fs.existsSync(path.join(root, 'webview')));
+  }
   throw new Error('Timed out waiting for ' + label);
 }
 const ready = (url) => fetch(url, { signal: AbortSignal.timeout(750) }).then((r) => r.ok, () => false);

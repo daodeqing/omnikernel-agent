@@ -102,6 +102,28 @@ jobs:
           cd src-tauri/target/release/bundle
           sha256sum -c SHA256SUMS.txt
 
+      - name: Ensure WebView2 is available on the Windows test runner
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          function Get-WebViewRuntimeVersion {
+            $appId = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            foreach ($key in @("HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$appId",
+                               "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$appId")) {
+              $version = Get-ItemPropertyValue -LiteralPath $key -Name pv -ErrorAction SilentlyContinue
+              if ($version -and $version -ne '0.0.0.0') { return $version }
+            }
+          }
+          $version = Get-WebViewRuntimeVersion
+          if (-not $version) {
+            choco install webview2-runtime --yes --no-progress --require-checksums
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to provision WebView2 on the release runner' }
+            $version = Get-WebViewRuntimeVersion
+          }
+          if (-not $version) { throw 'WebView2 runtime not registered' }
+          Write-Host "Microsoft WebView2 runtime $version"
+
       - name: Open the extracted portable ZIP in Windows WebView2 and exercise the UI
         if: runner.os == 'Windows'
         timeout-minutes: 5

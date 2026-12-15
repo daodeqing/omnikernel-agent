@@ -15,7 +15,7 @@
 4. **Sovereign Multi-Model Routing (`8317` CLIProxyAPI Native)**: First-class support for local OpenAI-compatible multi-account gateways (`http://127.0.0.1:8317/v1`) and any BYOK provider with automatic HTTP 429 failover, ChatWise-style pre-routing (vision/reasoning helper), Msty-style 2–4 model Split Arena + Monitor Judge, and reversible local PII/secret redaction.
 5. **Dual-Track Native Delivery (Windows + Omarchy Linux + macOS, Zero Electron Bloat, Zero Telemetry)**:
    - **Track A (Instant Cross-Platform)**: Lightweight Node.js v24 authenticated Daemon (`node:sqlite`, resumable WS streams) + 20ms React/Vite UI (IndexedDB local-first + block-memoized Markdown) + frameless Chrome/Edge `--app` desktop launcher (with native `--ozone-platform=wayland` on **Omarchy / Hyprland**, live `~/.config/omarchy/current/theme/colors.toml` theme sync, Walker `.desktop` & `systemd --user` integration) + LAN QR Mobile Approval Companion.
-   - **Track B (Native `.exe` / Linux `.AppImage` via CI)**: GitHub Actions automated **Tauri v2** native desktop compilation (Windows NSIS, MSI and portable ZIP, Linux/Omarchy AppImage, DEB, Arch package and portable TAR.GZ).
+   - **Track B (Native `.exe` / Linux `.AppImage` via CI)**: GitHub Actions automated **Tauri v2** native desktop compilation (Windows NSIS, MSI and portable ZIP, Linux/Omarchy AppImage, DEB, Arch package and portable TAR.GZ). The Windows ZIP includes Node.js and the PTY helper and requires the [Microsoft WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/).
 
 ---
 
