@@ -58,7 +58,7 @@ export interface LiveStreamState {
   tools: LiveToolItem[];
 }
 
-export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan' | 'sources';
+export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan' | 'sources' | 'terminal';
 export type SourcesSubTab = 'citations' | 'research' | 'memories' | 'skills';
 
 export function computeAncestryChain(

@@ -22,10 +22,13 @@ import type { RoleRequestService } from '../../providers/role-request-service.js
 import type { RecipeEngine } from '../../recipes/recipe-engine.js';
 import type { LocalScheduler } from '../../recipes/scheduler.js';
 import type { HookManager } from '../../runtime/hook-manager.js';
+import type { LivePilotBridge } from '../../runtime/live-pilot-bridge.js';
 import type { OmarchyThemeWatcher } from '../../runtime/omarchy-theme.js';
 import type { PiiRedactor } from '../../runtime/pii-redactor.js';
+import type { PtyManager } from '../../runtime/pty-manager.js';
 import type { SafetyGuard } from '../../runtime/safety-guard.js';
 import type { ScriptSandbox } from '../../runtime/script-sandbox.js';
+import type { VoiceInputAdapter } from '../../runtime/voice-adapter.js';
 import type { WorktreeManager } from '../../runtime/worktree-manager.js';
 import type { GrillManager } from '../../skills/grill-manager.js';
 import type { SkillRegistry } from '../../skills/skill-registry.js';
@@ -198,6 +201,9 @@ export interface DaemonRouteContext {
   localScheduler: LocalScheduler;
   swarmCoordinator: SwarmCoordinator;
   browserManager: ControlledBrowserManager;
+  ptyManager: PtyManager;
+  livePilotBridge: LivePilotBridge;
+  voiceAdapter: VoiceInputAdapter;
   emitEvent: (sessionId: string, type: StreamEventType, payload: Record<string, unknown>) => void;
   resolveWorkspaceDir: (sessionId?: string) => string;
   getAppSettings: () => AppSettings;

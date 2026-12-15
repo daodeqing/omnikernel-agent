@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -9,6 +9,7 @@ import {
   FolderTree,
   GitBranch,
   Loader2,
+  Terminal,
   Trash2,
   Unlink,
   X,
@@ -43,6 +44,8 @@ import {
   ResearchPanel,
   SkillsPanel,
 } from './Wave3Workstation';
+
+const LazyInteractiveTerminalPane = lazy(() => import('./InteractiveTerminalPane'));
 
 export interface InspectorPaneProps {
   variant: 'desktop' | 'drawer';
@@ -248,12 +251,17 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
       label: `${t.inspector.tabSources}${spaceDocuments.length > 0 ? ` (${spaceDocuments.length})` : ''}`,
       icon: <BookOpen className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
     },
+    {
+      id: 'terminal',
+      label: locale === 'en' ? 'PTY' : '终端',
+      icon: <Terminal className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
+    },
   ];
 
   const innerContent = (
     <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
       <div className="h-10 px-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-1.5 text-xs shrink-0">
-        <div role="tablist" className="flex-1 grid grid-cols-5 gap-0.5 min-w-0">
+        <div role="tablist" className="flex-1 flex items-center gap-0.5 min-w-0 overflow-x-auto">
           {tabs.map((item) => {
             const active = rightTab === item.id;
             return (
@@ -268,7 +276,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                   if (item.id === 'diff') void onRefreshGitDiff();
                   if (item.id === 'sources') void onRefreshDocuments?.();
                 }}
-                className={`inline-flex items-center justify-center gap-1 py-1 px-1 rounded-[var(--radius-sm)] text-[11px] min-w-0 truncate cursor-pointer transition-colors ${
+                className={`inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded-[var(--radius-sm)] text-[11px] min-w-0 shrink-0 whitespace-nowrap cursor-pointer transition-colors ${
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
                     : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
@@ -672,6 +680,19 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
               </>
             )}
           </div>
+        )}
+
+        {rightTab === 'terminal' && (
+          <Suspense
+            fallback={
+              <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
+                <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />
+                <span>{locale === 'en' ? 'Loading terminal...' : '正在加载交互终端...'}</span>
+              </div>
+            }
+          >
+            <LazyInteractiveTerminalPane sessionId={activeSessionId} />
+          </Suspense>
         )}
       </div>
     </div>

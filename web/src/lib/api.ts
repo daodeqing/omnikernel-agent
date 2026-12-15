@@ -36,6 +36,9 @@ import type {
   HandoffDraft,
   HookDefinition,
   InboxReviewItem,
+  LivePilotAuditRecord,
+  LivePilotCapabilities,
+  LivePilotSessionView,
   LspDiagnostic,
   LspStatus,
   McpServerRecord,
@@ -51,6 +54,9 @@ import type {
   PermissionMode,
   PlanProposal,
   PlanStep,
+  PtyBackendKind,
+  PtyReconnectResult,
+  PtySessionView,
   QueuedMessage,
   RagChunk,
   RagQueryResult,
@@ -77,6 +83,9 @@ import type {
   SwarmRunView,
   UiMode,
   UploadSessionRecord,
+  VoiceInputConfig,
+  VoiceInputStatus,
+  VoiceProviderMode,
   WebFetchOutcome,
   WebSearchConfig,
   WebSearchResultItem,
@@ -2091,6 +2100,178 @@ export const api = {
   closeBrowserSession(browserSessionId: string): Promise<{ closed: boolean }> {
     return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}`, {
       method: 'DELETE',
+    });
+  },
+
+  // --- Wave 5: Interactive PTY, LivePilot Sidecar & Voice Input ---
+
+  getPtyCapabilities(): Promise<{
+    enabled: boolean;
+    preferredBackend: PtyBackendKind;
+    rustPortablePtyAvailable: boolean;
+    pythonPtyHelperAvailable: boolean;
+    nodeNativeAddonsUsed: false;
+  }> {
+    return requestJson('/api/pty/capabilities');
+  },
+
+  listPtySessions(sessionId?: string): Promise<{ enabled: boolean; sessions: PtySessionView[] }> {
+    const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    return requestJson(`/api/pty/sessions${q}`);
+  },
+
+  createPtySession(input: {
+    sessionId: string;
+    cwd?: string;
+    shell?: string;
+    cols?: number;
+    rows?: number;
+  }): Promise<{ pty: PtySessionView }> {
+    return requestJson('/api/pty/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  reconnectPtySession(ptyId: string, afterSeq = 0): Promise<PtyReconnectResult> {
+    return requestJson(
+      `/api/pty/sessions/${encodeURIComponent(ptyId)}/reconnect?afterSeq=${Math.max(0, afterSeq)}`,
+    );
+  },
+
+  sendPtyInput(
+    ptyId: string,
+    input: { data: string; source?: 'human' | 'agent'; sensitive?: boolean },
+  ): Promise<{ ok: boolean; seq?: number; redacted?: boolean; blocked?: boolean; reason?: string }> {
+    return requestJson(`/api/pty/sessions/${encodeURIComponent(ptyId)}/input`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  resizePtySession(ptyId: string, cols: number, rows: number): Promise<{ pty: PtySessionView }> {
+    return requestJson(`/api/pty/sessions/${encodeURIComponent(ptyId)}/resize`, {
+      method: 'POST',
+      body: JSON.stringify({ cols, rows }),
+    });
+  },
+
+  sendPtySignal(
+    ptyId: string,
+    signal: 'SIGINT' | 'SIGTERM' = 'SIGINT',
+  ): Promise<{ pty: PtySessionView; signal: string }> {
+    return requestJson(`/api/pty/sessions/${encodeURIComponent(ptyId)}/signal`, {
+      method: 'POST',
+      body: JSON.stringify({ signal }),
+    });
+  },
+
+  setPtyTakeover(
+    ptyId: string,
+    active: boolean,
+    reason?: string,
+  ): Promise<{ session: PtySessionView; clearedAgentQueueCount: number }> {
+    return requestJson(`/api/pty/sessions/${encodeURIComponent(ptyId)}/takeover`, {
+      method: 'POST',
+      body: JSON.stringify({ active, reason }),
+    });
+  },
+
+  closePtySession(ptyId: string): Promise<{ pty: PtySessionView }> {
+    return requestJson(`/api/pty/sessions/${encodeURIComponent(ptyId)}/close`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  getLivePilotCapabilities(): Promise<{ enabled: boolean; capabilities: LivePilotCapabilities }> {
+    return requestJson('/api/live-pilot/capabilities');
+  },
+
+  listLivePilotSessions(
+    sessionId?: string,
+  ): Promise<{ enabled: boolean; sessions: LivePilotSessionView[] }> {
+    const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    return requestJson(`/api/live-pilot/sessions${q}`);
+  },
+
+  startLivePilotSession(input: {
+    sessionId: string;
+    lockedWindowId?: string;
+    lockedWindowTitle?: string;
+    desktopTarget?: 'native' | 'isolated_virtual_desktop';
+  }): Promise<{ pilot: LivePilotSessionView }> {
+    return requestJson('/api/live-pilot/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  emergencyStopLivePilot(
+    pilotSessionId: string,
+    reason?: string,
+  ): Promise<{ session: LivePilotSessionView; clearedQueueCount: number }> {
+    return requestJson(
+      `/api/live-pilot/sessions/${encodeURIComponent(pilotSessionId)}/emergency-stop`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+    );
+  },
+
+  stopLivePilotSession(pilotSessionId: string): Promise<{ pilot: LivePilotSessionView }> {
+    return requestJson(`/api/live-pilot/sessions/${encodeURIComponent(pilotSessionId)}/stop`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  getLivePilotAudit(
+    pilotSessionId: string,
+    limit = 50,
+  ): Promise<{ audit: LivePilotAuditRecord[] }> {
+    return requestJson(
+      `/api/live-pilot/sessions/${encodeURIComponent(pilotSessionId)}/audit?limit=${limit}`,
+    );
+  },
+
+  getVoiceStatus(): Promise<VoiceInputStatus> {
+    return requestJson('/api/voice/status');
+  },
+
+  saveVoiceConfig(patch: Partial<VoiceInputConfig>): Promise<{
+    config: VoiceInputConfig;
+    status: VoiceInputStatus;
+  }> {
+    return requestJson('/api/voice/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  transcribeVoice(input: {
+    sessionId?: string;
+    audioBase64?: string;
+    mimeType?: string;
+    language?: string;
+    provider?: VoiceProviderMode;
+    browserTranscript?: string;
+  }): Promise<{
+    text: string;
+    draftOnly: true;
+    autoSend: false;
+    deviceReleased: true;
+    audioRetained: false;
+    residualAudioFiles: number;
+  }> {
+    return requestJson('/api/voice/transcribe', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  stopVoice(): Promise<{ released: true; activeSessions: number; residualAudioFiles: number }> {
+    return requestJson('/api/voice/stop', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 };
