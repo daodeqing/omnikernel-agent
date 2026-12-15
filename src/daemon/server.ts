@@ -8,9 +8,11 @@ import { DocumentService } from '../ecosystem/document-parser.js';
 import { LocalRagEngine } from '../ecosystem/local-rag.js';
 import { LspManager } from '../ecosystem/lsp-manager.js';
 import { McpClientManager } from '../ecosystem/mcp-client.js';
+import { WebResearchClient } from '../ecosystem/web-research-client.js';
 import { ExtensionManager } from '../extensions/extension-manager.js';
 import { GeneCatalog } from '../genes/gene-catalog.js';
 import { Orchestrator } from '../genes/orchestrator.js';
+import { ResearchEngine } from '../genes/research-engine.js';
 import { AgentLoop } from '../harness/agent-loop.js';
 import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
@@ -24,7 +26,10 @@ import { PiiRedactor } from '../runtime/pii-redactor.js';
 import { SafetyGuard } from '../runtime/safety-guard.js';
 import { ScriptSandbox } from '../runtime/script-sandbox.js';
 import { WorktreeManager } from '../runtime/worktree-manager.js';
+import { GrillManager } from '../skills/grill-manager.js';
+import { SkillRegistry } from '../skills/skill-registry.js';
 import { OmniDatabase } from '../storage/database.js';
+import { MemoryService } from '../storage/memory-service.js';
 import { ObjectStore, ObjectStoreError } from '../storage/object-store.js';
 import { SessionTree } from '../storage/session-tree.js';
 import type {
@@ -58,6 +63,7 @@ import { handleEcosystemRoutes } from './routes/ecosystem.js';
 import { handleGatewayRoutes } from './routes/gateways.js';
 import { handleSandboxRoute, handleSnapshotRoute, handleStaticUi } from './routes/sandbox.js';
 import { handleSessionRoutes } from './routes/sessions.js';
+import { handleWave3Routes } from './routes/wave3.js';
 import { StreamBuffer } from './stream-buffer.js';
 import crypto from 'node:crypto';
 
@@ -324,6 +330,24 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     emitEvent,
   });
 
+  const skillRegistry = new SkillRegistry(db);
+  const grillManager = new GrillManager({ db, sessionTree, mcpClient, emitEvent });
+  const webResearchClient = new WebResearchClient({ db, mcpClient });
+  const researchEngine = new ResearchEngine({
+    db,
+    objectStore,
+    documentService,
+    webClient: webResearchClient,
+    coreExecutor,
+    roleRequestService,
+    emitEvent,
+  });
+  const memoryService = new MemoryService({ db, emitEvent });
+
+  documentService.setOnDocumentDeleted((spaceId, documentId) => {
+    memoryService.invalidateBySource(spaceId, 'document', documentId);
+  });
+
   // Automatic silent post-write/edit diagnostics self-correction loop (zero noise when clean)
   coreExecutor.setAutoDiagnose(async (filePath, workspaceDir) => {
     if (!geneCatalog.isEnabled('lsp_ondemand')) {
@@ -352,6 +376,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   toolRegistry.setLspManager(lspManager);
   toolRegistry.setRagEngine(ragEngine);
   toolRegistry.setDocumentService(documentService);
+  toolRegistry.setSkillRegistry(skillRegistry);
+  toolRegistry.setGrillManager(grillManager);
+  toolRegistry.setWebResearchClient(webResearchClient);
+  toolRegistry.setResearchEngine(researchEngine);
+  toolRegistry.setMemoryService(memoryService);
 
   agentLoop.setHookManager(hookManager);
   agentLoop.setExtensionHooks(extensionManager);
@@ -568,6 +597,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     lspManager,
     ragEngine,
     mcpClient,
+    skillRegistry,
+    grillManager,
+    webResearchClient,
+    researchEngine,
+    memoryService,
     emitEvent,
     resolveWorkspaceDir,
     getAppSettings,
@@ -608,6 +642,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     const segments = pathname.split('/').filter(Boolean).map(decodeSegment);
 
     if (await handleAttachmentRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleWave3Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleSessionRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleGatewayRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleAutomationRoutes(routeCtx, method, pathname, segments, url, req, res)) return;

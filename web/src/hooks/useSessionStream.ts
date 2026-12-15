@@ -12,13 +12,18 @@ import type {
   CrossReviewResult,
   DocumentRecord,
   GitDiffResult,
+  GrillSessionState,
+  MemoryRecord,
   MessageRecord,
   OmarchyPalette,
   PlanProposal,
   QueuedMessage,
+  ResearchRunView,
   ResolvedCitationView,
   SendMode,
   SessionInboxItem,
+  SkillIndexEntry,
+  SkillScanRejection,
   StreamEvent,
   UiMode,
 } from '../../../src/types';
@@ -53,6 +58,7 @@ export interface LiveStreamState {
 }
 
 export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan' | 'sources';
+export type SourcesSubTab = 'citations' | 'research' | 'memories' | 'skills';
 
 export function computeAncestryChain(
   nodes: MessageRecord[],
@@ -133,6 +139,14 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const [sessionCitations, setSessionCitations] = useState<CitationRecord[]>([]);
   const [activeCitation, setActiveCitation] = useState<ResolvedCitationView | null>(null);
   const [citationLoading, setCitationLoading] = useState(false);
+  const [grillInterviews, setGrillInterviews] = useState<GrillSessionState[]>([]);
+  const [researchRuns, setResearchRuns] = useState<ResearchRunView[]>([]);
+  const [spaceMemories, setSpaceMemories] = useState<MemoryRecord[]>([]);
+  const [memoryDisabledForTurn, setMemoryDisabledForTurn] = useState(false);
+  const [skillsList, setSkillsList] = useState<SkillIndexEntry[]>([]);
+  const [skillRejections, setSkillRejections] = useState<SkillScanRejection[]>([]);
+  const [sourcesSubTab, setSourcesSubTab] = useState<SourcesSubTab>('citations');
+  const [wave3Busy, setWave3Busy] = useState(false);
   const [liveMap, setLiveMap] = useState<Record<string, LiveStreamState>>({});
   const [arenaLiveCandidates, setArenaLiveCandidates] = useState<
     Record<string, LiveArenaCandidate>
@@ -223,10 +237,39 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     }
   }, []);
 
+  const refreshWave3Data = useCallback(
+    async (sessionIdOverride?: string, spaceIdOverride?: string) => {
+      const sid = sessionIdOverride ?? activeSessionRef.current;
+      const spId = spaceIdOverride ?? activeSpaceRef.current;
+      if (!spId) return;
+      try {
+        const [grillRes, researchRes, memRes, skillsRes] = await Promise.all([
+          sid ? api.listGrills({ sessionId: sid }).catch(() => ({ interviews: [] })) : Promise.resolve({ interviews: [] }),
+          sid ? api.listResearch({ sessionId: sid }).catch(() => ({ runs: [] })) : Promise.resolve({ runs: [] }),
+          api.listMemories({ spaceId: spId }).catch(() => ({ memories: [] })),
+          api.listSkills({ spaceId: spId, sessionId: sid || undefined }).catch(() => ({ skills: [], rejections: [], roots: [] })),
+        ]);
+        if (activeSpaceRef.current === spId) {
+          setSpaceMemories(memRes.memories ?? []);
+          setSkillsList(skillsRes.skills ?? []);
+          setSkillRejections(skillsRes.rejections ?? []);
+        }
+        if (sid && activeSessionRef.current === sid) {
+          setGrillInterviews(grillRes.interviews ?? []);
+          setResearchRuns(researchRes.runs ?? []);
+        }
+      } catch {
+        // non-fatal
+      }
+    },
+    [],
+  );
+
   const handleOpenCitation = useCallback(
     async (citationId: string) => {
       if (!citationId) return;
       setCitationLoading(true);
+      setSourcesSubTab('citations');
       inspectorClosedByUserRef.current.delete(activeSessionRef.current);
       onAutoOpenInspectorRef.current('sources');
       try {
@@ -634,6 +677,16 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         return;
       }
 
+      if (
+        event.type === 'grill.updated' ||
+        event.type === 'research.updated' ||
+        event.type === 'memory.updated' ||
+        event.type === 'skill.updated'
+      ) {
+        void refreshWave3Data();
+        return;
+      }
+
       if (event.type === 'extension.reloaded' || event.type === 'worktree.updated') {
         setAutomationRefreshSignal((n) => n + 1);
         setFilesRefreshSignal((n) => n + 1);
@@ -693,7 +746,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       unsubEvents();
       ws.disconnect();
     };
-  }, [loadSessionDetails, refreshGitDiff, refreshDocuments]);
+  }, [loadSessionDetails, refreshGitDiff, refreshDocuments, refreshWave3Data]);
 
   useEffect(() => {
     if (!activeSessionId) return;
@@ -706,7 +759,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   useEffect(() => {
     if (!bootstrapReady || !activeSpaceId) return;
     void refreshDocuments(activeSpaceId);
-  }, [bootstrapReady, activeSpaceId, refreshDocuments]);
+    void refreshWave3Data(activeSessionId, activeSpaceId);
+  }, [bootstrapReady, activeSpaceId, activeSessionId, refreshDocuments, refreshWave3Data]);
 
   useEffect(() => {
     if (!bootstrapReady || !activeSessionId) return;
@@ -886,6 +940,38 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         onOpenHandoffRef.current();
         return;
       }
+      if (content === '/grill-me' || content.startsWith('/grill-me ')) {
+        const topic = content.slice('/grill-me'.length).trim() || activeSession?.title || 'Clarify task decisions';
+        setWave3Busy(true);
+        try {
+          await api.startGrill({ sessionId: activeSessionId, topic });
+          await refreshWave3Data(activeSessionId, activeSpaceId);
+          await loadSessionDetails(activeSessionId);
+          inspectorClosedByUserRef.current.delete(activeSessionId);
+          onAutoOpenInspectorRef.current('plan');
+        } catch (err) {
+          onSetError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setWave3Busy(false);
+        }
+        return;
+      }
+      if (content === '/research' || content.startsWith('/research ')) {
+        const topic = content.slice('/research'.length).trim() || activeSession?.title || 'Research topic';
+        setWave3Busy(true);
+        try {
+          await api.planResearch({ sessionId: activeSessionId, topic });
+          await refreshWave3Data(activeSessionId, activeSpaceId);
+          setSourcesSubTab('research');
+          inspectorClosedByUserRef.current.delete(activeSessionId);
+          onAutoOpenInspectorRef.current('sources');
+        } catch (err) {
+          onSetError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setWave3Busy(false);
+        }
+        return;
+      }
 
       try {
         const attachmentIds = outgoingAttachments
@@ -920,9 +1006,12 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       composerText,
       composerAttachments,
       activeSessionId,
+      activeSpaceId,
       activeSession?.model_id,
+      activeSession?.title,
       settings.piiRedaction,
       loadSessionDetails,
+      refreshWave3Data,
       onRefreshBootstrap,
       onOpenArena,
       onSetError,
@@ -937,6 +1026,275 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       await handleSend('normal', lastRetryPayload.text);
     }
   }, [lastRetryPayload, handleProposePlan, handleSend]);
+
+  const handleStartGrill = useCallback(
+    async (topic: string) => {
+      if (!activeSessionId) return;
+      setWave3Busy(true);
+      try {
+        await api.startGrill({ sessionId: activeSessionId, topic });
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+        await loadSessionDetails(activeSessionId);
+        inspectorClosedByUserRef.current.delete(activeSessionId);
+        onAutoOpenInspectorRef.current('plan');
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setWave3Busy(false);
+      }
+    },
+    [activeSessionId, activeSpaceId, refreshWave3Data, loadSessionDetails, onSetError],
+  );
+
+  const handleAnswerGrill = useCallback(
+    async (
+      grillId: string,
+      answers: Array<{ questionId: string; selectedOptionId?: string; answer?: string; skip?: boolean }>,
+    ) => {
+      try {
+        await api.answerGrill(grillId, answers);
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+        await loadSessionDetails(activeSessionId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSessionId, activeSpaceId, refreshWave3Data, loadSessionDetails, onSetError],
+  );
+
+  const handleRejectGrill = useCallback(
+    async (grillId: string, reason?: string) => {
+      try {
+        await api.rejectGrill(grillId, reason);
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+        await loadSessionDetails(activeSessionId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSessionId, activeSpaceId, refreshWave3Data, loadSessionDetails, onSetError],
+  );
+
+  const handleCancelGrill = useCallback(
+    async (grillId: string) => {
+      try {
+        await api.cancelGrill(grillId);
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+        await loadSessionDetails(activeSessionId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSessionId, activeSpaceId, refreshWave3Data, loadSessionDetails, onSetError],
+  );
+
+  const handlePlanResearch = useCallback(
+    async (input: {
+      topic: string;
+      grillId?: string | null;
+      queries?: string[];
+      allowedDomains?: string[];
+    }) => {
+      if (!activeSessionId) return;
+      setWave3Busy(true);
+      try {
+        await api.planResearch({ sessionId: activeSessionId, ...input });
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+        setSourcesSubTab('research');
+        inspectorClosedByUserRef.current.delete(activeSessionId);
+        onAutoOpenInspectorRef.current('sources');
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setWave3Busy(false);
+      }
+    },
+    [activeSessionId, activeSpaceId, refreshWave3Data, onSetError],
+  );
+
+  const handleUpdateResearchPlan = useCallback(
+    async (
+      researchId: string,
+      patch: { queries?: string[]; allowedDomains?: string[]; maxRounds?: number; maxPages?: number },
+    ) => {
+      try {
+        await api.updateResearchPlan(researchId, patch);
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSessionId, activeSpaceId, refreshWave3Data, onSetError],
+  );
+
+  const handleRunResearch = useCallback(
+    async (researchId: string, pauseAfterRound?: number) => {
+      setWave3Busy(true);
+      try {
+        await api.runResearch(researchId, pauseAfterRound ? { pauseAfterRound } : {});
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+        await refreshDocuments(activeSpaceId);
+        await loadSessionDetails(activeSessionId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setWave3Busy(false);
+      }
+    },
+    [activeSessionId, activeSpaceId, refreshWave3Data, refreshDocuments, loadSessionDetails, onSetError],
+  );
+
+  const handlePauseResearch = useCallback(
+    async (researchId: string) => {
+      try {
+        await api.pauseResearch(researchId);
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSessionId, activeSpaceId, refreshWave3Data, onSetError],
+  );
+
+  const handleCancelResearch = useCallback(
+    async (researchId: string) => {
+      try {
+        await api.cancelResearch(researchId);
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSessionId, activeSpaceId, refreshWave3Data, onSetError],
+  );
+
+  const handleExportResearch = useCallback(
+    async (researchId: string, filePath: string) => {
+      try {
+        const res = await api.exportResearch(researchId, { filePath });
+        if (!res.ok && res.error) {
+          onSetError(res.error);
+        }
+        await refreshGitDiff(activeSessionId);
+        setFilesRefreshSignal((n) => n + 1);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSessionId, refreshGitDiff, onSetError],
+  );
+
+  const handleProposeMemory = useCallback(
+    async (input: {
+      title: string;
+      content: string;
+      scope?: 'space' | 'branch' | 'worktree';
+      branchRef?: string;
+      sourceType?: 'manual' | 'research' | 'grill' | 'document' | 'session';
+      sourceId?: string;
+      sourceCitationId?: string;
+    }) => {
+      if (!activeSpaceId) return;
+      try {
+        await api.proposeMemory({
+          spaceId: activeSpaceId,
+          sessionId: activeSessionId || null,
+          ...input,
+        });
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSpaceId, activeSessionId, refreshWave3Data, onSetError],
+  );
+
+  const handleConfirmMemory = useCallback(
+    async (memoryId: string) => {
+      if (!activeSpaceId) return;
+      try {
+        await api.confirmMemory(memoryId, activeSpaceId);
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSpaceId, activeSessionId, refreshWave3Data, onSetError],
+  );
+
+  const handleToggleMemoryStatus = useCallback(
+    async (memoryId: string, nextStatus: 'confirmed' | 'disabled') => {
+      if (!activeSpaceId) return;
+      try {
+        await api.updateMemory(memoryId, { spaceId: activeSpaceId, status: nextStatus });
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSpaceId, activeSessionId, refreshWave3Data, onSetError],
+  );
+
+  const handleForgetMemory = useCallback(
+    async (memoryId: string) => {
+      if (!activeSpaceId) return;
+      try {
+        await api.forgetMemory(memoryId, activeSpaceId, true);
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSpaceId, activeSessionId, refreshWave3Data, onSetError],
+  );
+
+  const handleSearchMemories = useCallback(
+    async (query: string) => {
+      if (!activeSpaceId) return [];
+      const res = await api.searchMemories({
+        spaceId: activeSpaceId,
+        query,
+        disabledForTurn: memoryDisabledForTurn,
+      });
+      return res.memories ?? [];
+    },
+    [activeSpaceId, memoryDisabledForTurn],
+  );
+
+  const handleTrustSkill = useCallback(
+    async (skillKey: string) => {
+      try {
+        await api.trustSkill(skillKey, { spaceId: activeSpaceId, sessionId: activeSessionId });
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSpaceId, activeSessionId, refreshWave3Data, onSetError],
+  );
+
+  const handleRevokeSkill = useCallback(
+    async (skillKey: string) => {
+      try {
+        await api.revokeSkillTrust(skillKey, { spaceId: activeSpaceId, sessionId: activeSessionId });
+        await refreshWave3Data(activeSessionId, activeSpaceId);
+      } catch (err) {
+        onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSpaceId, activeSessionId, refreshWave3Data, onSetError],
+  );
+
+  const handleReadSkillBody = useCallback(
+    async (skillKey: string) => {
+      const res = await api.readSkillBody(skillKey, {
+        spaceId: activeSpaceId,
+        sessionId: activeSessionId,
+      });
+      return res.body;
+    },
+    [activeSpaceId, activeSessionId],
+  );
 
   return {
     wsRef,
@@ -961,6 +1319,16 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     sessionCitations,
     activeCitation,
     citationLoading,
+    grillInterviews,
+    researchRuns,
+    spaceMemories,
+    memoryDisabledForTurn,
+    setMemoryDisabledForTurn,
+    skillsList,
+    skillRejections,
+    sourcesSubTab,
+    setSourcesSubTab,
+    wave3Busy,
     arenaLiveCandidates,
     setArenaLiveCandidates,
     composerText,
@@ -978,6 +1346,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     inspectorClosedByUserRef,
     refreshGitDiff,
     refreshDocuments,
+    refreshWave3Data,
     handleOpenCitation,
     handleDeleteDocument,
     loadSessionDetails,
@@ -991,5 +1360,23 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     handleToggleUiMode,
     handleRevertGitFile,
     handleProposePlan,
+    handleStartGrill,
+    handleAnswerGrill,
+    handleRejectGrill,
+    handleCancelGrill,
+    handlePlanResearch,
+    handleUpdateResearchPlan,
+    handleRunResearch,
+    handlePauseResearch,
+    handleCancelResearch,
+    handleExportResearch,
+    handleProposeMemory,
+    handleConfirmMemory,
+    handleToggleMemoryStatus,
+    handleForgetMemory,
+    handleSearchMemories,
+    handleTrustSkill,
+    handleRevokeSkill,
+    handleReadSkillBody,
   };
 }

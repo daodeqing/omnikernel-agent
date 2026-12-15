@@ -15,6 +15,7 @@ import {
 const VALID_RUN_STATUSES = new Set<DurableRunStatus>([
   'queued',
   'running',
+  'waiting_input',
   'waiting_approval',
   'needs_reconcile',
   'succeeded',

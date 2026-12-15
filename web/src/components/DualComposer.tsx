@@ -130,7 +130,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   onProposePlan,
   disabled = false,
 }) => {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const attachmentsRef = useRef<AttachmentInput[]>(attachments);
@@ -146,6 +146,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
   const slashCommands = useMemo<SlashCommandItem[]>(
     () => [
+      { command: '/grill-me', desc: locale === 'en' ? 'Start decision interview (/grill-me)' : '发起决策访谈澄清范围 (/grill-me)', fillText: '/grill-me ' },
+      { command: '/research', desc: locale === 'en' ? 'Plan cited research (/research)' : '发起有来源受控研究 (/research)', fillText: '/research ' },
       { command: '/plan', desc: t.composer.slashPlanDesc, fillText: '/plan ' },
       { command: '/fork', desc: t.composer.slashForkDesc, fillText: '/fork ' },
       { command: '/review', desc: t.composer.slashReviewDesc },
@@ -156,7 +158,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       { command: '/clear', desc: t.composer.slashClearDesc },
       { command: '/help', desc: t.composer.slashHelpDesc },
     ],
-    [t],
+    [t, locale],
   );
 
   const permissionLabels: Record<PermissionMode, string> = {

@@ -202,7 +202,7 @@ export type CostHoldStatus = 'held' | 'settled' | 'released' | 'needs_reconcile'
 export interface DurableRunRecord {
   run_id: string;
   parent_run_id: string | null;
-  kind: 'recipe' | 'chat' | 'replay';
+  kind: 'recipe' | 'chat' | 'replay' | 'grill' | 'research';
   recipe_id: string | null;
   recipe_version: string | null;
   session_id: string | null;
@@ -231,7 +231,7 @@ export interface DurableRunStepRecord {
   step_id: string;
   attempt: number;
   title: string;
-  kind: 'model' | 'shell' | 'program' | 'approval';
+  kind: 'model' | 'shell' | 'program' | 'approval' | 'wait';
   side_effect_class: SideEffectClass;
   status: DurableStepStatus;
   model_role: string | null;
@@ -307,6 +307,10 @@ export type StreamEventType =
   | 'artifact.updated'
   | 'document.updated'
   | 'citation.created'
+  | 'grill.updated'
+  | 'research.updated'
+  | 'memory.updated'
+  | 'skill.updated'
   | 'metrics.tokens'
   | 'queue.updated'
   | 'theme.omarchy_updated'
@@ -927,6 +931,7 @@ export interface McpServerRecord {
   lastConnectedAt?: number;
   configHash?: string;
   trustedConfigHash?: string;
+  supportsElicitation?: boolean;
 }
 
 export interface WorkspaceFileEntry {
@@ -966,6 +971,7 @@ export type DocumentLocatorType =
   | 'docx_heading'
   | 'pptx_slide'
   | 'xlsx_range'
+  | 'web_paragraph'
   | 'excerpt'
   | 'file';
 
@@ -1144,4 +1150,353 @@ export interface DocumentParserConfig {
   maxPages?: number;
   maxUncompressedBytes?: number;
   timeoutMs?: number;
+}
+
+// --- Wave 3: Declarative Skills, /grill-me Decision Interview, Controlled Web Research, Long-Term Memories ---
+
+export type SkillScope = 'builtin' | 'project' | 'user';
+export type SkillTrustStatus = 'trusted' | 'untrusted' | 'trust_stale';
+
+export interface SkillRootConfig {
+  id: string;
+  scope: 'project' | 'user';
+  path: string;
+  spaceId?: string;
+  enabled: boolean;
+}
+
+export interface SkillResourceRef {
+  kind: 'reference' | 'asset' | 'script';
+  relPath: string;
+  byteSize: number;
+  sha256: string;
+  executable: false;
+}
+
+export interface SkillIndexEntry {
+  skillKey: string;
+  name: string;
+  description: string;
+  scope: SkillScope;
+  rootDir: string;
+  skillDir: string;
+  contentHash: string;
+  trustedHash: string | null;
+  trustStatus: SkillTrustStatus;
+  hasConflict: boolean;
+  conflictsWith: string[];
+  declaredAllowedTools: string[];
+  references: SkillResourceRef[];
+  assets: SkillResourceRef[];
+  scripts: SkillResourceRef[];
+  scriptsExecutable: false;
+  lineCount: number;
+  byteSize: number;
+  updatedAt: number;
+}
+
+export interface SkillScanRejection {
+  rootDir: string;
+  entryPath: string;
+  reason: string;
+  code:
+    | 'symlink_escape'
+    | 'frontmatter_missing'
+    | 'frontmatter_too_large'
+    | 'invalid_yaml'
+    | 'invalid_name'
+    | 'name_dir_mismatch'
+    | 'invalid_description'
+    | 'file_too_large';
+}
+
+export interface SkillTrustRecord {
+  skill_key: string;
+  name: string;
+  scope: SkillScope;
+  root_dir: string;
+  skill_dir: string;
+  content_hash: string;
+  trusted_hash: string | null;
+  trusted_at: number | null;
+  trusted_by: string | null;
+  updated_at: number;
+}
+
+export type GrillQuestionStatus = 'pending' | 'answered' | 'skipped' | 'needs_reconfirm';
+export type GrillSessionStatus = 'waiting_input' | 'completed' | 'rejected' | 'cancelled';
+
+export interface GrillQuestionOption {
+  id: string;
+  label: string;
+  tradeoff?: string;
+}
+
+export interface GrillQuestion {
+  id: string;
+  round: number;
+  dependsOn: string[];
+  prompt: string;
+  recommendation: string;
+  tradeoff: string;
+  options: GrillQuestionOption[];
+  allowFreeText: true;
+  status: GrillQuestionStatus;
+  answer?: string;
+  selectedOptionId?: string;
+  answeredAt?: number;
+  invalidatedBy?: string;
+}
+
+export interface GrillFact {
+  id: string;
+  source: 'workspace' | 'document' | 'config';
+  summary: string;
+  ref?: string;
+}
+
+export interface GrillBrief {
+  goals: string[];
+  nonGoals: string[];
+  constraints: string[];
+  acceptanceCriteria: string[];
+  openQuestions: string[];
+  recommendedDomains: string[];
+  recommendedQueries: string[];
+}
+
+export interface GrillSessionState {
+  grillId: string;
+  runId: string;
+  sessionId: string;
+  spaceId: string;
+  planId: string | null;
+  topic: string;
+  status: GrillSessionStatus;
+  currentRound: number;
+  formTransport: 'local_form' | 'mcp_elicitation';
+  mcpElicitationSupported: boolean;
+  autoExecutionAuthorized: false;
+  facts: GrillFact[];
+  questions: GrillQuestion[];
+  activeQuestionIds: string[];
+  brief: GrillBrief | null;
+  rejectionReason?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GrillSessionRecord {
+  grill_id: string;
+  run_id: string | null;
+  session_id: string;
+  space_id: string;
+  actor_id: string;
+  topic: string;
+  status: GrillSessionStatus;
+  current_round: number;
+  plan_id: string | null;
+  facts_json: string;
+  state_json: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface WebSearchConfig {
+  mode: 'none' | 'searxng' | 'mcp';
+  searxngUrl?: string;
+  mcpServerId?: string;
+  mcpToolName?: string;
+  defaultAllowedDomains: string[];
+  authorizedLocalTestOrigins: string[];
+  maxFetchBytes: number;
+  fetchTimeoutMs: number;
+  maxRedirects: number;
+}
+
+export interface WebSearchResultItem {
+  title: string;
+  url: string;
+  canonicalUrl: string;
+  domain: string;
+  snippet: string;
+  engine?: string;
+  publishedDate?: string | null;
+}
+
+export interface WebFetchOutcome {
+  ok: boolean;
+  originalUrl: string;
+  finalUrl: string;
+  canonicalUrl: string;
+  domain: string;
+  statusCode?: number;
+  mimeType?: string;
+  fetchedAt: number;
+  publishedDate: string | 'unknown';
+  title?: string;
+  text?: string;
+  paragraphs?: string[];
+  byteSize?: number;
+  contentHash?: string;
+  redirectChain: string[];
+  blockedReason?:
+    | 'invalid_url'
+    | 'disallowed_scheme'
+    | 'ssrf_blocked'
+    | 'domain_not_allowed'
+    | 'blocked_redirect'
+    | 'too_many_redirects'
+    | 'mime_not_allowed'
+    | 'size_limit_exceeded'
+    | 'timeout'
+    | 'http_error'
+    | 'network_error';
+  error?: string;
+  injectionSignals: string[];
+}
+
+export type ResearchRunStatus =
+  | 'planned'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type ResearchClaimStatus =
+  | 'direct_support'
+  | 'conflict'
+  | 'inference'
+  | 'insufficient';
+
+export interface ResearchPlanConfig {
+  topic: string;
+  queries: string[];
+  executedQueries: string[];
+  allowedDomains: string[];
+  documentIds: string[];
+  maxRounds: number;
+  maxPages: number;
+  concurrency: number;
+  budgetUsd: number;
+  completedRounds: number;
+  fetchedPages: number;
+}
+
+export interface ResearchSourceSummary {
+  sourceKey: string;
+  kind: 'web' | 'local_document';
+  originalUrl?: string;
+  canonicalUrl?: string;
+  domain?: string;
+  title: string;
+  fetchedAt: number;
+  publishedDate: string | 'unknown';
+  documentId: string;
+  versionId: string;
+  contentHash: string;
+  paragraphCount: number;
+  duplicateOf?: string;
+  repostedFrom?: string;
+  similarityScore?: number;
+  injectionSignals: string[];
+  untrusted: true;
+}
+
+export interface ResearchGap {
+  url?: string;
+  query?: string;
+  reason: string;
+  detail: string;
+}
+
+export interface ResearchClaim {
+  claimId: string;
+  statement: string;
+  status: ResearchClaimStatus;
+  citationIds: string[];
+  citationVerified: boolean;
+  verificationNotes: string[];
+  humanReviewRequired: true;
+  conflictDetails?: string;
+  publishedDates?: string[];
+}
+
+export interface ResearchReport {
+  researchId: string;
+  topic: string;
+  generatedAt: number;
+  searchProviderMode: 'none' | 'searxng' | 'mcp';
+  queriesIssued: string[];
+  allowedDomains: string[];
+  sources: ResearchSourceSummary[];
+  deduplicatedCount: number;
+  repostLinks: Array<{ sourceKey: string; repostedFrom: string; similarity: number }>;
+  claims: ResearchClaim[];
+  gaps: ResearchGap[];
+  allCitationsVerified: boolean;
+  markdown: string;
+}
+
+export interface ResearchRunView {
+  researchId: string;
+  runId: string;
+  sessionId: string;
+  spaceId: string;
+  grillId: string | null;
+  topic: string;
+  status: ResearchRunStatus;
+  config: ResearchPlanConfig;
+  report: ResearchReport | null;
+  errorMessage?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ResearchRunRecord {
+  research_id: string;
+  run_id: string;
+  session_id: string;
+  space_id: string;
+  grill_id: string | null;
+  actor_id: string;
+  topic: string;
+  status: ResearchRunStatus;
+  config_json: string;
+  report_json: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export type MemoryScope = 'space' | 'branch' | 'worktree';
+export type MemoryStatus =
+  | 'candidate'
+  | 'confirmed'
+  | 'disabled'
+  | 'forgotten'
+  | 'superseded'
+  | 'expired';
+export type MemorySourceType = 'manual' | 'research' | 'grill' | 'document' | 'session';
+
+export interface MemoryRecord {
+  memory_id: string;
+  space_id: string;
+  session_id: string | null;
+  scope: MemoryScope;
+  branch_ref: string | null;
+  title: string;
+  content: string;
+  tags: string[];
+  source_type: MemorySourceType;
+  source_id: string | null;
+  source_version_id: string | null;
+  source_citation_id: string | null;
+  status: MemoryStatus;
+  confirmed_at: number | null;
+  confirmed_by: string | null;
+  expires_at: number | null;
+  supersedes_id: string | null;
+  created_at: number;
+  updated_at: number;
 }

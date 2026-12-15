@@ -88,6 +88,22 @@ const CAPABILITY_TRANSLATIONS: Record<AppLocale, Record<string, CapabilityCopy>>
       name: '大文件与原文定位',
       description: '支持大文件流式分块上传、按范围回查超长输出，以及可核对版本的原文引用定位。',
     },
+    skills_registry: {
+      name: '声明式技能与信任管理',
+      description: '扫描受控技能目录中的 SKILL.md，展示同名冲突与内容散列，按需读取正文与参考资料，脚本默认不执行。',
+    },
+    grill_me: {
+      name: '决策访谈 (/grill-me)',
+      description: '先核查授权事实再分轮澄清最多 3 个独立决策，支持改答级联复核并生成待审阅决策摘要。',
+    },
+    web_research: {
+      name: '受控搜索与有来源研究',
+      description: '分离搜索与允许域抓取（拦截内网与跨域跳转），自动去重转载、标注冲突并逐项核验引用。',
+    },
+    long_term_memory: {
+      name: '跨会话长期记忆',
+      description: '按空间与分支保存待确认及已确认记忆，按需检索且支持纠错、停用与彻底遗忘。',
+    },
   },
   en: {
     tool_search: {
@@ -165,6 +181,22 @@ const CAPABILITY_TRANSLATIONS: Record<AppLocale, Record<string, CapabilityCopy>>
     document_intelligence: {
       name: 'Large Files & Source Citations',
       description: 'Streaming chunked uploads, range reads for large tool outputs, and version-verified citations.',
+    },
+    skills_registry: {
+      name: 'Declarative Skills & Trust',
+      description: 'Scans configured SKILL.md roots with conflict and hash checks; loads bodies on demand and never executes scripts by default.',
+    },
+    grill_me: {
+      name: 'Decision Interview (/grill-me)',
+      description: 'Checks authorized facts first, clarifies up to 3 independent decisions per round, and tracks revision reconfirmations.',
+    },
+    web_research: {
+      name: 'Controlled Search & Research',
+      description: 'Separates search from domain-allowlisted fetching with SSRF/redirect guards, repost deduplication, and verified citations.',
+    },
+    long_term_memory: {
+      name: 'Long-Term Memory Manager',
+      description: 'Space- and branch-scoped confirmed memories retrieved on demand with expiry, disable, and permanent forget controls.',
     },
   },
 };

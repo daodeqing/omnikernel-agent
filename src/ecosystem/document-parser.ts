@@ -235,6 +235,11 @@ export class DocumentService {
     payload: Record<string, unknown>,
   ) => void;
   private readonly searchCache = new Map<string, { ts: number; hits: DocumentSearchHit[] }>();
+  private onDocumentDeleted?: (spaceId: string, documentId: string) => void;
+
+  setOnDocumentDeleted(cb: (spaceId: string, documentId: string) => void): void {
+    this.onDocumentDeleted = cb;
+  }
 
   constructor(deps: {
     db: OmniDatabase;
@@ -1483,6 +1488,7 @@ export class DocumentService {
       }
     }
     this.invalidateDocumentCache(documentId);
+    this.onDocumentDeleted?.(spaceId, documentId);
 
     const updated = this.db.updateDocument(documentId, {
       status: 'deleted',

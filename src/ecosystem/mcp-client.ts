@@ -126,6 +126,7 @@ export class McpClientManager {
       tools: McpToolSummary[];
       lastError?: string;
       lastConnectedAt?: number;
+      supportsElicitation?: boolean;
     }
   >();
 
@@ -182,8 +183,18 @@ export class McpClientManager {
         toolsCount: meta.tools.length,
         ...(meta.lastError ? { lastError: meta.lastError } : {}),
         ...(meta.lastConnectedAt ? { lastConnectedAt: meta.lastConnectedAt } : {}),
+        supportsElicitation: Boolean(meta.supportsElicitation),
       };
     });
+  }
+
+  hasConnectedElicitationSupport(): boolean {
+    for (const meta of this.runtimeMeta.values()) {
+      if (meta.status === 'connected' && meta.supportsElicitation) {
+        return true;
+      }
+    }
+    return false;
   }
 
   getServer(id: string): McpServerRecord | undefined {
@@ -585,7 +596,7 @@ export class McpClientManager {
     this.connections.set(id, conn);
 
     try {
-      await this.sendRpc(id, conn, 'initialize', {
+      const initRes = await this.sendRpc(id, conn, 'initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
         clientInfo: {
@@ -593,6 +604,11 @@ export class McpClientManager {
           version: '1.0.0',
         },
       });
+      const initCaps =
+        initRes && typeof initRes.capabilities === 'object' && initRes.capabilities !== null
+          ? (initRes.capabilities as Record<string, unknown>)
+          : {};
+      const supportsElicitation = Boolean(initCaps.elicitation);
       await this.sendRpc(id, conn, 'notifications/initialized', {}, true).catch(() => ({}));
 
       const rawTools: Array<{
@@ -688,6 +704,7 @@ export class McpClientManager {
         status: 'connected',
         tools: summaries,
         lastConnectedAt: Date.now(),
+        supportsElicitation,
       });
       return this.getServer(id)!;
     } catch (err) {

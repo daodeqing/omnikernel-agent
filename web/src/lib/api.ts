@@ -25,12 +25,17 @@ import type {
   GatewayProtocol,
   GeneDefinition,
   GitDiffResult,
+  GrillSessionState,
   HandoffDraft,
   HookDefinition,
   LspDiagnostic,
   LspStatus,
   McpServerRecord,
   McpTransport,
+  MemoryRecord,
+  MemoryScope,
+  MemorySourceType,
+  MemoryStatus,
   MessageAttachmentRecord,
   MessageRecord,
   ModelRole,
@@ -44,14 +49,21 @@ import type {
   RagStatus,
   RecipeRunResult,
   RecipeSummary,
+  ResearchRunView,
   ResolvedCitationView,
   ScriptRunResult,
   SendMode,
   SessionInboxItem,
   SessionRecord,
+  SkillIndexEntry,
+  SkillRootConfig,
+  SkillScanRejection,
   SpaceRecord,
   UiMode,
   UploadSessionRecord,
+  WebFetchOutcome,
+  WebSearchConfig,
+  WebSearchResultItem,
   WorkspaceFileContent,
   WorkspaceFileEntry,
   WorktreeInfo,
@@ -1424,6 +1436,298 @@ export const api = {
     return requestJson('/api/documents/parser-config', {
       method: 'PUT',
       body: JSON.stringify(patch),
+    });
+  },
+
+  // --- Wave 3: Declarative Skills, /grill-me, Controlled Web Research, Long-Term Memories ---
+
+  listSkills(opts: { spaceId?: string; sessionId?: string; query?: string } = {}): Promise<{
+    skills: SkillIndexEntry[];
+    rejections: SkillScanRejection[];
+    roots: SkillRootConfig[];
+  }> {
+    const params = new URLSearchParams();
+    if (opts.spaceId) params.set('spaceId', opts.spaceId);
+    if (opts.sessionId) params.set('sessionId', opts.sessionId);
+    if (opts.query) params.set('query', opts.query);
+    const q = params.toString();
+    return requestJson(`/api/skills${q ? `?${q}` : ''}`);
+  },
+
+  addSkillRoot(input: { scope: 'project' | 'user'; path: string; spaceId?: string }): Promise<{
+    root: SkillRootConfig;
+    roots: SkillRootConfig[];
+  }> {
+    return requestJson('/api/skills/roots', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  trustSkill(
+    skillKey: string,
+    opts: { spaceId?: string; sessionId?: string } = {},
+  ): Promise<{ skill: SkillIndexEntry }> {
+    return requestJson(`/api/skills/${encodeURIComponent(skillKey)}/trust`, {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    });
+  },
+
+  revokeSkillTrust(
+    skillKey: string,
+    opts: { spaceId?: string; sessionId?: string } = {},
+  ): Promise<{ skill: SkillIndexEntry }> {
+    return requestJson(`/api/skills/${encodeURIComponent(skillKey)}/revoke`, {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    });
+  },
+
+  readSkillBody(
+    skillKey: string,
+    opts: { spaceId?: string; sessionId?: string } = {},
+  ): Promise<{ skill: SkillIndexEntry; body: string; note: string }> {
+    const params = new URLSearchParams();
+    if (opts.spaceId) params.set('spaceId', opts.spaceId);
+    if (opts.sessionId) params.set('sessionId', opts.sessionId);
+    const q = params.toString();
+    return requestJson(`/api/skills/${encodeURIComponent(skillKey)}/body${q ? `?${q}` : ''}`);
+  },
+
+  listGrills(opts: { sessionId?: string; spaceId?: string } = {}): Promise<{
+    interviews: GrillSessionState[];
+  }> {
+    const params = new URLSearchParams();
+    if (opts.sessionId) params.set('sessionId', opts.sessionId);
+    if (opts.spaceId) params.set('spaceId', opts.spaceId);
+    const q = params.toString();
+    return requestJson(`/api/grill${q ? `?${q}` : ''}`);
+  },
+
+  startGrill(input: { sessionId: string; topic: string }): Promise<{
+    interview: GrillSessionState;
+  }> {
+    return requestJson('/api/grill/start', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  answerGrill(
+    grillId: string,
+    answers: Array<{ questionId: string; selectedOptionId?: string; answer?: string; skip?: boolean }>,
+  ): Promise<{ interview: GrillSessionState }> {
+    return requestJson(`/api/grill/${encodeURIComponent(grillId)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ answers }),
+    });
+  },
+
+  rejectGrill(grillId: string, reason?: string): Promise<{ interview: GrillSessionState }> {
+    return requestJson(`/api/grill/${encodeURIComponent(grillId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ ...(reason ? { reason } : {}) }),
+    });
+  },
+
+  cancelGrill(grillId: string): Promise<{ interview: GrillSessionState }> {
+    return requestJson(`/api/grill/${encodeURIComponent(grillId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  getWebSearchConfig(): Promise<{ config: WebSearchConfig }> {
+    return requestJson('/api/research/search-config');
+  },
+
+  saveWebSearchConfig(patch: Partial<WebSearchConfig>): Promise<{ config: WebSearchConfig }> {
+    return requestJson('/api/research/search-config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  webSearch(input: { query: string; allowedDomains?: string[]; limit?: number }): Promise<{
+    mode: WebSearchConfig['mode'];
+    query: string;
+    results: WebSearchResultItem[];
+    filteredOutCount: number;
+  }> {
+    return requestJson('/api/research/search', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  webFetch(input: { url: string; allowedDomains?: string[] }): Promise<{ outcome: WebFetchOutcome }> {
+    return requestJson('/api/research/fetch', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listResearch(opts: { sessionId?: string; spaceId?: string } = {}): Promise<{
+    runs: ResearchRunView[];
+  }> {
+    const params = new URLSearchParams();
+    if (opts.sessionId) params.set('sessionId', opts.sessionId);
+    if (opts.spaceId) params.set('spaceId', opts.spaceId);
+    const q = params.toString();
+    return requestJson(`/api/research${q ? `?${q}` : ''}`);
+  },
+
+  planResearch(input: {
+    sessionId: string;
+    topic: string;
+    grillId?: string | null;
+    queries?: string[];
+    allowedDomains?: string[];
+    documentIds?: string[];
+    maxRounds?: number;
+    maxPages?: number;
+    concurrency?: number;
+    budgetUsd?: number;
+  }): Promise<{ research: ResearchRunView }> {
+    return requestJson('/api/research/plan', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateResearchPlan(
+    researchId: string,
+    patch: {
+      queries?: string[];
+      allowedDomains?: string[];
+      documentIds?: string[];
+      maxRounds?: number;
+      maxPages?: number;
+      concurrency?: number;
+      budgetUsd?: number;
+    },
+  ): Promise<{ research: ResearchRunView }> {
+    return requestJson(`/api/research/${encodeURIComponent(researchId)}/plan`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  runResearch(
+    researchId: string,
+    opts: { pauseAfterRound?: number } = {},
+  ): Promise<{ research: ResearchRunView }> {
+    return requestJson(`/api/research/${encodeURIComponent(researchId)}/run`, {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    });
+  },
+
+  pauseResearch(researchId: string): Promise<{ research: ResearchRunView }> {
+    return requestJson(`/api/research/${encodeURIComponent(researchId)}/pause`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  cancelResearch(researchId: string): Promise<{ research: ResearchRunView }> {
+    return requestJson(`/api/research/${encodeURIComponent(researchId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  exportResearch(
+    researchId: string,
+    input: { filePath: string; permissionMode?: PermissionMode },
+  ): Promise<{ ok: boolean; output: string; checkpointId?: string; approvalId?: string; error?: string }> {
+    return requestJson(`/api/research/${encodeURIComponent(researchId)}/export`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listMemories(opts: {
+    spaceId: string;
+    status?: MemoryStatus;
+    scope?: MemoryScope;
+    branchRef?: string;
+    includeForgotten?: boolean;
+  }): Promise<{ memories: MemoryRecord[] }> {
+    const params = new URLSearchParams();
+    params.set('spaceId', opts.spaceId);
+    if (opts.status) params.set('status', opts.status);
+    if (opts.scope) params.set('scope', opts.scope);
+    if (opts.branchRef) params.set('branchRef', opts.branchRef);
+    if (opts.includeForgotten) params.set('includeForgotten', 'true');
+    return requestJson(`/api/memories?${params.toString()}`);
+  },
+
+  proposeMemory(input: {
+    spaceId: string;
+    sessionId?: string | null;
+    scope?: MemoryScope;
+    branchRef?: string | null;
+    title: string;
+    content: string;
+    tags?: string[];
+    sourceType?: MemorySourceType;
+    sourceId?: string | null;
+    sourceCitationId?: string | null;
+    expiresAt?: number | null;
+  }): Promise<{ memory: MemoryRecord }> {
+    return requestJson('/api/memories', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  searchMemories(input: {
+    spaceId: string;
+    query: string;
+    branchRef?: string | null;
+    limit?: number;
+    disabledForTurn?: boolean;
+  }): Promise<{ memories: Array<MemoryRecord & { score: number }>; disabledForTurn?: boolean }> {
+    return requestJson('/api/memories/search', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  confirmMemory(memoryId: string, spaceId: string): Promise<{ memory: MemoryRecord }> {
+    return requestJson(`/api/memories/${encodeURIComponent(memoryId)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ spaceId }),
+    });
+  },
+
+  updateMemory(
+    memoryId: string,
+    input: {
+      spaceId: string;
+      title?: string;
+      content?: string;
+      status?: 'confirmed' | 'disabled';
+      expiresAt?: number | null;
+      supersede?: boolean;
+    },
+  ): Promise<{ memory: MemoryRecord }> {
+    return requestJson(`/api/memories/${encodeURIComponent(memoryId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  forgetMemory(
+    memoryId: string,
+    spaceId: string,
+    blockSourceRecreation = false,
+  ): Promise<{ memory: MemoryRecord; forgotten: boolean }> {
+    return requestJson(`/api/memories/${encodeURIComponent(memoryId)}/forget`, {
+      method: 'POST',
+      body: JSON.stringify({ spaceId, blockSourceRecreation }),
     });
   },
 };

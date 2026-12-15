@@ -263,7 +263,49 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         id: 'open-sources',
         group: t.palette.groupView,
         label: t.palette.openSources,
-        run: () => handleAutoOpenInspector('sources'),
+        run: () => {
+          stream.setSourcesSubTab('citations');
+          handleAutoOpenInspector('sources');
+        },
+      },
+      {
+        id: 'open-grill-interview',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Decision Interview (/grill-me)' : '发起决策访谈 (/grill-me)',
+        run: () => {
+          void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
+          handleAutoOpenInspector('plan');
+        },
+      },
+      {
+        id: 'open-research-panel',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Cited Research (/research)' : '受控有来源研究 (/research)',
+        run: () => {
+          stream.setSourcesSubTab('research');
+          void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
+          handleAutoOpenInspector('sources');
+        },
+      },
+      {
+        id: 'open-memories-panel',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Long-Term Memories' : '跨会话长期记忆管理',
+        run: () => {
+          stream.setSourcesSubTab('memories');
+          void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
+          handleAutoOpenInspector('sources');
+        },
+      },
+      {
+        id: 'open-skills-panel',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Declarative Skills (SKILL.md)' : '声明式技能与信任 (SKILL.md)',
+        run: () => {
+          stream.setSourcesSubTab('skills');
+          void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
+          handleAutoOpenInspector('sources');
+        },
       },
       {
         id: 'fork-latest',
@@ -337,7 +379,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     arenaOpen,
     handleToggleUiMode,
     handleToggleRightInspector,
-    stream.handleForkLatest,
+    handleAutoOpenInspector,
+    stream,
     handleOpenHandoff,
     handleOpenMobileQr,
     handleSelectSession,
@@ -590,6 +633,37 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     citationLoading: stream.citationLoading,
     onDeleteDocument: stream.handleDeleteDocument,
     onRefreshDocuments: () => stream.refreshDocuments(boot.activeSpace?.id ?? boot.activeSpaceId),
+    sourcesSubTab: stream.sourcesSubTab,
+    onSelectSourcesSubTab: stream.setSourcesSubTab,
+    wave3Busy: stream.wave3Busy,
+    grillInterviews: stream.grillInterviews,
+    onStartGrill: stream.handleStartGrill,
+    onAnswerGrill: stream.handleAnswerGrill,
+    onRejectGrill: stream.handleRejectGrill,
+    onCancelGrill: stream.handleCancelGrill,
+    researchRuns: stream.researchRuns,
+    onPlanResearch: stream.handlePlanResearch,
+    onUpdateResearchPlan: stream.handleUpdateResearchPlan,
+    onRunResearch: stream.handleRunResearch,
+    onPauseResearch: stream.handlePauseResearch,
+    onCancelResearch: stream.handleCancelResearch,
+    onExportResearch: stream.handleExportResearch,
+    onOpenCitation: stream.handleOpenCitation,
+    spaceMemories: stream.spaceMemories,
+    memoryDisabledForTurn: stream.memoryDisabledForTurn,
+    onToggleMemoryDisabledForTurn: () => stream.setMemoryDisabledForTurn((v) => !v),
+    onRefreshWave3: () =>
+      stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId),
+    onProposeMemory: stream.handleProposeMemory,
+    onConfirmMemory: stream.handleConfirmMemory,
+    onToggleMemoryStatus: stream.handleToggleMemoryStatus,
+    onForgetMemory: stream.handleForgetMemory,
+    onSearchMemories: stream.handleSearchMemories,
+    skillsList: stream.skillsList,
+    skillRejections: stream.skillRejections,
+    onTrustSkill: stream.handleTrustSkill,
+    onRevokeSkill: stream.handleRevokeSkill,
+    onReadSkillBody: stream.handleReadSkillBody,
   };
 
   return (

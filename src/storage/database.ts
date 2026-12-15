@@ -23,12 +23,22 @@ import type {
   DurableRunStatus,
   DurableRunStepRecord,
   DurableStepStatus,
+  GrillSessionRecord,
+  GrillSessionStatus,
+  MemoryRecord,
+  MemoryScope,
+  MemorySourceType,
+  MemoryStatus,
   MessageAttachmentRecord,
   PermissionMode,
+  ResearchRunRecord,
+  ResearchRunStatus,
   SessionInboxItem,
   SessionRecord,
   SessionStatus,
   SideEffectClass,
+  SkillScope,
+  SkillTrustRecord,
   SpaceRecord,
   ToolOutputObjectRecord,
   UiMode,
@@ -769,6 +779,90 @@ export class OmniDatabase {
           created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_tool_outputs_session ON tool_output_objects(session_id, created_at DESC);
+      `);
+    });
+
+    // Migration 4 (Wave 3): Declarative skills trust, /grill-me sessions, /research runs, and long-term memories
+    runMigration(4, 'wave3_skills_grill_research_memories', () => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS skill_trust (
+          skill_key TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          root_dir TEXT NOT NULL,
+          skill_dir TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          trusted_hash TEXT,
+          trusted_at INTEGER,
+          trusted_by TEXT,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_skill_trust_name ON skill_trust(name);
+
+        CREATE TABLE IF NOT EXISTS grill_sessions (
+          grill_id TEXT PRIMARY KEY,
+          run_id TEXT,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          actor_id TEXT NOT NULL DEFAULT 'local-master',
+          topic TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'waiting_input',
+          current_round INTEGER NOT NULL DEFAULT 1,
+          plan_id TEXT,
+          facts_json TEXT NOT NULL DEFAULT '[]',
+          state_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_grill_sessions_session ON grill_sessions(session_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS research_runs (
+          research_id TEXT PRIMARY KEY,
+          run_id TEXT NOT NULL,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          grill_id TEXT,
+          actor_id TEXT NOT NULL DEFAULT 'local-master',
+          topic TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'planned',
+          config_json TEXT NOT NULL,
+          report_json TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_research_runs_session ON research_runs(session_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS memories (
+          memory_id TEXT PRIMARY KEY,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          session_id TEXT,
+          scope TEXT NOT NULL DEFAULT 'space',
+          branch_ref TEXT,
+          title TEXT NOT NULL,
+          content TEXT NOT NULL,
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          source_type TEXT NOT NULL DEFAULT 'manual',
+          source_id TEXT,
+          source_version_id TEXT,
+          source_citation_id TEXT,
+          status TEXT NOT NULL DEFAULT 'candidate',
+          confirmed_at INTEGER,
+          confirmed_by TEXT,
+          expires_at INTEGER,
+          supersedes_id TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memories_space_status ON memories(space_id, status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_memories_source ON memories(source_type, source_id);
+
+        CREATE TABLE IF NOT EXISTS deleted_memory_sources (
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          source_type TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          deleted_at INTEGER NOT NULL,
+          PRIMARY KEY (space_id, source_type, source_id)
+        );
       `);
     });
   }
@@ -1716,7 +1810,7 @@ export class OmniDatabase {
   createDurableRun(input: {
     runId?: string;
     parentRunId?: string | null;
-    kind?: 'recipe' | 'chat' | 'replay';
+    kind?: 'recipe' | 'chat' | 'replay' | 'grill' | 'research';
     recipeId?: string | null;
     recipeVersion?: string | null;
     sessionId?: string | null;
@@ -1907,7 +2001,7 @@ export class OmniDatabase {
       stepId: string;
       attempt?: number;
       title: string;
-      kind: 'model' | 'shell' | 'program' | 'approval';
+      kind: 'model' | 'shell' | 'program' | 'approval' | 'wait';
       sideEffectClass: SideEffectClass;
       status: DurableStepStatus;
       modelRole?: string | null;
@@ -2839,6 +2933,496 @@ export class OmniDatabase {
       preview_tail: asString(row.preview_tail),
       created_at: asNumber(row.created_at, 0),
     };
+  }
+
+  // --- Wave 3: Skill Trust, Grill Sessions, Research Runs, Long-Term Memories ---
+
+  getSkillTrust(skillKey: string): SkillTrustRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM skill_trust WHERE skill_key = ?')
+      .get(skillKey) as SqlRow | undefined;
+    if (!row) return undefined;
+    return {
+      skill_key: asString(row.skill_key),
+      name: asString(row.name),
+      scope: asString(row.scope, 'project') as SkillScope,
+      root_dir: asString(row.root_dir),
+      skill_dir: asString(row.skill_dir),
+      content_hash: asString(row.content_hash),
+      trusted_hash: asNullableString(row.trusted_hash),
+      trusted_at: asNullableNumber(row.trusted_at),
+      trusted_by: asNullableString(row.trusted_by),
+      updated_at: asNumber(row.updated_at, 0),
+    };
+  }
+
+  upsertSkillTrust(input: {
+    skillKey: string;
+    name: string;
+    scope: SkillScope;
+    rootDir: string;
+    skillDir: string;
+    contentHash: string;
+    trustedHash?: string | null;
+    trustedAt?: number | null;
+    trustedBy?: string | null;
+  }): SkillTrustRecord {
+    const now = Date.now();
+    const existing = this.getSkillTrust(input.skillKey);
+    const trustedHash =
+      input.trustedHash !== undefined ? input.trustedHash : (existing?.trusted_hash ?? null);
+    const trustedAt =
+      input.trustedAt !== undefined ? input.trustedAt : (existing?.trusted_at ?? null);
+    const trustedBy =
+      input.trustedBy !== undefined ? input.trustedBy : (existing?.trusted_by ?? null);
+
+    this.db
+      .prepare(
+        `INSERT INTO skill_trust (
+           skill_key, name, scope, root_dir, skill_dir, content_hash,
+           trusted_hash, trusted_at, trusted_by, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(skill_key) DO UPDATE SET
+           name = excluded.name,
+           scope = excluded.scope,
+           root_dir = excluded.root_dir,
+           skill_dir = excluded.skill_dir,
+           content_hash = excluded.content_hash,
+           trusted_hash = excluded.trusted_hash,
+           trusted_at = excluded.trusted_at,
+           trusted_by = excluded.trusted_by,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.skillKey,
+        input.name,
+        input.scope,
+        input.rootDir,
+        input.skillDir,
+        input.contentHash,
+        trustedHash,
+        trustedAt,
+        trustedBy,
+        now,
+      );
+    return this.getSkillTrust(input.skillKey)!;
+  }
+
+  createGrillSession(input: {
+    grillId: string;
+    runId: string | null;
+    sessionId: string;
+    spaceId: string;
+    actorId: string;
+    topic: string;
+    status: GrillSessionStatus;
+    currentRound: number;
+    planId?: string | null;
+    factsJson: string;
+    stateJson: string;
+  }): GrillSessionRecord {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO grill_sessions (
+           grill_id, run_id, session_id, space_id, actor_id, topic,
+           status, current_round, plan_id, facts_json, state_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.grillId,
+        input.runId,
+        input.sessionId,
+        input.spaceId,
+        input.actorId,
+        input.topic,
+        input.status,
+        input.currentRound,
+        input.planId ?? null,
+        input.factsJson,
+        input.stateJson,
+        now,
+        now,
+      );
+    return this.getGrillSession(input.grillId)!;
+  }
+
+  private mapGrillRow(row: SqlRow): GrillSessionRecord {
+    return {
+      grill_id: asString(row.grill_id),
+      run_id: asNullableString(row.run_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      actor_id: asString(row.actor_id, 'local-master'),
+      topic: asString(row.topic),
+      status: asString(row.status, 'waiting_input') as GrillSessionStatus,
+      current_round: asNumber(row.current_round, 1),
+      plan_id: asNullableString(row.plan_id),
+      facts_json: asString(row.facts_json, '[]'),
+      state_json: asString(row.state_json, '{}'),
+      created_at: asNumber(row.created_at, 0),
+      updated_at: asNumber(row.updated_at, 0),
+    };
+  }
+
+  getGrillSession(grillId: string): GrillSessionRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM grill_sessions WHERE grill_id = ?')
+      .get(grillId) as SqlRow | undefined;
+    return row ? this.mapGrillRow(row) : undefined;
+  }
+
+  listGrillSessions(sessionId?: string, spaceId?: string, limit = 50): GrillSessionRecord[] {
+    let rows: SqlRow[];
+    if (sessionId) {
+      rows = this.db
+        .prepare('SELECT * FROM grill_sessions WHERE session_id = ? ORDER BY updated_at DESC LIMIT ?')
+        .all(sessionId, limit) as SqlRow[];
+    } else if (spaceId) {
+      rows = this.db
+        .prepare('SELECT * FROM grill_sessions WHERE space_id = ? ORDER BY updated_at DESC LIMIT ?')
+        .all(spaceId, limit) as SqlRow[];
+    } else {
+      rows = this.db
+        .prepare('SELECT * FROM grill_sessions ORDER BY updated_at DESC LIMIT ?')
+        .all(limit) as SqlRow[];
+    }
+    return rows.map((r) => this.mapGrillRow(r));
+  }
+
+  updateGrillSession(
+    grillId: string,
+    patch: {
+      status?: GrillSessionStatus;
+      currentRound?: number;
+      planId?: string | null;
+      factsJson?: string;
+      stateJson?: string;
+    },
+  ): GrillSessionRecord | undefined {
+    const cur = this.getGrillSession(grillId);
+    if (!cur) return undefined;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE grill_sessions
+         SET status = ?, current_round = ?, plan_id = ?, facts_json = ?, state_json = ?, updated_at = ?
+         WHERE grill_id = ?`,
+      )
+      .run(
+        patch.status ?? cur.status,
+        patch.currentRound ?? cur.current_round,
+        patch.planId !== undefined ? patch.planId : cur.plan_id,
+        patch.factsJson ?? cur.facts_json,
+        patch.stateJson ?? cur.state_json,
+        now,
+        grillId,
+      );
+    return this.getGrillSession(grillId);
+  }
+
+  createResearchRun(input: {
+    researchId: string;
+    runId: string;
+    sessionId: string;
+    spaceId: string;
+    grillId?: string | null;
+    actorId: string;
+    topic: string;
+    status: ResearchRunStatus;
+    configJson: string;
+    reportJson?: string | null;
+  }): ResearchRunRecord {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO research_runs (
+           research_id, run_id, session_id, space_id, grill_id, actor_id,
+           topic, status, config_json, report_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.researchId,
+        input.runId,
+        input.sessionId,
+        input.spaceId,
+        input.grillId ?? null,
+        input.actorId,
+        input.topic,
+        input.status,
+        input.configJson,
+        input.reportJson ?? null,
+        now,
+        now,
+      );
+    return this.getResearchRun(input.researchId)!;
+  }
+
+  private mapResearchRow(row: SqlRow): ResearchRunRecord {
+    return {
+      research_id: asString(row.research_id),
+      run_id: asString(row.run_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      grill_id: asNullableString(row.grill_id),
+      actor_id: asString(row.actor_id, 'local-master'),
+      topic: asString(row.topic),
+      status: asString(row.status, 'planned') as ResearchRunStatus,
+      config_json: asString(row.config_json, '{}'),
+      report_json: asNullableString(row.report_json),
+      created_at: asNumber(row.created_at, 0),
+      updated_at: asNumber(row.updated_at, 0),
+    };
+  }
+
+  getResearchRun(researchId: string): ResearchRunRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM research_runs WHERE research_id = ?')
+      .get(researchId) as SqlRow | undefined;
+    return row ? this.mapResearchRow(row) : undefined;
+  }
+
+  listResearchRuns(sessionId?: string, spaceId?: string, limit = 50): ResearchRunRecord[] {
+    let rows: SqlRow[];
+    if (sessionId) {
+      rows = this.db
+        .prepare('SELECT * FROM research_runs WHERE session_id = ? ORDER BY updated_at DESC LIMIT ?')
+        .all(sessionId, limit) as SqlRow[];
+    } else if (spaceId) {
+      rows = this.db
+        .prepare('SELECT * FROM research_runs WHERE space_id = ? ORDER BY updated_at DESC LIMIT ?')
+        .all(spaceId, limit) as SqlRow[];
+    } else {
+      rows = this.db
+        .prepare('SELECT * FROM research_runs ORDER BY updated_at DESC LIMIT ?')
+        .all(limit) as SqlRow[];
+    }
+    return rows.map((r) => this.mapResearchRow(r));
+  }
+
+  updateResearchRun(
+    researchId: string,
+    patch: {
+      status?: ResearchRunStatus;
+      configJson?: string;
+      reportJson?: string | null;
+    },
+  ): ResearchRunRecord | undefined {
+    const cur = this.getResearchRun(researchId);
+    if (!cur) return undefined;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE research_runs
+         SET status = ?, config_json = ?, report_json = ?, updated_at = ?
+         WHERE research_id = ?`,
+      )
+      .run(
+        patch.status ?? cur.status,
+        patch.configJson ?? cur.config_json,
+        patch.reportJson !== undefined ? patch.reportJson : cur.report_json,
+        now,
+        researchId,
+      );
+    return this.getResearchRun(researchId);
+  }
+
+  private mapMemoryRow(row: SqlRow): MemoryRecord {
+    let tags: string[] = [];
+    try {
+      const parsed = JSON.parse(asString(row.tags_json, '[]'));
+      if (Array.isArray(parsed)) {
+        tags = parsed.map(String);
+      }
+    } catch {
+      tags = [];
+    }
+    return {
+      memory_id: asString(row.memory_id),
+      space_id: asString(row.space_id),
+      session_id: asNullableString(row.session_id),
+      scope: asString(row.scope, 'space') as MemoryScope,
+      branch_ref: asNullableString(row.branch_ref),
+      title: asString(row.title),
+      content: asString(row.content),
+      tags,
+      source_type: asString(row.source_type, 'manual') as MemorySourceType,
+      source_id: asNullableString(row.source_id),
+      source_version_id: asNullableString(row.source_version_id),
+      source_citation_id: asNullableString(row.source_citation_id),
+      status: asString(row.status, 'candidate') as MemoryStatus,
+      confirmed_at: asNullableNumber(row.confirmed_at),
+      confirmed_by: asNullableString(row.confirmed_by),
+      expires_at: asNullableNumber(row.expires_at),
+      supersedes_id: asNullableString(row.supersedes_id),
+      created_at: asNumber(row.created_at, 0),
+      updated_at: asNumber(row.updated_at, 0),
+    };
+  }
+
+  createMemory(input: {
+    memoryId: string;
+    spaceId: string;
+    sessionId?: string | null;
+    scope: MemoryScope;
+    branchRef?: string | null;
+    title: string;
+    content: string;
+    tags?: string[];
+    sourceType: MemorySourceType;
+    sourceId?: string | null;
+    sourceVersionId?: string | null;
+    sourceCitationId?: string | null;
+    status?: MemoryStatus;
+    confirmedAt?: number | null;
+    confirmedBy?: string | null;
+    expiresAt?: number | null;
+    supersedesId?: string | null;
+  }): MemoryRecord {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO memories (
+           memory_id, space_id, session_id, scope, branch_ref, title, content, tags_json,
+           source_type, source_id, source_version_id, source_citation_id, status,
+           confirmed_at, confirmed_by, expires_at, supersedes_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.memoryId,
+        input.spaceId,
+        input.sessionId ?? null,
+        input.scope,
+        input.branchRef ?? null,
+        input.title,
+        input.content,
+        JSON.stringify(input.tags ?? []),
+        input.sourceType,
+        input.sourceId ?? null,
+        input.sourceVersionId ?? null,
+        input.sourceCitationId ?? null,
+        input.status ?? 'candidate',
+        input.confirmedAt ?? null,
+        input.confirmedBy ?? null,
+        input.expiresAt ?? null,
+        input.supersedesId ?? null,
+        now,
+        now,
+      );
+    return this.getMemory(input.memoryId)!;
+  }
+
+  getMemory(memoryId: string): MemoryRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM memories WHERE memory_id = ?')
+      .get(memoryId) as SqlRow | undefined;
+    return row ? this.mapMemoryRow(row) : undefined;
+  }
+
+  listMemories(opts: {
+    spaceId: string;
+    status?: MemoryStatus;
+    includeForgotten?: boolean;
+    scope?: MemoryScope;
+    branchRef?: string | null;
+    limit?: number;
+  }): MemoryRecord[] {
+    const clauses = ['space_id = ?'];
+    const args: Array<string | number> = [opts.spaceId];
+    if (opts.status) {
+      clauses.push('status = ?');
+      args.push(opts.status);
+    } else if (!opts.includeForgotten) {
+      clauses.push("status != 'forgotten'");
+    }
+    if (opts.scope) {
+      clauses.push('scope = ?');
+      args.push(opts.scope);
+    }
+    if (opts.branchRef !== undefined && opts.branchRef !== null) {
+      clauses.push('(scope = \'space\' OR branch_ref = ?)');
+      args.push(opts.branchRef);
+    }
+    const limit = Math.min(Math.max(opts.limit ?? 200, 1), 500);
+    args.push(limit);
+    const rows = this.db
+      .prepare(`SELECT * FROM memories WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC LIMIT ?`)
+      .all(...args) as SqlRow[];
+    return rows.map((r) => this.mapMemoryRow(r));
+  }
+
+  updateMemory(
+    memoryId: string,
+    patch: {
+      title?: string;
+      content?: string;
+      tags?: string[];
+      scope?: MemoryScope;
+      branchRef?: string | null;
+      status?: MemoryStatus;
+      confirmedAt?: number | null;
+      confirmedBy?: string | null;
+      expiresAt?: number | null;
+      supersedesId?: string | null;
+    },
+  ): MemoryRecord | undefined {
+    const cur = this.getMemory(memoryId);
+    if (!cur) return undefined;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE memories
+         SET title = ?, content = ?, tags_json = ?, scope = ?, branch_ref = ?,
+             status = ?, confirmed_at = ?, confirmed_by = ?, expires_at = ?, supersedes_id = ?, updated_at = ?
+         WHERE memory_id = ?`,
+      )
+      .run(
+        patch.title ?? cur.title,
+        patch.content ?? cur.content,
+        JSON.stringify(patch.tags ?? cur.tags),
+        patch.scope ?? cur.scope,
+        patch.branchRef !== undefined ? patch.branchRef : cur.branch_ref,
+        patch.status ?? cur.status,
+        patch.confirmedAt !== undefined ? patch.confirmedAt : cur.confirmed_at,
+        patch.confirmedBy !== undefined ? patch.confirmedBy : cur.confirmed_by,
+        patch.expiresAt !== undefined ? patch.expiresAt : cur.expires_at,
+        patch.supersedesId !== undefined ? patch.supersedesId : cur.supersedes_id,
+        now,
+        memoryId,
+      );
+    return this.getMemory(memoryId);
+  }
+
+  markMemorySourceDeleted(spaceId: string, sourceType: MemorySourceType, sourceId: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO deleted_memory_sources (space_id, source_type, source_id, deleted_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(space_id, source_type, source_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+      )
+      .run(spaceId, sourceType, sourceId, Date.now());
+  }
+
+  isMemorySourceDeleted(spaceId: string, sourceType: MemorySourceType, sourceId: string): boolean {
+    const row = this.db
+      .prepare(
+        'SELECT 1 AS found FROM deleted_memory_sources WHERE space_id = ? AND source_type = ? AND source_id = ?',
+      )
+      .get(spaceId, sourceType, sourceId) as SqlRow | undefined;
+    return Boolean(row);
+  }
+
+  invalidateMemoriesBySource(spaceId: string, sourceType: MemorySourceType, sourceId: string): number {
+    this.markMemorySourceDeleted(spaceId, sourceType, sourceId);
+    const now = Date.now();
+    const res = this.db
+      .prepare(
+        `UPDATE memories
+         SET status = 'forgotten', updated_at = ?
+         WHERE space_id = ? AND source_type = ? AND source_id = ? AND status != 'forgotten'`,
+      )
+      .run(now, spaceId, sourceType, sourceId);
+    return Number(res.changes ?? 0);
   }
 
   // --- KV Settings ---

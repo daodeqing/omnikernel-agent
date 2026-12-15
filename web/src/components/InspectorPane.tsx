@@ -20,18 +20,29 @@ import type {
   CrossReviewResult,
   DocumentRecord,
   GitDiffResult,
+  GrillSessionState,
+  MemoryRecord,
   PlanProposal,
   PlanStep,
+  ResearchRunView,
   ResolvedCitationView,
   SendMode,
   SessionInboxItem,
+  SkillIndexEntry,
+  SkillScanRejection,
 } from '../../../src/types';
-import type { InspectorTab } from '../hooks/useSessionStream';
+import type { InspectorTab, SourcesSubTab } from '../hooks/useSessionStream';
 import { useI18n } from '../lib/i18n';
 import { DiffReviewPane } from './DiffReviewPane';
 import { FileExplorerPane } from './FileExplorerPane';
 import { PlanReviewCard } from './PlanReviewCard';
 import { VisualSandboxPane } from './VisualSandboxPane';
+import {
+  GrillInterviewPanel,
+  MemoryPanel,
+  ResearchPanel,
+  SkillsPanel,
+} from './Wave3Workstation';
 
 export interface InspectorPaneProps {
   variant: 'desktop' | 'drawer';
@@ -75,6 +86,56 @@ export interface InspectorPaneProps {
   citationLoading?: boolean;
   onDeleteDocument?: (documentId: string) => Promise<void>;
   onRefreshDocuments?: () => Promise<void>;
+  // Wave 3 props
+  sourcesSubTab?: SourcesSubTab;
+  onSelectSourcesSubTab?: (sub: SourcesSubTab) => void;
+  wave3Busy?: boolean;
+  grillInterviews?: GrillSessionState[];
+  onStartGrill?: (topic: string) => Promise<void>;
+  onAnswerGrill?: (
+    grillId: string,
+    answers: Array<{ questionId: string; selectedOptionId?: string; answer?: string; skip?: boolean }>,
+  ) => Promise<void>;
+  onRejectGrill?: (grillId: string, reason?: string) => Promise<void>;
+  onCancelGrill?: (grillId: string) => Promise<void>;
+  researchRuns?: ResearchRunView[];
+  onPlanResearch?: (input: {
+    topic: string;
+    grillId?: string | null;
+    queries?: string[];
+    allowedDomains?: string[];
+  }) => Promise<void>;
+  onUpdateResearchPlan?: (
+    researchId: string,
+    patch: { queries?: string[]; allowedDomains?: string[]; maxRounds?: number; maxPages?: number },
+  ) => Promise<void>;
+  onRunResearch?: (researchId: string, pauseAfterRound?: number) => Promise<void>;
+  onPauseResearch?: (researchId: string) => Promise<void>;
+  onCancelResearch?: (researchId: string) => Promise<void>;
+  onExportResearch?: (researchId: string, filePath: string) => Promise<void>;
+  onOpenCitation?: (citationId: string) => Promise<void>;
+  spaceMemories?: MemoryRecord[];
+  memoryDisabledForTurn?: boolean;
+  onToggleMemoryDisabledForTurn?: () => void;
+  onRefreshWave3?: () => Promise<void>;
+  onProposeMemory?: (input: {
+    title: string;
+    content: string;
+    scope?: 'space' | 'branch' | 'worktree';
+    branchRef?: string;
+    sourceType?: 'manual' | 'research' | 'grill' | 'document' | 'session';
+    sourceId?: string;
+    sourceCitationId?: string;
+  }) => Promise<void>;
+  onConfirmMemory?: (memoryId: string) => Promise<void>;
+  onToggleMemoryStatus?: (memoryId: string, nextStatus: 'confirmed' | 'disabled') => Promise<void>;
+  onForgetMemory?: (memoryId: string) => Promise<void>;
+  onSearchMemories?: (query: string) => Promise<MemoryRecord[]>;
+  skillsList?: SkillIndexEntry[];
+  skillRejections?: SkillScanRejection[];
+  onTrustSkill?: (skillKey: string) => Promise<void>;
+  onRevokeSkill?: (skillKey: string) => Promise<void>;
+  onReadSkillBody?: (skillKey: string) => Promise<string>;
 }
 
 function formatDocSize(bytes: number): string {
@@ -120,6 +181,36 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   citationLoading = false,
   onDeleteDocument,
   onRefreshDocuments,
+  sourcesSubTab = 'citations',
+  onSelectSourcesSubTab,
+  wave3Busy = false,
+  grillInterviews = [],
+  onStartGrill,
+  onAnswerGrill,
+  onRejectGrill,
+  onCancelGrill,
+  researchRuns = [],
+  onPlanResearch,
+  onUpdateResearchPlan,
+  onRunResearch,
+  onPauseResearch,
+  onCancelResearch,
+  onExportResearch,
+  onOpenCitation,
+  spaceMemories = [],
+  memoryDisabledForTurn = false,
+  onToggleMemoryDisabledForTurn,
+  onRefreshWave3,
+  onProposeMemory,
+  onConfirmMemory,
+  onToggleMemoryStatus,
+  onForgetMemory,
+  onSearchMemories,
+  skillsList = [],
+  skillRejections = [],
+  onTrustSkill,
+  onRevokeSkill,
+  onReadSkillBody,
 }) => {
   const { locale, t } = useI18n();
   const [newPlanGoal, setNewPlanGoal] = useState('');
@@ -260,6 +351,26 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
 
         {rightTab === 'plan' && (
           <div className="h-full overflow-y-auto p-3.5 space-y-3 bg-[var(--bg-canvas)]">
+            {onStartGrill && onAnswerGrill && onRejectGrill && onCancelGrill && (
+              <GrillInterviewPanel
+                interviews={grillInterviews}
+                busy={wave3Busy}
+                onStartGrill={onStartGrill}
+                onAnswerGrill={onAnswerGrill}
+                onRejectGrill={onRejectGrill}
+                onCancelGrill={onCancelGrill}
+                onStartResearchFromBrief={async (grill) => {
+                  if (!onPlanResearch) return;
+                  await onPlanResearch({
+                    topic: grill.topic,
+                    grillId: grill.grillId,
+                    queries: grill.brief?.recommendedQueries,
+                    allowedDomains: grill.brief?.recommendedDomains,
+                  });
+                }}
+              />
+            )}
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -306,7 +417,110 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
 
         {rightTab === 'sources' && (
           <div className="h-full overflow-y-auto p-3.5 space-y-4 bg-[var(--bg-canvas)] text-xs">
-            <section className="space-y-2" data-testid="citation-source-viewer">
+            {onSelectSourcesSubTab && (
+              <div
+                className="grid grid-cols-4 gap-1 p-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                data-testid="sources-subtab-bar"
+              >
+                {(
+                  [
+                    { id: 'citations', label: locale === 'en' ? 'Sources' : '来源引用' },
+                    { id: 'research', label: locale === 'en' ? 'Research' : '研究' },
+                    { id: 'memories', label: locale === 'en' ? 'Memory' : '记忆' },
+                    { id: 'skills', label: locale === 'en' ? 'Skills' : '技能' },
+                  ] as Array<{ id: SourcesSubTab; label: string }>
+                ).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    data-sources-subtab={sub.id}
+                    onClick={() => {
+                      onSelectSourcesSubTab(sub.id);
+                      if (sub.id !== 'citations') void onRefreshWave3?.();
+                    }}
+                    className={`py-1 px-1.5 rounded-[var(--radius-sm)] text-[11px] truncate cursor-pointer transition-colors ${
+                      sourcesSubTab === sub.id
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                        : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {sourcesSubTab === 'research' &&
+              onPlanResearch &&
+              onUpdateResearchPlan &&
+              onRunResearch &&
+              onPauseResearch &&
+              onCancelResearch &&
+              onExportResearch &&
+              onOpenCitation && (
+                <ResearchPanel
+                  runs={researchRuns}
+                  busy={wave3Busy}
+                  onPlanResearch={onPlanResearch}
+                  onUpdatePlan={onUpdateResearchPlan}
+                  onRunResearch={onRunResearch}
+                  onPauseResearch={onPauseResearch}
+                  onCancelResearch={onCancelResearch}
+                  onExportResearch={onExportResearch}
+                  onOpenCitation={onOpenCitation}
+                  onSaveMemoryCandidate={async (input) => {
+                    if (!onProposeMemory) return;
+                    await onProposeMemory({
+                      title: input.title,
+                      content: input.content,
+                      sourceType: 'research',
+                      sourceId: input.sourceId,
+                      sourceCitationId: input.sourceCitationId,
+                    });
+                    onSelectSourcesSubTab?.('memories');
+                  }}
+                />
+              )}
+
+            {sourcesSubTab === 'memories' &&
+              onRefreshWave3 &&
+              onProposeMemory &&
+              onConfirmMemory &&
+              onToggleMemoryStatus &&
+              onForgetMemory &&
+              onSearchMemories &&
+              onToggleMemoryDisabledForTurn && (
+                <MemoryPanel
+                  memories={spaceMemories}
+                  disabledForTurn={memoryDisabledForTurn}
+                  onToggleDisableForTurn={onToggleMemoryDisabledForTurn}
+                  onRefresh={onRefreshWave3}
+                  onPropose={onProposeMemory}
+                  onConfirm={onConfirmMemory}
+                  onDisable={onToggleMemoryStatus}
+                  onForget={onForgetMemory}
+                  onSearch={onSearchMemories}
+                />
+              )}
+
+            {sourcesSubTab === 'skills' &&
+              onRefreshWave3 &&
+              onTrustSkill &&
+              onRevokeSkill &&
+              onReadSkillBody && (
+                <SkillsPanel
+                  skills={skillsList}
+                  rejections={skillRejections}
+                  onRefresh={onRefreshWave3}
+                  onTrustSkill={onTrustSkill}
+                  onRevokeSkill={onRevokeSkill}
+                  onReadSkillBody={onReadSkillBody}
+                />
+              )}
+
+            {sourcesSubTab === 'citations' && (
+              <>
+                <section className="space-y-2" data-testid="citation-source-viewer">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
                   {t.inspector.sourcesTitle}
@@ -445,6 +659,8 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                 </div>
               )}
             </section>
+              </>
+            )}
           </div>
         )}
       </div>
