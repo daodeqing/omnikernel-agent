@@ -13,6 +13,7 @@ import type { CoreToolExecutor } from '../../harness/core-tools.js';
 import type { HandoffManager } from '../../harness/handoff.js';
 import type { ToolRegistry } from '../../harness/tool-registry.js';
 import type { GatewayPool } from '../../providers/gateway-pool.js';
+import type { RoleRequestService } from '../../providers/role-request-service.js';
 import type { RecipeEngine } from '../../recipes/recipe-engine.js';
 import type { HookManager } from '../../runtime/hook-manager.js';
 import type { OmarchyThemeWatcher } from '../../runtime/omarchy-theme.js';
@@ -26,6 +27,7 @@ import type {
   AppLocale,
   AppSettings,
   ArtifactCategory,
+  CallerPrincipal,
   PermissionMode,
   StreamEventType,
   ThemeMode,
@@ -35,6 +37,87 @@ import type {
 export const MAX_JSON_BODY_BYTES = 10 * 1024 * 1024;
 export const PAIRING_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_PAIRING_TOKENS = 64;
+
+export const MOBILE_ALLOWED_SCOPES = [
+  'read:bootstrap',
+  'read:sessions',
+  'read:approvals',
+  'write:approvals',
+  'write:session_send',
+  'read:runs',
+  'read:sandbox',
+  'read:snapshots',
+  'ws:subscribe',
+] as const;
+
+const requestPrincipals = new WeakMap<IncomingMessage, CallerPrincipal>();
+
+export function setRequestPrincipal(req: IncomingMessage, principal: CallerPrincipal): void {
+  requestPrincipals.set(req, principal);
+}
+
+export function getRequestPrincipal(req: IncomingMessage): CallerPrincipal {
+  return (
+    requestPrincipals.get(req) ?? {
+      actorId: 'local-master',
+      role: 'master',
+      scopes: ['*'],
+      tokenId: 'master',
+    }
+  );
+}
+
+export function isMobileRouteAllowed(method: string, pathname: string): boolean {
+  const m = method.toUpperCase();
+  if (m === 'GET') {
+    if (
+      pathname === '/api/bootstrap' ||
+      pathname === '/api/sessions' ||
+      pathname === '/api/approvals' ||
+      pathname === '/api/runs' ||
+      pathname === '/api/metrics/cold-start' ||
+      pathname === '/api/genes' ||
+      pathname === '/api/settings' ||
+      pathname === '/api/routing'
+    ) {
+      return true;
+    }
+    if (/^\/api\/sessions\/[^/]+\/(?:tree|artifacts|queue|plans|checkpoints)$/.test(pathname)) {
+      return true;
+    }
+    if (/^\/api\/runs\/[^/]+(?:\/events)?$/.test(pathname)) {
+      return true;
+    }
+    if (pathname.startsWith('/sandbox/') || pathname.startsWith('/snapshots/')) {
+      return true;
+    }
+    return false;
+  }
+
+  if (m === 'POST') {
+    // Existing mobile companion approval + session send/abort flows ONLY
+    if (/^\/api\/approvals\/[^/]+\/decide$/.test(pathname)) {
+      return true;
+    }
+    if (/^\/api\/sessions\/[^/]+\/(?:send|abort)$/.test(pathname)) {
+      return true;
+    }
+    return false;
+  }
+
+  return false;
+}
+
+export function assertMasterPrincipal(req: IncomingMessage, actionLabel: string): CallerPrincipal {
+  const principal = getRequestPrincipal(req);
+  if (principal.role !== 'master') {
+    throw new HttpRequestError(
+      403,
+      `Forbidden: mobile pairing credential (${principal.actorId}) cannot perform ${actionLabel}`,
+    );
+  }
+  return principal;
+}
 
 export const VALID_ARTIFACT_CATEGORIES = new Set<ArtifactCategory>([
   'web',
@@ -65,6 +148,7 @@ export interface DaemonRouteContext {
   omarchyWatcher: OmarchyThemeWatcher;
   geneCatalog: GeneCatalog;
   gatewayPool: GatewayPool;
+  roleRequestService: RoleRequestService;
   orchestrator: Orchestrator;
   toolRegistry: ToolRegistry;
   handoff: HandoffManager;

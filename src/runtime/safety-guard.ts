@@ -1,14 +1,111 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ApprovalRecord, PermissionMode } from '../types.js';
+import type { ApprovalRecord, McpServerRecord, PermissionMode } from '../types.js';
 import type { OmniDatabase } from '../storage/database.js';
+import { probeProcessIsolationCapabilities } from './process-isolation.js';
 
 export interface SafetyEvaluation {
   allowed: boolean;
   requiresApproval: boolean;
   riskReason?: string;
   normalizedTarget?: string;
+  action?: string;
+  riskLevel?: 'safe' | 'controlled' | 'high' | 'unknown';
+}
+
+export interface SafetyEvaluateOptions {
+  category?: string;
+  requiresApproval?: boolean;
+  unattended?: boolean;
+  unknownRisk?: boolean;
+  actorId?: string;
+  spaceId?: string;
+}
+
+export interface ApprovalBinding {
+  actorId: string;
+  spaceId: string;
+  sessionId: string;
+  runId?: string | null;
+  action: string;
+  target: string;
+  argsHash: string;
+  policyVersion: number;
+  expiresAt: number;
+}
+
+export const DEFAULT_APPROVAL_TTL_MS = 10 * 60 * 1000;
+
+const PERMISSION_RANK: Record<PermissionMode, number> = {
+  readonly: 0,
+  workspace: 1,
+  auto: 2,
+};
+
+/**
+ * Computes the strict intersection (least privilege) across multiple permission modes.
+ * Prevents client or tool self-reported privilege escalation.
+ */
+export function intersectPermissionModes(...modes: Array<PermissionMode | undefined>): PermissionMode {
+  let rank = PERMISSION_RANK.auto;
+  let seen = false;
+  for (const mode of modes) {
+    if (!mode) continue;
+    seen = true;
+    const r = PERMISSION_RANK[mode] ?? 0;
+    if (r < rank) {
+      rank = r;
+    }
+  }
+  if (!seen) return 'workspace';
+  if (rank <= 0) return 'readonly';
+  if (rank === 1) return 'workspace';
+  return 'auto';
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item));
+  }
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    sorted[key] = canonicalizeValue((value as Record<string, unknown>)[key]);
+  }
+  return sorted;
+}
+
+export function computeArgsHash(args: Record<string, unknown>): string {
+  const canonical = JSON.stringify(canonicalizeValue(args ?? {}));
+  return crypto.createHash('sha256').update(canonical).digest('hex');
+}
+
+function isBlockedNetworkUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (host === '169.254.169.254' || host === 'metadata.google.internal') {
+      return `Cloud metadata endpoint blocked: ${host}`;
+    }
+    if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '0.0.0.0') {
+      return `Implicit loopback access requires explicit authorization: ${host}`;
+    }
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (ipv4) {
+      const a = Number(ipv4[1]);
+      const b = Number(ipv4[2]);
+      if (a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254)) {
+        return `Private/internal network address blocked: ${host}`;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 interface DestructiveRule {
@@ -541,6 +638,28 @@ interface PendingDecisionEntry {
   resolve: (decision: { approved: boolean; note?: string }) => void;
 }
 
+const KNOWN_SAFE_BUILTIN_LAZY_TOOLS = new Set([
+  'read_space_memory',
+  'capture_screenshot',
+  'create_artifact',
+  'fork_session',
+  'draft_handoff',
+  'run_split_arena',
+  'cross_model_review',
+  'run_recipe',
+  'run_script_mode',
+  'create_worktree',
+  'reload_extensions',
+  'acp_dispatch',
+  'lsp_diagnose',
+  'rag_search',
+]);
+
+const MUTATING_MCP_TOOL_RE =
+  /(?:write|delete|remove|rm|exec|shell|run|command|bash|post|put|patch|send|upload|commit|push|drop|alter|create|update|modify|install|chmod)/i;
+
+const POLICY_VERSION_KV_KEY = 'safety:policy_version';
+
 export class SafetyGuard {
   private readonly db: OmniDatabase;
   private readonly onEvent?: (event: 'requested' | 'resolved', approval: ApprovalRecord) => void;
@@ -554,11 +673,319 @@ export class SafetyGuard {
     this.onEvent = onEvent;
   }
 
+  getPolicyVersion(): number {
+    const stored = this.db.getSetting<number>(POLICY_VERSION_KV_KEY, 1);
+    return typeof stored === 'number' && Number.isFinite(stored) && stored >= 1
+      ? Math.floor(stored)
+      : 1;
+  }
+
+  bumpPolicyVersion(): number {
+    const next = this.getPolicyVersion() + 1;
+    this.db.setSetting(POLICY_VERSION_KV_KEY, next);
+    return next;
+  }
+
+  buildApprovalBinding(input: {
+    actorId?: string;
+    spaceId?: string;
+    sessionId: string;
+    runId?: string | null;
+    action: string;
+    target?: string;
+    args: Record<string, unknown>;
+    policyVersion?: number;
+    ttlMs?: number;
+  }): ApprovalBinding {
+    const now = Date.now();
+    const ttl =
+      typeof input.ttlMs === 'number' && Number.isFinite(input.ttlMs) && input.ttlMs > 0
+        ? input.ttlMs
+        : DEFAULT_APPROVAL_TTL_MS;
+    return {
+      actorId: input.actorId?.trim() || 'local-master',
+      spaceId: input.spaceId?.trim() || 'default-space',
+      sessionId: input.sessionId,
+      ...(input.runId !== undefined ? { runId: input.runId } : {}),
+      action: input.action,
+      target: input.target ?? '',
+      argsHash: computeArgsHash(input.args ?? {}),
+      policyVersion: input.policyVersion ?? this.getPolicyVersion(),
+      expiresAt: now + ttl,
+    };
+  }
+
+  verifyAndConsumeApproval(
+    approvalId: string,
+    expected: {
+      actorId?: string;
+      spaceId?: string;
+      sessionId: string;
+      runId?: string | null;
+      action: string;
+      target?: string;
+      args: Record<string, unknown>;
+      policyVersion?: number;
+    },
+  ): { valid: boolean; reason?: string; approval?: ApprovalRecord } {
+    const approval = this.db.getApproval(approvalId);
+    if (!approval) {
+      return { valid: false, reason: `Approval not found: ${approvalId}` };
+    }
+    if (approval.status !== 'approved') {
+      return { valid: false, reason: `Approval '${approvalId}' is not approved (status=${approval.status})` };
+    }
+    if (approval.consumed_at !== null && approval.consumed_at !== undefined) {
+      return { valid: false, reason: `Approval '${approvalId}' has already been consumed` };
+    }
+    const now = Date.now();
+    if (approval.expires_at !== null && approval.expires_at !== undefined && now > approval.expires_at) {
+      return { valid: false, reason: `Approval '${approvalId}' has expired` };
+    }
+
+    const expectedActor = expected.actorId?.trim() || 'local-master';
+    const expectedSpace = expected.spaceId?.trim() || 'default-space';
+    const expectedArgsHash = computeArgsHash(expected.args ?? {});
+    const expectedPolicyVersion = expected.policyVersion ?? this.getPolicyVersion();
+    const expectedTarget = expected.target ?? '';
+
+    if (approval.session_id !== expected.sessionId) {
+      return { valid: false, reason: `Approval '${approvalId}' session mismatch` };
+    }
+    if (approval.actor_id && approval.actor_id !== expectedActor) {
+      return { valid: false, reason: `Approval '${approvalId}' actor mismatch` };
+    }
+    if (approval.space_id && approval.space_id !== expectedSpace) {
+      return { valid: false, reason: `Approval '${approvalId}' space mismatch` };
+    }
+    if (approval.run_id && expected.runId && approval.run_id !== expected.runId) {
+      return { valid: false, reason: `Approval '${approvalId}' run mismatch` };
+    }
+    if ((approval.action || approval.tool_name) !== expected.action) {
+      return { valid: false, reason: `Approval '${approvalId}' action mismatch` };
+    }
+    if (approval.target !== null && approval.target !== undefined && approval.target !== expectedTarget) {
+      return { valid: false, reason: `Approval '${approvalId}' target changed after approval` };
+    }
+    if (approval.args_hash && approval.args_hash !== expectedArgsHash) {
+      return { valid: false, reason: `Approval '${approvalId}' invalidated: arguments changed after approval` };
+    }
+    if (
+      approval.policy_version !== null &&
+      approval.policy_version !== undefined &&
+      approval.policy_version !== expectedPolicyVersion
+    ) {
+      return { valid: false, reason: `Approval '${approvalId}' invalidated: policy version changed` };
+    }
+
+    const consumed = this.db.consumeApprovalAtomically(approvalId, now);
+    if (!consumed) {
+      return { valid: false, reason: `Approval '${approvalId}' could not be atomically consumed (expired or already used)` };
+    }
+    return { valid: true, approval: this.db.getApproval(approvalId) ?? approval };
+  }
+
+  evaluateMcpStartup(
+    server: Pick<McpServerRecord, 'id' | 'name' | 'transport' | 'command' | 'args' | 'url' | 'configHash' | 'trustedConfigHash'>,
+    options?: {
+      actorId?: string;
+      unattended?: boolean;
+      explicitMasterConnect?: boolean;
+    },
+  ): SafetyEvaluation {
+    if (options?.unattended) {
+      const iso = probeProcessIsolationCapabilities();
+      if (!iso.enforced) {
+        return {
+          allowed: false,
+          requiresApproval: true,
+          action: 'mcp.startup',
+          normalizedTarget: server.id,
+          riskLevel: 'high',
+          riskReason: `Unattended MCP process startup denied because OS sandbox isolation is not enforced (${iso.details})`,
+        };
+      }
+    }
+
+    if (server.transport === 'stdio') {
+      const cmdLine = [server.command ?? '', ...(server.args ?? [])].join(' ').trim();
+      const destructive = cmdLine ? detectDestructiveShell(cmdLine, process.cwd()) : null;
+      if (destructive) {
+        return {
+          allowed: false,
+          requiresApproval: true,
+          action: 'mcp.startup',
+          normalizedTarget: server.id,
+          riskLevel: 'high',
+          riskReason: `Destructive MCP stdio startup command blocked: ${destructive}`,
+        };
+      }
+    } else if (server.url) {
+      const netErr = isBlockedNetworkUrl(server.url);
+      if (netErr && !options?.explicitMasterConnect) {
+        return {
+          allowed: false,
+          requiresApproval: true,
+          action: 'mcp.startup',
+          normalizedTarget: server.url,
+          riskLevel: 'high',
+          riskReason: `MCP HTTP startup blocked: ${netErr}`,
+        };
+      }
+    }
+
+    const configDrifted =
+      Boolean(server.configHash) &&
+      Boolean(server.trustedConfigHash) &&
+      server.configHash !== server.trustedConfigHash;
+
+    if (configDrifted && !options?.explicitMasterConnect) {
+      return {
+        allowed: false,
+        requiresApproval: true,
+        action: 'mcp.startup',
+        normalizedTarget: server.id,
+        riskLevel: 'high',
+        riskReason: `MCP server '${server.name}' configuration changed since last trust confirmation; re-confirmation required.`,
+      };
+    }
+
+    if (!options?.explicitMasterConnect && !server.trustedConfigHash) {
+      return {
+        allowed: false,
+        requiresApproval: true,
+        action: 'mcp.startup',
+        normalizedTarget: server.id,
+        riskLevel: 'controlled',
+        riskReason: `MCP server '${server.name}' has not been explicitly trusted for startup.`,
+      };
+    }
+
+    return {
+      allowed: true,
+      requiresApproval: false,
+      action: 'mcp.startup',
+      normalizedTarget: server.id,
+      riskLevel: 'controlled',
+    };
+  }
+
+  evaluateMcpAction(
+    server: Pick<McpServerRecord, 'id' | 'name' | 'configHash' | 'trustedConfigHash'>,
+    toolName: string,
+    args: Record<string, unknown>,
+    permissionMode: PermissionMode,
+    workspaceDir: string,
+    options?: { unattended?: boolean },
+  ): SafetyEvaluation {
+    const actionName = `mcp:${server.id}:${toolName}`;
+    // Server trust never implies single-action safety; config drift hard-blocks execution until re-trusted
+    if (server.configHash && server.trustedConfigHash && server.configHash !== server.trustedConfigHash) {
+      return {
+        allowed: false,
+        requiresApproval: false,
+        action: actionName,
+        normalizedTarget: `${server.id}/${toolName}`,
+        riskLevel: 'high',
+        riskReason: `MCP server '${server.name}' config hash drifted; server must be re-trusted and reconnected`,
+      };
+    }
+
+    if (options?.unattended) {
+      const iso = probeProcessIsolationCapabilities();
+      if (!iso.enforced) {
+        return {
+          allowed: false,
+          requiresApproval: true,
+          action: actionName,
+          normalizedTarget: `${server.id}/${toolName}`,
+          riskLevel: 'high',
+          riskReason: `Unattended MCP tool '${toolName}' denied: OS isolation not enforced`,
+        };
+      }
+    }
+
+    if (permissionMode === 'readonly') {
+      return {
+        allowed: false,
+        requiresApproval: true,
+        action: actionName,
+        normalizedTarget: `${server.id}/${toolName}`,
+        riskLevel: 'controlled',
+        riskReason: `Readonly mode requires explicit approval for external MCP tool '${toolName}' (remote readOnlyHint is not trusted)`,
+      };
+    }
+
+    // Check arguments for paths, URLs, or destructive commands
+    for (const [k, v] of Object.entries(args ?? {})) {
+      if (typeof v !== 'string' || !v.trim()) continue;
+      if (k === 'command' || k === 'cmd' || k === 'shell') {
+        const destructive = detectDestructiveShell(v, workspaceDir);
+        if (destructive) {
+          return {
+            allowed: false,
+            requiresApproval: true,
+            action: actionName,
+            normalizedTarget: v,
+            riskLevel: 'high',
+            riskReason: `MCP action '${toolName}' carries destructive command: ${destructive}`,
+          };
+        }
+      }
+      if (k === 'path' || k === 'filePath' || k === 'file' || k === 'targetPath') {
+        const { inside, resolvedTarget } = isTargetInsideWorkspace(workspaceDir, v);
+        if (isSensitiveCredentialPath(resolvedTarget) || !inside) {
+          return {
+            allowed: false,
+            requiresApproval: true,
+            action: actionName,
+            normalizedTarget: resolvedTarget,
+            riskLevel: 'high',
+            riskReason: `MCP action '${toolName}' targets sensitive or out-of-workspace path: ${resolvedTarget}`,
+          };
+        }
+      }
+      if (k === 'url' || k === 'endpoint' || k === 'uri') {
+        const netErr = isBlockedNetworkUrl(v);
+        if (netErr) {
+          return {
+            allowed: false,
+            requiresApproval: true,
+            action: actionName,
+            normalizedTarget: v,
+            riskLevel: 'high',
+            riskReason: `MCP action '${toolName}' blocked: ${netErr}`,
+          };
+        }
+      }
+    }
+
+    if (MUTATING_MCP_TOOL_RE.test(toolName) && permissionMode !== 'auto') {
+      return {
+        allowed: false,
+        requiresApproval: true,
+        action: actionName,
+        normalizedTarget: `${server.id}/${toolName}`,
+        riskLevel: 'high',
+        riskReason: `External MCP tool '${toolName}' may perform side effects and requires explicit single-action approval`,
+      };
+    }
+
+    return {
+      allowed: true,
+      requiresApproval: false,
+      action: actionName,
+      normalizedTarget: `${server.id}/${toolName}`,
+      riskLevel: 'controlled',
+    };
+  }
+
   evaluate(
     toolName: string,
     args: Record<string, unknown>,
     permissionMode: PermissionMode,
     workspaceDir: string,
+    options?: SafetyEvaluateOptions,
   ): SafetyEvaluation {
     if (toolName === 'read_file') {
       const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
@@ -566,6 +993,8 @@ export class SafetyGuard {
         return {
           allowed: false,
           requiresApproval: true,
+          action: 'read_file',
+          riskLevel: 'high',
           riskReason: 'Missing or invalid target path for read_file',
         };
       }
@@ -575,6 +1004,8 @@ export class SafetyGuard {
         return {
           allowed: false,
           requiresApproval: true,
+          action: 'read_file',
+          riskLevel: 'high',
           riskReason: `Sensitive credential/system file read blocked: ${resolvedTarget}`,
           normalizedTarget: resolvedTarget,
         };
@@ -584,6 +1015,8 @@ export class SafetyGuard {
         return {
           allowed: false,
           requiresApproval: true,
+          action: 'read_file',
+          riskLevel: 'high',
           riskReason: `Out-of-workspace file read blocked in ${permissionMode} mode: ${resolvedTarget}`,
           normalizedTarget: resolvedTarget,
         };
@@ -592,6 +1025,8 @@ export class SafetyGuard {
       return {
         allowed: true,
         requiresApproval: false,
+        action: 'read_file',
+        riskLevel: 'safe',
         normalizedTarget: resolvedTarget,
       };
     }
@@ -602,6 +1037,8 @@ export class SafetyGuard {
         return {
           allowed: false,
           requiresApproval: true,
+          action: toolName,
+          riskLevel: 'high',
           riskReason: `Missing or invalid target path for ${toolName}`,
         };
       }
@@ -611,6 +1048,8 @@ export class SafetyGuard {
         return {
           allowed: false,
           requiresApproval: true,
+          action: toolName,
+          riskLevel: 'high',
           riskReason: `Sensitive path write blocked: ${resolvedTarget}`,
           normalizedTarget: resolvedTarget,
         };
@@ -620,6 +1059,8 @@ export class SafetyGuard {
         return {
           allowed: false,
           requiresApproval: true,
+          action: toolName,
+          riskLevel: 'high',
           riskReason: `Out-of-workspace path write blocked: ${resolvedTarget}`,
           normalizedTarget: resolvedTarget,
         };
@@ -629,6 +1070,8 @@ export class SafetyGuard {
         return {
           allowed: false,
           requiresApproval: true,
+          action: toolName,
+          riskLevel: 'high',
           riskReason: `Readonly mode blocks ${toolName} on ${resolvedTarget}`,
           normalizedTarget: resolvedTarget,
         };
@@ -637,6 +1080,8 @@ export class SafetyGuard {
       return {
         allowed: true,
         requiresApproval: false,
+        action: toolName,
+        riskLevel: 'controlled',
         normalizedTarget: resolvedTarget,
       };
     }
@@ -651,6 +1096,8 @@ export class SafetyGuard {
           return {
             allowed: false,
             requiresApproval: true,
+            action: 'run_shell',
+            riskLevel: 'high',
             riskReason: `Out-of-workspace shell cwd blocked: ${resolvedTarget}`,
             normalizedTarget: resolvedTarget,
           };
@@ -663,6 +1110,8 @@ export class SafetyGuard {
           return {
             allowed: false,
             requiresApproval: true,
+            action: 'run_shell',
+            riskLevel: 'high',
             riskReason: destructiveReason,
             normalizedTarget: command,
           };
@@ -673,9 +1122,25 @@ export class SafetyGuard {
         return {
           allowed: false,
           requiresApproval: true,
+          action: 'run_shell',
+          riskLevel: 'high',
           riskReason: `Readonly mode blocks run_shell: ${command || '(empty)'}`,
           normalizedTarget: command,
         };
+      }
+
+      if (options?.unattended) {
+        const iso = probeProcessIsolationCapabilities();
+        if (!iso.enforced) {
+          return {
+            allowed: false,
+            requiresApproval: true,
+            action: 'run_shell',
+            riskLevel: 'high',
+            riskReason: `Unattended shell execution blocked: OS isolation not enforced (${iso.mechanism})`,
+            normalizedTarget: command,
+          };
+        }
       }
 
       if (permissionMode === 'workspace' && command) {
@@ -684,6 +1149,8 @@ export class SafetyGuard {
           return {
             allowed: false,
             requiresApproval: true,
+            action: 'run_shell',
+            riskLevel: 'high',
             riskReason: wsCheck.reason || `Workspace mode blocks run_shell: ${command}`,
             normalizedTarget: command,
           };
@@ -693,31 +1160,153 @@ export class SafetyGuard {
       return {
         allowed: true,
         requiresApproval: false,
+        action: 'run_shell',
+        riskLevel: 'controlled',
         normalizedTarget: command,
       };
     }
 
-    // Other extension/tool paths: verify inside workspace when a path arg is supplied
+    if (toolName === 'run_program') {
+      const program = typeof args.program === 'string' ? args.program.trim() : '';
+      const argv = Array.isArray(args.argv) ? args.argv.map((a) => String(a)) : [];
+      if (!program) {
+        return {
+          allowed: false,
+          requiresApproval: true,
+          action: 'run_program',
+          riskLevel: 'high',
+          riskReason: 'Missing program executable for run_program',
+        };
+      }
+      const syntheticCmd = [program, ...argv].join(' ');
+      const destructiveReason = detectDestructiveShell(syntheticCmd, workspaceDir);
+      if (destructiveReason) {
+        return {
+          allowed: false,
+          requiresApproval: true,
+          action: 'run_program',
+          riskLevel: 'high',
+          riskReason: destructiveReason,
+          normalizedTarget: syntheticCmd,
+        };
+      }
+      if (permissionMode === 'readonly') {
+        return {
+          allowed: false,
+          requiresApproval: true,
+          action: 'run_program',
+          riskLevel: 'high',
+          riskReason: `Readonly mode blocks run_program: ${program}`,
+          normalizedTarget: program,
+        };
+      }
+      if (options?.unattended) {
+        const iso = probeProcessIsolationCapabilities();
+        if (!iso.enforced) {
+          return {
+            allowed: false,
+            requiresApproval: true,
+            action: 'run_program',
+            riskLevel: 'high',
+            riskReason: `Unattended program execution blocked: OS isolation not enforced (${iso.mechanism})`,
+            normalizedTarget: program,
+          };
+        }
+      }
+      const base = path.basename(program).toLowerCase();
+      if (permissionMode === 'workspace' && !WORKSPACE_SAFE_BASE_COMMANDS.has(base)) {
+        return {
+          allowed: false,
+          requiresApproval: true,
+          action: 'run_program',
+          riskLevel: 'high',
+          riskReason: `Workspace mode requires approval for program: ${base}`,
+          normalizedTarget: program,
+        };
+      }
+      return {
+        allowed: true,
+        requiresApproval: false,
+        action: 'run_program',
+        riskLevel: 'controlled',
+        normalizedTarget: program,
+      };
+    }
+
+    // Explicit approval flag on tool definition
+    if (options?.requiresApproval) {
+      return {
+        allowed: false,
+        requiresApproval: true,
+        action: toolName,
+        riskLevel: 'high',
+        normalizedTarget: String(args.path ?? args.url ?? toolName),
+        riskReason: `Tool '${toolName}' explicitly requires user approval`,
+      };
+    }
+
+    // Check URL/path arguments on any controlled/lazy/extension tool
     if (typeof args.path === 'string' && args.path.trim()) {
       const { inside, resolvedTarget } = isTargetInsideWorkspace(workspaceDir, args.path.trim());
       if (isSensitiveCredentialPath(resolvedTarget) || (!inside && permissionMode !== 'auto')) {
         return {
           allowed: false,
           requiresApproval: true,
+          action: toolName,
+          riskLevel: 'high',
           riskReason: `Out-of-workspace path access blocked for ${toolName}: ${resolvedTarget}`,
           normalizedTarget: resolvedTarget,
         };
       }
+    }
+
+    if (typeof args.url === 'string' && args.url.trim()) {
+      const netErr = isBlockedNetworkUrl(args.url.trim());
+      if (netErr && toolName !== 'capture_screenshot') {
+        return {
+          allowed: false,
+          requiresApproval: true,
+          action: toolName,
+          riskLevel: 'high',
+          riskReason: `${toolName}: ${netErr}`,
+          normalizedTarget: args.url.trim(),
+        };
+      }
+    }
+
+    // Unknown risk / unrecognized action defaults to DENY (requires explicit approval)
+    const isKnownBuiltin = KNOWN_SAFE_BUILTIN_LAZY_TOOLS.has(toolName);
+    const isExtensionOrMcp = options?.category === 'extension' || options?.category === 'mcp' || toolName.startsWith('mcp__');
+    if (options?.unknownRisk || (!isKnownBuiltin && !isExtensionOrMcp)) {
       return {
-        allowed: true,
-        requiresApproval: false,
-        normalizedTarget: resolvedTarget,
+        allowed: false,
+        requiresApproval: true,
+        action: toolName,
+        riskLevel: 'unknown',
+        normalizedTarget: toolName,
+        riskReason: `Unknown action '${toolName}' denied by default safety policy`,
       };
+    }
+
+    if (options?.unattended && (options?.category === 'extension' || toolName === 'acp_dispatch')) {
+      const iso = probeProcessIsolationCapabilities();
+      if (!iso.enforced) {
+        return {
+          allowed: false,
+          requiresApproval: true,
+          action: toolName,
+          riskLevel: 'high',
+          normalizedTarget: toolName,
+          riskReason: `Unattended execution of '${toolName}' denied: OS isolation not enforced`,
+        };
+      }
     }
 
     return {
       allowed: true,
       requiresApproval: false,
+      action: toolName,
+      riskLevel: 'controlled',
     };
   }
 
@@ -726,15 +1315,36 @@ export class SafetyGuard {
     toolName: string,
     args: Record<string, unknown>,
     riskReason: string,
+    binding?: Partial<ApprovalBinding>,
   ): {
     approval: ApprovalRecord;
     decisionPromise: Promise<{ approved: boolean; note?: string }>;
   } {
+    const resolvedBinding = this.buildApprovalBinding({
+      actorId: binding?.actorId,
+      spaceId: binding?.spaceId,
+      sessionId,
+      runId: binding?.runId ?? null,
+      action: binding?.action ?? toolName,
+      target: binding?.target ?? '',
+      args,
+      policyVersion: binding?.policyVersion,
+      ttlMs: binding?.expiresAt ? Math.max(1, binding.expiresAt - Date.now()) : undefined,
+    });
+
     const approval = this.db.createApproval({
       sessionId,
       toolName,
       argsJson: JSON.stringify(args),
       riskReason,
+      actorId: resolvedBinding.actorId,
+      spaceId: resolvedBinding.spaceId,
+      runId: resolvedBinding.runId ?? null,
+      action: resolvedBinding.action,
+      target: resolvedBinding.target,
+      argsHash: resolvedBinding.argsHash,
+      policyVersion: resolvedBinding.policyVersion,
+      expiresAt: binding?.expiresAt ?? resolvedBinding.expiresAt,
     });
 
     this.db.updateSession(sessionId, { status: 'awaiting_approval' });

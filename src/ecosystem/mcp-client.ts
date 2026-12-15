@@ -1,11 +1,25 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
+import type { CoreExecutionContext } from '../harness/core-tools.js';
 import type { ToolRegistry } from '../harness/tool-registry.js';
+import type { SafetyGuard } from '../runtime/safety-guard.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type { McpServerRecord, McpToolSummary, McpTransport, ToolJsonSchema } from '../types.js';
 
 const MCP_SERVERS_KV_KEY = 'mcp:servers';
 const DEFAULT_RPC_TIMEOUT_MS = 20_000;
+
+export function computeMcpConfigHash(server: Pick<McpServerRecord, 'transport' | 'command' | 'args' | 'env' | 'url' | 'headers'>): string {
+  const payload = {
+    transport: server.transport,
+    command: server.command ?? '',
+    args: Array.isArray(server.args) ? server.args : [],
+    envKeys: server.env ? Object.keys(server.env).sort() : [],
+    url: server.url ?? '',
+    headerKeys: server.headers ? Object.keys(server.headers).sort() : [],
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -103,6 +117,7 @@ function formatToolCallOutput(result: Record<string, unknown>): string {
 export class McpClientManager {
   private readonly db: OmniDatabase;
   private readonly toolRegistry: ToolRegistry;
+  private readonly safetyGuard?: SafetyGuard;
   private readonly connections = new Map<string, ActiveConnection>();
   private readonly runtimeMeta = new Map<
     string,
@@ -114,21 +129,26 @@ export class McpClientManager {
     }
   >();
 
-  constructor(deps: { db: OmniDatabase; toolRegistry: ToolRegistry }) {
+  constructor(deps: { db: OmniDatabase; toolRegistry: ToolRegistry; safetyGuard?: SafetyGuard }) {
     this.db = deps.db;
     this.toolRegistry = deps.toolRegistry;
+    this.safetyGuard = deps.safetyGuard;
   }
 
   private loadPersistedConfigs(): McpServerRecord[] {
     const stored = this.db.getSetting<McpServerRecord[]>(MCP_SERVERS_KV_KEY, []);
     if (!Array.isArray(stored)) return [];
-    return stored.map((item) => ({
-      ...item,
-      transport: item.transport === 'http' ? 'http' : 'stdio',
-      enabled: item.enabled !== false,
-      status: 'disconnected',
-      toolsCount: 0,
-    }));
+    return stored.map((item) => {
+      const normalized: McpServerRecord = {
+        ...item,
+        transport: item.transport === 'http' ? 'http' : 'stdio',
+        enabled: item.enabled !== false,
+        status: 'disconnected',
+        toolsCount: 0,
+      };
+      normalized.configHash = computeMcpConfigHash(normalized);
+      return normalized;
+    });
   }
 
   private savePersistedConfigs(records: McpServerRecord[]): void {
@@ -141,6 +161,8 @@ export class McpClientManager {
       ...(r.env ? { env: r.env } : {}),
       ...(r.url ? { url: r.url } : {}),
       ...(r.headers ? { headers: r.headers } : {}),
+      ...(r.trustedConfigHash ? { trustedConfigHash: r.trustedConfigHash } : {}),
+      configHash: computeMcpConfigHash(r),
       enabled: r.enabled,
       status: 'disconnected' as const,
       toolsCount: 0,
@@ -198,6 +220,7 @@ export class McpClientManager {
       await this.disconnectServer(id);
     }
 
+    const existing = list.find((s) => s.id === id);
     const next: McpServerRecord = {
       id,
       name,
@@ -215,7 +238,9 @@ export class McpClientManager {
       enabled: input.enabled !== false,
       status: 'disconnected',
       toolsCount: 0,
+      ...(existing?.trustedConfigHash ? { trustedConfigHash: existing.trustedConfigHash } : {}),
     };
+    next.configHash = computeMcpConfigHash(next);
 
     const idx = list.findIndex((s) => s.id === id);
     if (idx >= 0) {
@@ -509,10 +534,37 @@ export class McpClientManager {
     return parsed.result ?? {};
   }
 
-  async connectServer(id: string): Promise<McpServerRecord> {
+  private markServerTrusted(serverId: string, configHash: string): void {
+    const list = this.loadPersistedConfigs();
+    const idx = list.findIndex((s) => s.id === serverId);
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], trustedConfigHash: configHash };
+      this.savePersistedConfigs(list);
+    }
+  }
+
+  async connectServer(
+    id: string,
+    options?: { actorId?: string; explicitMasterConnect?: boolean; unattended?: boolean },
+  ): Promise<McpServerRecord> {
     const server = this.loadPersistedConfigs().find((s) => s.id === id);
     if (!server) {
       throw new Error(`MCP server not found: ${id}`);
+    }
+
+    if (this.safetyGuard) {
+      const startupCheck = this.safetyGuard.evaluateMcpStartup(server, {
+        actorId: options?.actorId ?? 'local-master',
+        unattended: options?.unattended,
+        explicitMasterConnect: options?.explicitMasterConnect ?? false,
+      });
+      if (!startupCheck.allowed) {
+        throw new Error(startupCheck.riskReason || `MCP startup blocked for server '${server.name}'`);
+      }
+      if (options?.explicitMasterConnect && server.configHash) {
+        this.markServerTrusted(server.id, server.configHash);
+        server.trustedConfigHash = server.configHash;
+      }
     }
 
     await this.disconnectServer(id);
@@ -604,9 +656,9 @@ export class McpClientManager {
             ],
             schemaTokens: 0,
           },
-          async (args) => {
+          async (args, ctx) => {
             try {
-              const res = await this.callTool(server.id, tool.name, args);
+              const res = await this.callTool(server.id, tool.name, args, ctx);
               const output = formatToolCallOutput(res);
               const isError = res.isError === true;
               return {
@@ -623,6 +675,7 @@ export class McpClientManager {
                 toolCallId: '',
                 name: registeredName,
                 ok: false,
+                blocked: /blocked|denied|approval|drifted/i.test(message) ? true : undefined,
                 output: '',
                 error: message,
               };
@@ -653,11 +706,82 @@ export class McpClientManager {
     serverId: string,
     toolName: string,
     args: Record<string, unknown>,
+    ctx?: CoreExecutionContext,
   ): Promise<Record<string, unknown>> {
     const conn = this.connections.get(serverId);
     if (!conn) {
       throw new Error(`MCP server "${serverId}" is not connected`);
     }
+
+    if (this.safetyGuard) {
+      const latestServer = this.loadPersistedConfigs().find((s) => s.id === serverId);
+      if (!latestServer) {
+        throw new Error(`MCP server "${serverId}" configuration not found`);
+      }
+      latestServer.configHash = computeMcpConfigHash(latestServer);
+      const actionEval = this.safetyGuard.evaluateMcpAction(
+        latestServer,
+        toolName,
+        args ?? {},
+        ctx?.permissionMode ?? 'workspace',
+        ctx?.workspaceDir ?? process.cwd(),
+        { unattended: ctx?.unattended },
+      );
+      if (!actionEval.allowed) {
+        const actionName = actionEval.action || `mcp:${serverId}:${toolName}`;
+        const target = actionEval.normalizedTarget ?? `${serverId}/${toolName}`;
+        if (ctx?.approvalId) {
+          const verified = this.safetyGuard.verifyAndConsumeApproval(ctx.approvalId, {
+            actorId: ctx.actorId ?? 'local-master',
+            spaceId: ctx.spaceId ?? 'default-space',
+            sessionId: ctx.sessionId,
+            runId: ctx.runId ?? null,
+            action: actionName,
+            target,
+            args: args ?? {},
+            policyVersion: ctx.policyVersion,
+          });
+          if (!verified.valid) {
+            throw new Error(verified.reason || `MCP action approval invalid for ${toolName}`);
+          }
+        } else if (ctx && !ctx.unattended && actionEval.requiresApproval) {
+          const reason = actionEval.riskReason || `MCP tool '${toolName}' requires explicit approval`;
+          const { approval, decisionPromise } = this.safetyGuard.requestApproval(
+            ctx.sessionId,
+            actionName,
+            args ?? {},
+            reason,
+            {
+              actorId: ctx.actorId ?? 'local-master',
+              spaceId: ctx.spaceId ?? 'default-space',
+              runId: ctx.runId ?? null,
+              action: actionName,
+              target,
+            },
+          );
+          const decision = await decisionPromise;
+          if (!decision.approved) {
+            throw new Error(`MCP action '${toolName}' rejected (${approval.id}): ${reason}`);
+          }
+          const consumed = this.safetyGuard.verifyAndConsumeApproval(approval.id, {
+            actorId: ctx.actorId ?? 'local-master',
+            spaceId: ctx.spaceId ?? 'default-space',
+            sessionId: ctx.sessionId,
+            runId: ctx.runId ?? null,
+            action: actionName,
+            target,
+            args: args ?? {},
+            policyVersion: approval.policy_version ?? undefined,
+          });
+          if (!consumed.valid) {
+            throw new Error(consumed.reason || `MCP approval '${approval.id}' invalidated`);
+          }
+        } else {
+          throw new Error(actionEval.riskReason || `MCP action '${toolName}' blocked by SafetyGuard`);
+        }
+      }
+    }
+
     return this.sendRpc(serverId, conn, 'tools/call', {
       name: toolName,
       arguments: args,

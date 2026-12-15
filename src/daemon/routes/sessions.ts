@@ -21,7 +21,9 @@ import type {
   WorkspaceFileEntry,
 } from '../../types.js';
 import {
+  assertMasterPrincipal,
   type DaemonRouteContext,
+  getRequestPrincipal,
   HttpRequestError,
   isValidLocale,
   isValidPermissionMode,
@@ -175,6 +177,7 @@ export async function handleSessionRoutes(
 
   // POST /api/sessions
   if (method === 'POST' && pathname === '/api/sessions') {
+    assertMasterPrincipal(req, 'POST /api/sessions');
     const body = await readJsonBody(req);
     const requestedSpaceId =
       typeof body.spaceId === 'string' && body.spaceId.trim()
@@ -212,6 +215,7 @@ export async function handleSessionRoutes(
 
     // DELETE /api/sessions/:id
     if (method === 'DELETE' && segments.length === 3) {
+      assertMasterPrincipal(req, 'DELETE /api/sessions/:id');
       if (ctx.agentLoop.isRunning(sessionId)) {
         ctx.agentLoop.abortRun(sessionId);
       }
@@ -225,6 +229,7 @@ export async function handleSessionRoutes(
 
     // PATCH /api/sessions/:id
     if (method === 'PATCH' && segments.length === 3) {
+      assertMasterPrincipal(req, 'PATCH /api/sessions/:id');
       const body = await readJsonBody(req);
       const updated = ctx.db.updateSession(sessionId, {
         ...(typeof body.title === 'string' ? { title: body.title } : {}),
@@ -862,6 +867,7 @@ export async function handleSessionRoutes(
       const piiRedaction =
         typeof body.piiRedaction === 'boolean' ? body.piiRedaction : undefined;
 
+      const principal = getRequestPrincipal(req);
       const result = await ctx.agentLoop.sendMessage({
         sessionId,
         content: effectiveContent,
@@ -869,6 +875,7 @@ export async function handleSessionRoutes(
         roleOverride,
         modelOverride,
         piiRedaction,
+        actorId: principal.actorId,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
       });
 

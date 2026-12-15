@@ -6,9 +6,12 @@ import type { Orchestrator } from '../genes/orchestrator.js';
 import {
   type ChatContentPart,
   type ChatMessagePayload,
-  estimateUsageUsd,
   type GatewayPool,
 } from '../providers/gateway-pool.js';
+import {
+  RoleRequestError,
+  type RoleRequestService,
+} from '../providers/role-request-service.js';
 import type { PiiRedactor } from '../runtime/pii-redactor.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type { SessionTree } from '../storage/session-tree.js';
@@ -33,7 +36,9 @@ import {
   estimateMessagesTokens,
   type CompactionResult,
 } from './context-compactor.js';
-import type { ToolRegistry } from './tool-registry.js';
+import { CORE_TOOL_DEFINITIONS } from './core-tools.js';
+import { auditTurnContextBreakdown } from './prompt-budget.js';
+import { TOOL_SEARCH_DEFINITION, type ToolRegistry } from './tool-registry.js';
 
 export interface AgentHookManager {
   runHooks(layer: HookLayer, ctx: HookContext): Promise<HookDecision>;
@@ -66,6 +71,7 @@ interface SendMessageInput {
   modelOverride?: string;
   piiRedaction?: boolean;
   attachments?: AttachmentInput[];
+  actorId?: string;
 }
 
 interface SendMessageResponse {
@@ -78,6 +84,10 @@ interface SendMessageResponse {
 }
 
 const MAX_AGENT_STEPS = 16;
+const COLD_TOOL_NAME_SET = new Set([
+  ...CORE_TOOL_DEFINITIONS.map((t) => t.name),
+  TOOL_SEARCH_DEFINITION.name,
+]);
 
 export class AgentLoop {
   private readonly config: AppConfig;
@@ -85,6 +95,7 @@ export class AgentLoop {
   private readonly sessionTree: SessionTree;
   private readonly toolRegistry: ToolRegistry;
   private readonly gatewayPool: GatewayPool;
+  private readonly roleRequestService: RoleRequestService;
   private readonly piiRedactor: PiiRedactor;
   private readonly orchestrator: Orchestrator;
   private readonly geneCatalog?: GeneCatalog;
@@ -107,6 +118,7 @@ export class AgentLoop {
     sessionTree: SessionTree;
     toolRegistry: ToolRegistry;
     gatewayPool: GatewayPool;
+    roleRequestService: RoleRequestService;
     piiRedactor: PiiRedactor;
     orchestrator: Orchestrator;
     geneCatalog?: GeneCatalog;
@@ -121,6 +133,7 @@ export class AgentLoop {
     this.sessionTree = deps.sessionTree;
     this.toolRegistry = deps.toolRegistry;
     this.gatewayPool = deps.gatewayPool;
+    this.roleRequestService = deps.roleRequestService;
     this.piiRedactor = deps.piiRedactor;
     this.orchestrator = deps.orchestrator;
     this.geneCatalog = deps.geneCatalog;
@@ -136,31 +149,7 @@ export class AgentLoop {
   }
 
   getBudgetStatus(): BudgetStatus {
-    const savedSettings = this.db.getSetting<Partial<AppSettings>>('settings', {});
-    const dailyBudgetUsd =
-      typeof savedSettings.dailyBudgetUsd === 'number' &&
-      Number.isFinite(savedSettings.dailyBudgetUsd)
-        ? savedSettings.dailyBudgetUsd
-        : this.config.dailyBudgetUsd;
-
-    const stats = this.db.getTodayUsageStats();
-    const remainingUsd = Math.max(0, Number((dailyBudgetUsd - stats.spendUsd).toFixed(6)));
-    const exceeded = stats.spendUsd >= dailyBudgetUsd;
-    const cacheHitRate =
-      stats.promptTokens > 0
-        ? Number((stats.cachedTokens / stats.promptTokens).toFixed(4))
-        : 0;
-
-    return {
-      dailyBudgetUsd,
-      todaySpendUsd: Number(stats.spendUsd.toFixed(6)),
-      remainingUsd,
-      exceeded,
-      todayPromptTokens: stats.promptTokens,
-      todayCompletionTokens: stats.completionTokens,
-      todayCachedTokens: stats.cachedTokens,
-      cacheHitRate,
-    };
+    return this.roleRequestService.getBudgetStatus();
   }
 
   isRunning(sessionId: string): boolean {
@@ -630,13 +619,19 @@ export class AgentLoop {
         const textRestorer = shouldRedact ? this.piiRedactor.createStreamRestorer() : null;
         const reasoningRestorer = shouldRedact ? this.piiRedactor.createStreamRestorer() : null;
 
-        const resp = await this.gatewayPool.completeChat({
+        const roleResp = await this.roleRequestService.executeRoleRequest({
+          role,
+          sessionId,
+          runId,
+          stepId: `step_${step + 1}`,
           gatewayId: routeTarget.gatewayId,
-          model: explicitModel,
+          modelId: explicitModel,
+          sessionModelId: session.model_id,
           messages: compacted.messages,
           tools: activeTools,
           stream: true,
           locale: activeLocale,
+          allowPlayground: true,
           signal: abortController.signal,
           onDelta: (d) => {
             if (d.text) {
@@ -655,6 +650,7 @@ export class AgentLoop {
             }
           },
         });
+        const resp = roleResp.response;
 
         if (textRestorer) {
           const tail = textRestorer.flush();
@@ -677,34 +673,30 @@ export class AgentLoop {
         totalCompletionTokens += resp.completionTokens;
         totalCachedTokens += resp.cachedTokens;
 
-        const stepUsd = estimateUsageUsd(
-          resp.modelUsed,
-          resp.promptTokens,
-          resp.completionTokens,
-          resp.cachedTokens,
-        );
-
-        this.db.recordUsage({
-          sessionId,
-          providerId: resp.gatewayId,
+        const contextAudit = auditTurnContextBreakdown({
+          coldStart: this.toolRegistry.getColdStartBreakdown({ modelId: resp.modelUsed }),
+          activeTools,
+          coldToolNames: COLD_TOOL_NAME_SET,
+          messages: compacted.messages,
           modelId: resp.modelUsed,
-          roleTag: role,
-          promptTokens: resp.promptTokens,
-          completionTokens: resp.completionTokens,
-          cachedTokens: resp.cachedTokens,
-          estimatedUsd: stepUsd,
+          measuredPromptTokens: resp.promptTokens > 0 ? resp.promptTokens : undefined,
         });
 
         this.emitEvent(sessionId, 'metrics.tokens', {
           runId,
+          requestId: roleResp.requestId,
           sessionId,
           modelUsed: resp.modelUsed,
           gatewayId: resp.gatewayId,
           roleTag: role,
+          pricingVersion: roleResp.pricingVersion,
           promptTokens: resp.promptTokens,
           completionTokens: resp.completionTokens,
           cachedTokens: resp.cachedTokens,
-          estimatedUsd: stepUsd,
+          estimatedUsd: roleResp.estimatedUsd,
+          actualMicroUsd: roleResp.actualMicroUsd,
+          countingMethod: contextAudit.countingMethod,
+          contextAudit,
           budget: this.getBudgetStatus(),
         });
 
@@ -804,6 +796,11 @@ export class AgentLoop {
 
               toolResult = await this.toolRegistry.executeTool(sessionId, effectiveCall, {
                 sessionId,
+                spaceId: space?.id,
+                actorId: input.actorId ?? 'local-master',
+                runId,
+                invocationSource: 'model',
+                requireActivation: true,
                 workspaceDir,
                 permissionMode: session.permission_mode,
                 messageId: assistantMsg.id,
@@ -982,10 +979,12 @@ export class AgentLoop {
       } else {
         finishedWithError = true;
         const msg = error instanceof Error ? error.message : String(error);
+        const code = error instanceof RoleRequestError ? error.code : undefined;
         this.db.updateSession(sessionId, { status: 'error' });
         this.emitEvent(sessionId, 'run.error', {
           runId,
           sessionId,
+          ...(code ? { code } : {}),
           message: msg,
         });
       }

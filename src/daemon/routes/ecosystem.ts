@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import type { AcpWorkerInfo, McpTransport } from '../../types.js';
 import {
+  assertMasterPrincipal,
   type DaemonRouteContext,
   HttpRequestError,
   readJsonBody,
@@ -27,6 +28,7 @@ export async function handleEcosystemRoutes(
 
   // POST /api/mcp/servers
   if (method === 'POST' && pathname === '/api/mcp/servers') {
+    const principal = assertMasterPrincipal(req, 'mcp.upsert');
     const body = await readJsonBody(req);
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const transport: McpTransport = body.transport === 'http' ? 'http' : 'stdio';
@@ -59,7 +61,10 @@ export async function handleEcosystemRoutes(
     });
 
     if (body.connect === true) {
-      server = await ctx.mcpClient.connectServer(server.id);
+      server = await ctx.mcpClient.connectServer(server.id, {
+        actorId: principal.actorId,
+        explicitMasterConnect: true,
+      });
     }
     sendJson(res, 201, server);
     return true;
@@ -73,8 +78,12 @@ export async function handleEcosystemRoutes(
     segments[2] === 'servers' &&
     segments[4] === 'connect'
   ) {
+    const principal = assertMasterPrincipal(req, 'mcp.connect');
     const serverId = segments[3];
-    const connected = await ctx.mcpClient.connectServer(serverId);
+    const connected = await ctx.mcpClient.connectServer(serverId, {
+      actorId: principal.actorId,
+      explicitMasterConnect: true,
+    });
     sendJson(res, 200, connected);
     return true;
   }

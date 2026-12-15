@@ -16,9 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  DurableRunDetail,
+  DurableRunRecord,
   ExtensionSummary,
   HookDefinition,
   HookLayer,
+  RecipeParameterSpec,
   RecipeRunResult,
   RecipeSummary,
   ScriptRunResult,
@@ -44,6 +47,33 @@ function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '0 KB';
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function coerceRecipeParams(
+  raw: Record<string, string> | undefined,
+  specs: Record<string, RecipeParameterSpec> | undefined,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (!raw) return result;
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === '') continue;
+    const spec = specs?.[k];
+    if (spec?.type === 'number') {
+      const n = Number(v);
+      result[k] = Number.isFinite(n) ? n : v;
+    } else if (spec?.type === 'boolean') {
+      result[k] = v.trim().toLowerCase() === 'true';
+    } else if (spec?.type === 'object' || spec?.type === 'array') {
+      try {
+        result[k] = JSON.parse(v);
+      } catch {
+        result[k] = v;
+      }
+    } else {
+      result[k] = v;
+    }
+  }
+  return result;
 }
 
 export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
@@ -79,10 +109,13 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
   const [newHookMatcher, setNewHookMatcher] = useState('write_file|edit_file');
   const [newHookTarget, setNewHookTarget] = useState('');
 
-  // Recipes
+  // Recipes & Durable Runs
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [recipeParams, setRecipeParams] = useState<Record<string, Record<string, string>>>({});
   const [recipeResult, setRecipeResult] = useState<RecipeRunResult | null>(null);
+  const [runs, setRuns] = useState<DurableRunRecord[]>([]);
+  const [selectedRunDetail, setSelectedRunDetail] = useState<DurableRunDetail | null>(null);
+  const [replayNotice, setReplayNotice] = useState<string | null>(null);
 
   // Batch Scripts
   const [scriptCode, setScriptCode] = useState(
@@ -96,16 +129,18 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
   const loadAll = useCallback(async () => {
     setError(null);
     try {
-      const [wtRes, extRes, hookRes, recRes] = await Promise.all([
+      const [wtRes, extRes, hookRes, recRes, runsRes] = await Promise.all([
         api.listWorktrees(),
         api.listExtensions(),
         api.listHooks(),
         api.listRecipes(),
+        api.listRuns({ limit: 20 }).catch(() => [] as DurableRunRecord[]),
       ]);
       setWorktrees(wtRes);
       setExtensions(extRes);
       setHooks(hookRes);
       setRecipes(recRes);
+      setRuns(runsRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -298,16 +333,87 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
     setHooks(saved);
   };
 
-  const handleRunRecipe = async (recipeId: string) => {
+  const handleInspectRun = async (runId: string) => {
+    setError(null);
+    setReplayNotice(null);
+    try {
+      const detail = await api.getRun(runId);
+      setSelectedRunDetail(detail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRunRecipe = async (recipe: RecipeSummary) => {
+    setBusy(true);
+    setError(null);
+    setReplayNotice(null);
+    try {
+      const typedParams = coerceRecipeParams(recipeParams[recipe.id], recipe.parameters);
+      const res = await api.createRun({
+        recipeId: recipe.id,
+        params: typedParams,
+        sessionId: activeSessionId,
+        pauseOnApproval: true,
+      });
+      setRecipeResult(res);
+      const runsRes = await api.listRuns({ limit: 20 }).catch(() => [] as DurableRunRecord[]);
+      setRuns(runsRes);
+      if (res.runId) {
+        const detail = await api.getRun(res.runId).catch(() => null);
+        if (detail) setSelectedRunDetail(detail);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResumeRun = async (runId: string) => {
+    setBusy(true);
+    setError(null);
+    setReplayNotice(null);
+    try {
+      const res = await api.resumeRun(runId, { pauseOnApproval: true });
+      setRecipeResult(res);
+      const [runsRes, detail] = await Promise.all([
+        api.listRuns({ limit: 20 }).catch(() => [] as DurableRunRecord[]),
+        api.getRun(runId).catch(() => null),
+      ]);
+      setRuns(runsRes);
+      if (detail) setSelectedRunDetail(detail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelRun = async (runId: string) => {
     setBusy(true);
     setError(null);
     try {
-      const res = await api.runRecipe({
-        recipeId,
-        params: recipeParams[recipeId] ?? {},
-        sessionId: activeSessionId,
-      });
-      setRecipeResult(res);
+      await api.cancelRun(runId);
+      const [runsRes, detail] = await Promise.all([
+        api.listRuns({ limit: 20 }).catch(() => [] as DurableRunRecord[]),
+        api.getRun(runId).catch(() => null),
+      ]);
+      setRuns(runsRes);
+      if (detail) setSelectedRunDetail(detail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReplayRun = async (runId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const replay = await api.replayRun(runId);
+      setReplayNotice(`${t.automation.offlineReplayNotice} · ${replay.replayRunId}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -403,6 +509,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
             <button
               key={item.id}
               type="button"
+              data-testid={`automation-tab-${item.id}`}
               onClick={() => setTab(item.id)}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
                 tab === item.id
@@ -802,17 +909,24 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                 recipes.map((r) => (
                   <div
                     key={r.id}
+                    data-testid={`recipe-card-${r.id}`}
                     className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-semibold text-sm">{r.name}</div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-sm">{r.name}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] omni-mono text-[var(--fg-muted)]">
+                            v{r.version ?? '1'}
+                          </span>
+                        </div>
                         <div className="text-[11px] text-[var(--fg-muted)]">{r.description}</div>
                       </div>
                       <button
                         type="button"
+                        data-testid={`run-recipe-${r.id}`}
                         disabled={busy}
-                        onClick={() => void handleRunRecipe(r.id)}
+                        onClick={() => void handleRunRecipe(r)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
@@ -827,10 +941,13 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                         {Object.entries(r.parameters).map(([pKey, spec]) => (
                           <label key={pKey} className="space-y-1">
                             <span className="text-[11px] omni-mono text-[var(--fg-muted)] block">
-                              {pKey} {spec.required ? '*' : ''}
+                              {pKey}
+                              {spec.type ? ` (${spec.type})` : ''}
+                              {spec.required ? ' *' : ''}
                             </span>
                             <input
                               type="text"
+                              data-testid={`recipe-param-${r.id}-${pKey}`}
                               value={recipeParams[r.id]?.[pKey] ?? ''}
                               onChange={(e) =>
                                 setRecipeParams((prev) => ({
@@ -838,7 +955,10 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                                   [r.id]: { ...(prev[r.id] ?? {}), [pKey]: e.target.value },
                                 }))
                               }
-                              placeholder={spec.description || spec.default || ''}
+                              placeholder={
+                                spec.description ||
+                                (spec.default !== undefined ? String(spec.default) : '')
+                              }
                               className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                             />
                           </label>
@@ -850,10 +970,17 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
               )}
 
               {recipeResult && (
-                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
-                  <div className="flex items-center justify-between font-semibold">
-                    <span>{recipeResult.recipeId}</span>
+                <div
+                  data-testid="recipe-latest-result"
+                  className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                    <span className="omni-mono">
+                      {recipeResult.recipeId}
+                      {recipeResult.runId ? ` · ${recipeResult.runId}` : ''}
+                    </span>
                     <span
+                      data-testid="recipe-result-status"
                       className={`inline-flex items-center gap-1 ${
                         recipeResult.ok ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'
                       }`}
@@ -863,21 +990,49 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                       ) : (
                         <X className="w-3.5 h-3.5" strokeWidth={1.5} />
                       )}
-                      <span>{recipeResult.ok ? t.common.done : t.common.failed}</span>
+                      <span>
+                        {recipeResult.status ?? (recipeResult.ok ? t.common.done : t.common.failed)}
+                      </span>
                     </span>
                   </div>
+                  {recipeResult.error && (
+                    <div className="px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-[var(--status-danger)] omni-mono text-[11px] break-all">
+                      {recipeResult.error}
+                    </div>
+                  )}
                   {recipeResult.steps.map((st) => (
                     <div
                       key={st.stepId}
-                      className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-1"
+                      data-testid={`recipe-result-step-${st.stepId}`}
+                      className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-1.5"
                     >
-                      <div className="flex justify-between tabular-nums">
-                        <span className="omni-mono font-medium">{st.stepId}</span>
+                      <div className="flex flex-wrap justify-between gap-2 tabular-nums">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span className="omni-mono font-medium">{st.stepId}</span>
+                          {st.modelRole && (
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] omni-mono">
+                              {st.modelRole}
+                            </span>
+                          )}
+                          {st.modelId && (
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] omni-mono text-[var(--fg-muted)]">
+                              {st.modelId}
+                            </span>
+                          )}
+                        </div>
                         <span
-                          className={`inline-flex items-center gap-1 ${
+                          className={`inline-flex items-center gap-1.5 shrink-0 ${
                             st.ok ? 'text-[var(--status-ok)]' : 'text-[var(--status-danger)]'
                           }`}
                         >
+                          {((st.promptTokens ?? 0) > 0 || (st.completionTokens ?? 0) > 0) && (
+                            <span className="text-[10px] text-[var(--fg-muted)] omni-mono">
+                              {st.promptTokens ?? 0}+{st.completionTokens ?? 0} tok
+                              {st.microUsd !== undefined
+                                ? ` · $${(st.microUsd / 1_000_000).toFixed(6)}`
+                                : ''}
+                            </span>
+                          )}
                           {st.ok ? (
                             <Check className="w-3 h-3" strokeWidth={1.5} />
                           ) : (
@@ -886,13 +1041,164 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
                           <span>{st.durationMs}ms</span>
                         </span>
                       </div>
-                      <pre className="omni-mono text-[11px] text-[var(--fg-muted)] whitespace-pre-wrap m-0">
-                        {st.error || st.output}
+                      <pre className="omni-mono text-[11px] text-[var(--fg-muted)] whitespace-pre-wrap break-words m-0">
+                        {st.error ||
+                          (st.outputData !== undefined
+                            ? JSON.stringify(st.outputData, null, 2)
+                            : st.output)}
                       </pre>
                     </div>
                   ))}
                 </div>
               )}
+
+              {/* Durable Run History & Verifiable Step Detail */}
+              <div
+                data-testid="durable-runs-section"
+                className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--fg-primary)]">
+                    {t.automation.runHistoryHeading}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void loadAll()}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" strokeWidth={1.5} />
+                    <span>{t.common.refresh}</span>
+                  </button>
+                </div>
+
+                {replayNotice && (
+                  <div
+                    data-testid="offline-replay-notice"
+                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-ok)] text-[var(--status-ok)] text-[11px]"
+                  >
+                    {replayNotice}
+                  </div>
+                )}
+
+                {runs.length === 0 ? (
+                  <div className="py-4 text-center text-[var(--fg-muted)]">
+                    {t.automation.noRuns}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5" data-testid="durable-runs-list">
+                    {runs.slice(0, 8).map((run) => {
+                      const isSelected = selectedRunDetail?.run.run_id === run.run_id;
+                      return (
+                        <button
+                          key={run.run_id}
+                          type="button"
+                          data-testid={`durable-run-item-${run.run_id}`}
+                          onClick={() => void handleInspectRun(run.run_id)}
+                          className={`w-full flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-[var(--radius-sm)] border text-left cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="omni-mono font-medium truncate">
+                              {run.recipe_id || run.kind}
+                            </span>
+                            <span className="text-[10px] omni-mono text-[var(--fg-muted)] truncate">
+                              {run.run_id}
+                            </span>
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] omni-mono shrink-0 ${
+                              run.status === 'succeeded'
+                                ? 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
+                                : run.status === 'failed' || run.status === 'needs_reconcile'
+                                  ? 'bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)]'
+                                  : 'bg-[color-mix(in_srgb,var(--status-warn)_14%,transparent)] text-[var(--status-warn)]'
+                            }`}
+                          >
+                            {run.status}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {selectedRunDetail && (
+                  <div
+                    data-testid="durable-run-detail"
+                    className="pt-2.5 border-t border-[var(--border-subtle)] space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="omni-mono text-[11px] font-semibold">
+                        {selectedRunDetail.run.run_id} · {selectedRunDetail.run.status}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(selectedRunDetail.run.status === 'waiting_approval' ||
+                          selectedRunDetail.run.status === 'queued') && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleResumeRun(selectedRunDetail.run.run_id)}
+                            className="px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] text-[11px] font-medium cursor-pointer"
+                          >
+                            {t.automation.resumeRunBtn}
+                          </button>
+                        )}
+                        {(selectedRunDetail.run.status === 'running' ||
+                          selectedRunDetail.run.status === 'waiting_approval') && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleCancelRun(selectedRunDetail.run.run_id)}
+                            className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--status-danger)] text-[var(--status-danger)] text-[11px] cursor-pointer"
+                          >
+                            {t.automation.cancelRunBtn}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="replay-run-btn"
+                          disabled={busy}
+                          onClick={() => void handleReplayRun(selectedRunDetail.run.run_id)}
+                          className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] hover:border-[var(--accent)] cursor-pointer"
+                        >
+                          {t.automation.replayOfflineBtn}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {selectedRunDetail.steps.map((step) => (
+                        <div
+                          key={`${step.step_id}-${step.attempt}`}
+                          data-testid={`durable-run-step-${step.step_id}`}
+                          className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                            <span className="omni-mono font-medium">
+                              {step.step_id} ({step.status})
+                            </span>
+                            <span className="text-[10px] omni-mono text-[var(--fg-muted)]">
+                              {t.automation.stepModelLabel}:{' '}
+                              {step.model_role ? `${step.model_role}/` : ''}
+                              {step.model_id ?? step.kind} · {t.automation.stepTokensLabel}:{' '}
+                              {step.prompt_tokens}+{step.completion_tokens} tok ($
+                              {(step.micro_usd / 1_000_000).toFixed(6)})
+                            </span>
+                          </div>
+                          {(step.output_data_json || step.output_text || step.error_message) && (
+                            <pre className="omni-mono text-[11px] text-[var(--fg-muted)] whitespace-pre-wrap break-words m-0">
+                              {step.error_message || step.output_data_json || step.output_text}
+                            </pre>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

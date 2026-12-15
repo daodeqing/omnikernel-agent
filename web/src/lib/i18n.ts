@@ -222,6 +222,10 @@ export interface TranslationDictionary {
     historyMessages: string;
     cacheHit: string;
     todaySpend: string;
+    heldBudget: string;
+    reconcilePending: string;
+    badgeEstimated: string;
+    badgeMeasured: string;
     activeModel: string;
     extensionsMenu: string;
     arena: string;
@@ -531,6 +535,15 @@ export interface TranslationDictionary {
     saveHooksBtn: string;
     runRecipeBtn: string;
     noRecipes: string;
+    runHistoryHeading: string;
+    noRuns: string;
+    stepModelLabel: string;
+    stepTokensLabel: string;
+    stepEvidenceLabel: string;
+    replayOfflineBtn: string;
+    resumeRunBtn: string;
+    cancelRunBtn: string;
+    offlineReplayNotice: string;
     runScriptBtn: string;
     scriptOutputLabel: string;
   };
@@ -700,6 +713,10 @@ const ZH_DICT: TranslationDictionary = {
     historyMessages: '历史消息',
     cacheHit: '缓存命中',
     todaySpend: '今日花费',
+    heldBudget: '预占费用',
+    reconcilePending: '待核对账单',
+    badgeEstimated: '估算',
+    badgeMeasured: '实测',
     activeModel: '当前模型',
     extensionsMenu: '工具',
     arena: '多模型对比',
@@ -1009,6 +1026,15 @@ const ZH_DICT: TranslationDictionary = {
     saveHooksBtn: '保存触发规则',
     runRecipeBtn: '运行工作流',
     noRecipes: '当前工作区未发现 YAML 工作流模板。',
+    runHistoryHeading: '运行历史与核对',
+    noRuns: '暂无工作流运行记录。',
+    stepModelLabel: '模型',
+    stepTokensLabel: '用量',
+    stepEvidenceLabel: '输出证据',
+    replayOfflineBtn: '离线回放',
+    resumeRunBtn: '继续运行',
+    cancelRunBtn: '取消',
+    offlineReplayNotice: '离线回放完成（0 次外部请求）',
     runScriptBtn: '执行沙盒脚本',
     scriptOutputLabel: '执行结果与日志',
   },
@@ -1178,6 +1204,10 @@ const EN_DICT: TranslationDictionary = {
     historyMessages: 'History',
     cacheHit: 'Cache Hit',
     todaySpend: "Today's Spend",
+    heldBudget: 'Reserved Hold',
+    reconcilePending: 'Pending Reconcile',
+    badgeEstimated: 'Est.',
+    badgeMeasured: 'Measured',
     activeModel: 'Active Model',
     extensionsMenu: 'Tools',
     arena: 'Model Arena',
@@ -1487,6 +1517,15 @@ const EN_DICT: TranslationDictionary = {
     saveHooksBtn: 'Save Hooks',
     runRecipeBtn: 'Run Workflow',
     noRecipes: 'No YAML workflow recipes found.',
+    runHistoryHeading: 'Run History & Verification',
+    noRuns: 'No workflow runs recorded yet.',
+    stepModelLabel: 'Model',
+    stepTokensLabel: 'Usage',
+    stepEvidenceLabel: 'Evidence',
+    replayOfflineBtn: 'Offline Replay',
+    resumeRunBtn: 'Resume',
+    cancelRunBtn: 'Cancel',
+    offlineReplayNotice: 'Offline replay completed (0 outbound requests)',
     runScriptBtn: 'Run Sandboxed Script',
     scriptOutputLabel: 'Output & Logs',
   },

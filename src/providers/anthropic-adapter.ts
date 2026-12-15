@@ -4,6 +4,7 @@ import {
   type CompleteChatRequest,
   type CompleteChatResponse,
   type RawToolCallAccum,
+  StreamInterruptedError,
   extractMessageText,
   safeParseToolArguments,
 } from './provider-types.js';
@@ -327,6 +328,8 @@ export async function parseAnthropicSseOrJsonStream(
   let rawNonSseBody = '';
   let detectedJson = false;
   let sawSseLine = false;
+  let sawMessageStop = false;
+  let sawAnyDelta = false;
   let currentEventName = '';
 
   let content = '';
@@ -375,6 +378,7 @@ export async function parseAnthropicSseOrJsonStream(
     const dataStr = line.slice(5).trim();
     if (!dataStr) return false;
     if (dataStr === '[DONE]') {
+      sawMessageStop = true;
       return true;
     }
 
@@ -397,7 +401,10 @@ export async function parseAnthropicSseOrJsonStream(
       const errObj = (chunk.error as Record<string, unknown> | undefined) ?? chunk;
       const msg =
         typeof errObj.message === 'string' ? errObj.message : JSON.stringify(errObj);
-      throw new Error(`Anthropic stream error: ${msg}`);
+      throw new StreamInterruptedError(`Anthropic stream error: ${msg}`, {
+        partialDelivered: sawAnyDelta,
+        unknownUsage: completionTokens === 0,
+      });
     }
 
     if (eventType === 'message_start') {
@@ -427,6 +434,7 @@ export async function parseAnthropicSseOrJsonStream(
       if (!block || typeof block !== 'object') return false;
 
       if (block.type === 'tool_use') {
+        sawAnyDelta = true;
         const initialInput =
           block.input &&
           typeof block.input === 'object' &&
@@ -442,6 +450,7 @@ export async function parseAnthropicSseOrJsonStream(
         });
       } else if (block.type === 'text' && typeof block.text === 'string' && block.text.length > 0) {
         content += block.text;
+        sawAnyDelta = true;
         onDelta?.({ text: block.text });
       } else if (
         block.type === 'thinking' &&
@@ -449,6 +458,7 @@ export async function parseAnthropicSseOrJsonStream(
         block.thinking.length > 0
       ) {
         reasoningContent += block.thinking;
+        sawAnyDelta = true;
         onDelta?.({ reasoning: block.thinking });
       }
       return false;
@@ -461,6 +471,7 @@ export async function parseAnthropicSseOrJsonStream(
 
       if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text.length > 0) {
         content += delta.text;
+        sawAnyDelta = true;
         onDelta?.({ text: delta.text });
       } else if (
         delta.type === 'thinking_delta' &&
@@ -468,11 +479,13 @@ export async function parseAnthropicSseOrJsonStream(
         delta.thinking.length > 0
       ) {
         reasoningContent += delta.thinking;
+        sawAnyDelta = true;
         onDelta?.({ reasoning: delta.thinking });
       } else if (
         delta.type === 'input_json_delta' &&
         typeof delta.partial_json === 'string'
       ) {
+        sawAnyDelta = true;
         const existing = toolAccum.get(index) ?? {
           id: `toolu_${index + 1}`,
           name: '',
@@ -512,6 +525,7 @@ export async function parseAnthropicSseOrJsonStream(
     }
 
     if (eventType === 'message_stop') {
+      sawMessageStop = true;
       return true;
     }
 
@@ -549,6 +563,17 @@ export async function parseAnthropicSseOrJsonStream(
         break;
       }
     }
+  } catch (err) {
+    if (err instanceof StreamInterruptedError) {
+      throw err;
+    }
+    throw new StreamInterruptedError(
+      `Anthropic SSE stream read interrupted: ${err instanceof Error ? err.message : String(err)}`,
+      {
+        partialDelivered: sawAnyDelta,
+        unknownUsage: completionTokens === 0,
+      },
+    );
   } finally {
     reader.releaseLock();
   }
@@ -560,6 +585,16 @@ export async function parseAnthropicSseOrJsonStream(
 
   if (lineBuffer.trim()) {
     processLine(lineBuffer);
+  }
+
+  if (sawSseLine && !sawMessageStop && !finishReason) {
+    throw new StreamInterruptedError(
+      'Anthropic SSE stream closed before message_stop or stop_reason',
+      {
+        partialDelivered: sawAnyDelta,
+        unknownUsage: completionTokens === 0,
+      },
+    );
   }
 
   const toolCalls: ToolCall[] = [...toolAccum.entries()]

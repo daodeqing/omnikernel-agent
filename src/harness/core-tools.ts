@@ -73,6 +73,14 @@ export interface CoreExecutionContext {
   workspaceDir: string;
   permissionMode: PermissionMode;
   messageId?: string;
+  actorId?: string;
+  spaceId?: string;
+  runId?: string;
+  invocationSource?: 'model' | 'manual' | 'recipe';
+  requireActivation?: boolean;
+  unattended?: boolean;
+  approvalId?: string;
+  policyVersion?: number;
   emitOutput?: (chunk: string) => void;
 }
 
@@ -105,6 +113,109 @@ export class CoreToolExecutor {
     this.autoDiagnose = fn;
   }
 
+  async authorizeControlledTool(
+    toolName: string,
+    args: Record<string, unknown>,
+    ctx: CoreExecutionContext,
+    opts?: { category?: string; requiresApproval?: boolean; unknownRisk?: boolean },
+  ): Promise<{ allowed: boolean; approvalId?: string; reason?: string }> {
+    const session = this.db.getSession(ctx.sessionId);
+    const spaceId = ctx.spaceId || session?.space_id || 'default-space';
+    const actorId = ctx.actorId || 'local-master';
+    const evaluation = this.safetyGuard.evaluate(
+      toolName,
+      args,
+      ctx.permissionMode,
+      ctx.workspaceDir,
+      {
+        category: opts?.category,
+        requiresApproval: opts?.requiresApproval,
+        unknownRisk: opts?.unknownRisk,
+        unattended: ctx.unattended,
+        actorId,
+        spaceId,
+      },
+    );
+
+    if (evaluation.allowed) {
+      return { allowed: true };
+    }
+
+    const action = evaluation.action || toolName;
+    const target = evaluation.normalizedTarget ?? '';
+
+    // If caller supplied an existing pre-approved approvalId, strictly verify binding & single-use consumption!
+    if (ctx.approvalId) {
+      const check = this.safetyGuard.verifyAndConsumeApproval(ctx.approvalId, {
+        actorId,
+        spaceId,
+        sessionId: ctx.sessionId,
+        runId: ctx.runId ?? null,
+        action,
+        target,
+        args,
+        policyVersion: ctx.policyVersion,
+      });
+      if (check.valid) {
+        return { allowed: true, approvalId: ctx.approvalId };
+      }
+      return {
+        allowed: false,
+        approvalId: ctx.approvalId,
+        reason: check.reason || `Approval '${ctx.approvalId}' is invalid for final arguments`,
+      };
+    }
+
+    if (ctx.unattended || !evaluation.requiresApproval) {
+      return {
+        allowed: false,
+        reason: evaluation.riskReason || `Tool '${toolName}' blocked by SafetyGuard`,
+      };
+    }
+
+    const reason = evaluation.riskReason || `Tool ${toolName} requires explicit approval`;
+    const { approval, decisionPromise } = this.safetyGuard.requestApproval(
+      ctx.sessionId,
+      toolName,
+      args,
+      reason,
+      {
+        actorId,
+        spaceId,
+        runId: ctx.runId ?? null,
+        action,
+        target,
+      },
+    );
+    const decision = await decisionPromise;
+    if (!decision.approved) {
+      return {
+        allowed: false,
+        approvalId: approval.id,
+        reason: `Blocked by SafetyGuard (${approval.id}): ${reason}${decision.note ? ` — ${decision.note}` : ''}`,
+      };
+    }
+
+    const consumed = this.safetyGuard.verifyAndConsumeApproval(approval.id, {
+      actorId,
+      spaceId,
+      sessionId: ctx.sessionId,
+      runId: ctx.runId ?? null,
+      action,
+      target,
+      args,
+      policyVersion: approval.policy_version ?? undefined,
+    });
+    if (!consumed.valid) {
+      return {
+        allowed: false,
+        approvalId: approval.id,
+        reason: consumed.reason || `Approval '${approval.id}' invalidated before execution`,
+      };
+    }
+    return { allowed: true, approvalId: approval.id };
+  }
+
   async execute(call: ToolCall, ctx: CoreExecutionContext): Promise<ToolResult> {
     const args = call.arguments ?? {};
 
@@ -113,45 +224,17 @@ export class CoreToolExecutor {
       case 'write_file':
       case 'edit_file':
       case 'run_shell': {
-        const evaluation = this.safetyGuard.evaluate(
-          call.name,
-          args,
-          ctx.permissionMode,
-          ctx.workspaceDir,
-        );
-
-        if (!evaluation.allowed) {
-          if (evaluation.requiresApproval) {
-            const reason =
-              evaluation.riskReason || `Tool ${call.name} requires explicit approval`;
-            const { approval, decisionPromise } = this.safetyGuard.requestApproval(
-              ctx.sessionId,
-              call.name,
-              args,
-              reason,
-            );
-            const decision = await decisionPromise;
-            if (!decision.approved) {
-              return {
-                toolCallId: call.id,
-                name: call.name,
-                ok: false,
-                blocked: true,
-                approvalId: approval.id,
-                output: '',
-                error: `Blocked by SafetyGuard (${approval.id}): ${reason}${decision.note ? ` — ${decision.note}` : ''}`,
-              };
-            }
-          } else {
-            return {
-              toolCallId: call.id,
-              name: call.name,
-              ok: false,
-              blocked: true,
-              output: '',
-              error: evaluation.riskReason || `Tool ${call.name} blocked by SafetyGuard`,
-            };
-          }
+        const auth = await this.authorizeControlledTool(call.name, args, ctx);
+        if (!auth.allowed) {
+          return {
+            toolCallId: call.id,
+            name: call.name,
+            ok: false,
+            blocked: true,
+            ...(auth.approvalId ? { approvalId: auth.approvalId } : {}),
+            output: '',
+            error: auth.reason || `Tool ${call.name} blocked by SafetyGuard`,
+          };
         }
 
         if (call.name === 'read_file') {

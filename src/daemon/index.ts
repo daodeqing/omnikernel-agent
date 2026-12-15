@@ -6,9 +6,18 @@ import { AcpManager } from '../ecosystem/acp-adapter.js';
 import { LocalRagEngine } from '../ecosystem/local-rag.js';
 import { LspManager } from '../ecosystem/lsp-manager.js';
 import { ExtensionManager } from '../extensions/extension-manager.js';
-import { RecipeEngine } from '../recipes/recipe-engine.js';
+import {
+  auditProviderFixedInput,
+  buildColdStartAudit,
+  clearLocalTokenizers,
+  evaluateTokenBudget,
+  registerLocalTokenizer,
+} from '../harness/prompt-budget.js';
+import { RoleRequestService } from '../providers/role-request-service.js';
+import { RecipeEngine, validateRecipeV2 } from '../recipes/recipe-engine.js';
 import { HookManager } from '../runtime/hook-manager.js';
 import { getBuiltinPalette, parseOmarchyColorsToml } from '../runtime/omarchy-theme.js';
+import { computeArgsHash } from '../runtime/safety-guard.js';
 import { captureScreenshot } from '../runtime/screenshot.js';
 import { ScriptSandbox } from '../runtime/script-sandbox.js';
 import { WorktreeManager } from '../runtime/worktree-manager.js';
@@ -28,9 +37,17 @@ export {
   ScriptSandbox,
   ExtensionManager,
   RecipeEngine,
+  validateRecipeV2,
   AcpManager,
   LspManager,
   LocalRagEngine,
+  RoleRequestService,
+  auditProviderFixedInput,
+  buildColdStartAudit,
+  evaluateTokenBudget,
+  registerLocalTokenizer,
+  clearLocalTokenizers,
+  computeArgsHash,
 };
 
 function isCliEntrypoint(): boolean {

@@ -12,6 +12,10 @@ import type {
   CheckpointRecord,
   ColdStartBreakdown,
   CrossReviewResult,
+  DurableRunDetail,
+  DurableRunEventRecord,
+  DurableRunRecord,
+  DurableRunStatus,
   ExtensionSummary,
   GatewayEndpoint,
   GatewayProtocol,
@@ -872,8 +876,9 @@ export const api = {
 
   async runRecipe(input: {
     recipeId: string;
-    params?: Record<string, string>;
+    params?: Record<string, unknown>;
     sessionId?: string;
+    pauseOnApproval?: boolean;
   }): Promise<RecipeRunResult> {
     const res = await requestJson<RecipeRunResult | { result: RecipeRunResult }>(
       '/api/recipes/run',
@@ -886,6 +891,87 @@ export const api = {
       return res;
     }
     return unwrapField<RecipeRunResult>(res, 'result');
+  },
+
+  async listRuns(filter?: {
+    sessionId?: string;
+    status?: DurableRunStatus;
+    limit?: number;
+  }): Promise<DurableRunRecord[]> {
+    const qs = new URLSearchParams();
+    if (filter?.sessionId) qs.set('sessionId', filter.sessionId);
+    if (filter?.status) qs.set('status', filter.status);
+    if (filter?.limit) qs.set('limit', String(filter.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await requestJson<{ runs: DurableRunRecord[] }>(`/api/runs${suffix}`);
+    return Array.isArray(res?.runs) ? res.runs : [];
+  },
+
+  createRun(input: {
+    recipeId: string;
+    params?: Record<string, unknown>;
+    sessionId?: string;
+    pauseOnApproval?: boolean;
+  }): Promise<RecipeRunResult & { run?: DurableRunRecord }> {
+    return requestJson('/api/runs', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getRun(runId: string): Promise<DurableRunDetail> {
+    return requestJson(`/api/runs/${encodeURIComponent(runId)}`);
+  },
+
+  getRunEvents(
+    runId: string,
+    afterSeq = 0,
+    limit = 500,
+  ): Promise<{ runId: string; events: DurableRunEventRecord[]; nextSeq: number }> {
+    return requestJson(
+      `/api/runs/${encodeURIComponent(runId)}/events?afterSeq=${afterSeq}&limit=${limit}`,
+    );
+  },
+
+  cancelRun(runId: string): Promise<{ run: DurableRunRecord }> {
+    return requestJson(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  resumeRun(
+    runId: string,
+    input: { pauseOnApproval?: boolean } = {},
+  ): Promise<RecipeRunResult & { run?: DurableRunRecord }> {
+    return requestJson(`/api/runs/${encodeURIComponent(runId)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  replayRun(runId: string): Promise<{
+    sourceRunId: string;
+    replayRunId: string;
+    offline: true;
+    requestsSent: 0;
+    status: DurableRunStatus;
+    steps: Array<{
+      stepId: string;
+      status: string;
+      modelRole: string | null;
+      modelId: string | null;
+      outputData?: unknown;
+      outputText: string | null;
+      promptTokens: number;
+      completionTokens: number;
+      microUsd: number;
+    }>;
+  }> {
+    return requestJson(`/api/runs/${encodeURIComponent(runId)}/replay`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   },
 
   async runScriptMode(input: {

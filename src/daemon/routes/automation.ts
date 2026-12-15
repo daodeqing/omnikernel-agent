@@ -1,13 +1,26 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
-import type { HookDefinition } from '../../types.js';
+import { intersectPermissionModes } from '../../runtime/safety-guard.js';
+import type { DurableRunStatus, HookDefinition } from '../../types.js';
 import {
+  assertMasterPrincipal,
   type DaemonRouteContext,
+  getRequestPrincipal,
   HttpRequestError,
   isValidPermissionMode,
   readJsonBody,
   sendJson,
 } from './context.js';
+
+const VALID_RUN_STATUSES = new Set<DurableRunStatus>([
+  'queued',
+  'running',
+  'waiting_approval',
+  'needs_reconcile',
+  'succeeded',
+  'failed',
+  'cancelled',
+]);
 
 export async function handleAutomationRoutes(
   ctx: DaemonRouteContext,
@@ -30,6 +43,7 @@ export async function handleAutomationRoutes(
 
   // POST /api/worktrees
   if (method === 'POST' && pathname === '/api/worktrees') {
+    assertMasterPrincipal(req, 'POST /api/worktrees');
     if (!ctx.geneCatalog.isEnabled('worktree_isolation')) {
       throw new HttpRequestError(403, 'Capability disabled: worktree_isolation');
     }
@@ -69,6 +83,7 @@ export async function handleAutomationRoutes(
 
   // POST /api/worktrees/gc
   if (method === 'POST' && pathname === '/api/worktrees/gc') {
+    assertMasterPrincipal(req, 'POST /api/worktrees/gc');
     const body = await readJsonBody(req);
     const ttlMs =
       typeof body.ttlMs === 'number'
@@ -120,6 +135,7 @@ export async function handleAutomationRoutes(
     segments[1] === 'worktrees' &&
     segments[3] === 'merge'
   ) {
+    assertMasterPrincipal(req, 'POST /api/worktrees/:id/merge');
     if (!ctx.geneCatalog.isEnabled('worktree_isolation')) {
       throw new HttpRequestError(403, 'Capability disabled: worktree_isolation');
     }
@@ -155,6 +171,7 @@ export async function handleAutomationRoutes(
 
   // DELETE /api/worktrees/:id
   if (method === 'DELETE' && segments.length === 3 && segments[1] === 'worktrees') {
+    assertMasterPrincipal(req, 'DELETE /api/worktrees/:id');
     const worktreeId = segments[2];
     const wt = ctx.worktreeManager.listWorktrees().find((w) => w.id === worktreeId);
     const sess = wt ? ctx.db.getSession(wt.sessionId) : undefined;
@@ -180,6 +197,7 @@ export async function handleAutomationRoutes(
 
   // POST /api/extensions/reload
   if (method === 'POST' && pathname === '/api/extensions/reload') {
+    assertMasterPrincipal(req, 'POST /api/extensions/reload');
     if (!ctx.geneCatalog.isEnabled('ts_extensions')) {
       throw new HttpRequestError(403, 'Capability disabled: ts_extensions');
     }
@@ -223,6 +241,7 @@ export async function handleAutomationRoutes(
 
   // PUT /api/hooks
   if (method === 'PUT' && pathname === '/api/hooks') {
+    assertMasterPrincipal(req, 'PUT /api/hooks');
     if (!ctx.geneCatalog.isEnabled('deterministic_hooks')) {
       throw new HttpRequestError(403, 'Capability disabled: deterministic_hooks');
     }
@@ -236,6 +255,7 @@ export async function handleAutomationRoutes(
       throw new HttpRequestError(400, 'hooks array is required');
     }
     const saved = ctx.hookManager.saveHooks(list as HookDefinition[]);
+    ctx.safetyGuard.bumpPolicyVersion();
     sendJson(res, 200, { hooks: saved });
     return true;
   }
@@ -250,6 +270,7 @@ export async function handleAutomationRoutes(
 
   // POST /api/recipes/run
   if (method === 'POST' && pathname === '/api/recipes/run') {
+    const principal = assertMasterPrincipal(req, 'POST /api/recipes/run');
     if (!ctx.geneCatalog.isEnabled('yaml_recipes')) {
       throw new HttpRequestError(403, 'Capability disabled: yaml_recipes');
     }
@@ -267,29 +288,195 @@ export async function handleAutomationRoutes(
         ? path.resolve(body.workspaceDir.trim())
         : ctx.resolveWorkspaceDir(sessionId);
     const session = sessionId ? ctx.db.getSession(sessionId) : undefined;
-    const permissionMode = isValidPermissionMode(body.permissionMode)
+    const settings = ctx.getAppSettings();
+    const maxPermissionMode = session?.permission_mode ?? settings.defaultPermissionMode;
+    const requestedPermission = isValidPermissionMode(body.permissionMode)
       ? body.permissionMode
-      : session?.permission_mode ?? ctx.getAppSettings().defaultPermissionMode;
+      : maxPermissionMode;
+    const permissionMode = intersectPermissionModes(requestedPermission, maxPermissionMode);
     const params =
       body.params && typeof body.params === 'object' && !Array.isArray(body.params)
-        ? Object.fromEntries(
-            Object.entries(body.params as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
-          )
+        ? (body.params as Record<string, unknown>)
         : undefined;
 
     const result = await ctx.recipeEngine.runRecipe({
       recipeId,
       params,
       sessionId,
+      spaceId: session?.space_id,
+      actorId: principal.actorId,
       permissionMode,
+      maxPermissionMode,
       workspaceDir,
+      unattended: body.unattended === true,
+      strictBudget:
+        typeof body.strictBudget === 'boolean' ? body.strictBudget : settings.strictBudget,
+      deadlineMs:
+        typeof body.deadlineMs === 'number' && Number.isFinite(body.deadlineMs) && body.deadlineMs > 0
+          ? body.deadlineMs
+          : undefined,
+      pauseOnApproval: body.pauseOnApproval === true,
     });
     sendJson(res, 200, result);
     return true;
   }
 
+  // GET /api/runs
+  if (method === 'GET' && pathname === '/api/runs') {
+    const sessionId = url.searchParams.get('sessionId') || undefined;
+    const statusParam = url.searchParams.get('status') || undefined;
+    const status =
+      statusParam && VALID_RUN_STATUSES.has(statusParam as DurableRunStatus)
+        ? (statusParam as DurableRunStatus)
+        : undefined;
+    const rawLimit = Number(url.searchParams.get('limit') ?? '50');
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 50;
+    sendJson(res, 200, {
+      runs: ctx.recipeEngine.listRuns({ sessionId, status, limit }),
+    });
+    return true;
+  }
+
+  // POST /api/runs
+  if (method === 'POST' && pathname === '/api/runs') {
+    const principal = assertMasterPrincipal(req, 'POST /api/runs');
+    if (!ctx.geneCatalog.isEnabled('yaml_recipes')) {
+      throw new HttpRequestError(403, 'Capability disabled: yaml_recipes');
+    }
+    const body = await readJsonBody(req);
+    const recipeId = typeof body.recipeId === 'string' ? body.recipeId.trim() : '';
+    if (!recipeId) {
+      throw new HttpRequestError(400, 'recipeId is required');
+    }
+    const sessionId =
+      typeof body.sessionId === 'string' && body.sessionId.trim()
+        ? body.sessionId.trim()
+        : undefined;
+    const workspaceDir =
+      typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+        ? path.resolve(body.workspaceDir.trim())
+        : ctx.resolveWorkspaceDir(sessionId);
+    const session = sessionId ? ctx.db.getSession(sessionId) : undefined;
+    const settings = ctx.getAppSettings();
+    const maxPermissionMode = session?.permission_mode ?? settings.defaultPermissionMode;
+    const requestedPermission = isValidPermissionMode(body.permissionMode)
+      ? body.permissionMode
+      : maxPermissionMode;
+    const permissionMode = intersectPermissionModes(requestedPermission, maxPermissionMode);
+    const params =
+      body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+        ? (body.params as Record<string, unknown>)
+        : undefined;
+
+    const result = await ctx.recipeEngine.runRecipe({
+      recipeId,
+      params,
+      sessionId,
+      spaceId: session?.space_id,
+      actorId: principal.actorId,
+      permissionMode,
+      maxPermissionMode,
+      workspaceDir,
+      unattended: body.unattended === true,
+      strictBudget:
+        typeof body.strictBudget === 'boolean' ? body.strictBudget : settings.strictBudget,
+      deadlineMs:
+        typeof body.deadlineMs === 'number' && Number.isFinite(body.deadlineMs) && body.deadlineMs > 0
+          ? body.deadlineMs
+          : undefined,
+      pauseOnApproval: body.pauseOnApproval === true,
+    });
+    const detail = result.runId ? ctx.recipeEngine.getRunDetail(result.runId) : undefined;
+    sendJson(res, 201, {
+      ...result,
+      ...(detail ? { run: detail.run, stepRecords: detail.steps, costHolds: detail.costHolds } : {}),
+    });
+    return true;
+  }
+
+  // /api/runs/:id/...
+  if (segments.length >= 3 && segments[1] === 'runs') {
+    const runId = segments[2];
+
+    // GET /api/runs/:id
+    if (method === 'GET' && segments.length === 3) {
+      const detail = ctx.recipeEngine.getRunDetail(runId);
+      if (!detail) {
+        throw new HttpRequestError(404, `Run not found: ${runId}`);
+      }
+      sendJson(res, 200, detail);
+      return true;
+    }
+
+    // GET /api/runs/:id/events?afterSeq=0&limit=500
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'events') {
+      const detail = ctx.recipeEngine.getRunDetail(runId);
+      if (!detail) {
+        throw new HttpRequestError(404, `Run not found: ${runId}`);
+      }
+      const rawAfter = Number(url.searchParams.get('afterSeq') ?? url.searchParams.get('lastSeq') ?? '0');
+      const afterSeq = Number.isFinite(rawAfter) && rawAfter >= 0 ? Math.floor(rawAfter) : 0;
+      const rawLimit = Number(url.searchParams.get('limit') ?? '1000');
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 5000) : 1000;
+      const events = ctx.recipeEngine.listRunEvents(runId, afterSeq, limit);
+      const nextSeq = events.length > 0 ? events[events.length - 1].seq : afterSeq;
+      sendJson(res, 200, { runId, events, nextSeq });
+      return true;
+    }
+
+    // POST /api/runs/:id/cancel
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'cancel') {
+      assertMasterPrincipal(req, 'POST /api/runs/:id/cancel');
+      const run = ctx.recipeEngine.cancelRun(runId);
+      sendJson(res, 200, { run });
+      return true;
+    }
+
+    // POST /api/runs/:id/resume
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'resume') {
+      const principal = assertMasterPrincipal(req, 'POST /api/runs/:id/resume');
+      const body = await readJsonBody(req);
+      const detail = ctx.recipeEngine.getRunDetail(runId);
+      if (!detail) {
+        throw new HttpRequestError(404, `Run not found: ${runId}`);
+      }
+      if (detail.run.status === 'needs_reconcile') {
+        throw new HttpRequestError(
+          409,
+          `Run '${runId}' is in needs_reconcile state due to uncertain external side effects and cannot be auto-resumed.`,
+        );
+      }
+      const workspaceDir =
+        typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
+          ? path.resolve(body.workspaceDir.trim())
+          : ctx.resolveWorkspaceDir(detail.run.session_id ?? undefined);
+      const result = await ctx.recipeEngine.resumeRun(runId, {
+        actorId: principal.actorId,
+        workspaceDir,
+        pauseOnApproval: body.pauseOnApproval !== false,
+      });
+      const updatedDetail = ctx.recipeEngine.getRunDetail(runId);
+      sendJson(res, 200, {
+        ...result,
+        ...(updatedDetail
+          ? { run: updatedDetail.run, stepRecords: updatedDetail.steps, costHolds: updatedDetail.costHolds }
+          : {}),
+      });
+      return true;
+    }
+
+    // POST /api/runs/:id/replay
+    if (method === 'POST' && segments.length === 4 && segments[3] === 'replay') {
+      assertMasterPrincipal(req, 'POST /api/runs/:id/replay');
+      const replay = ctx.recipeEngine.replayRunOffline(runId);
+      sendJson(res, 200, replay);
+      return true;
+    }
+  }
+
   // POST /api/script-mode/run
   if (method === 'POST' && pathname === '/api/script-mode/run') {
+    const principal = assertMasterPrincipal(req, 'POST /api/script-mode/run');
     if (!ctx.geneCatalog.isEnabled('script_mode')) {
       throw new HttpRequestError(403, 'Capability disabled: script_mode');
     }
@@ -319,6 +506,8 @@ export async function handleAutomationRoutes(
           },
           {
             sessionId,
+            spaceId: session?.space_id,
+            actorId: principal.actorId,
             workspaceDir,
             permissionMode,
           },
@@ -353,6 +542,8 @@ export async function handleAutomationRoutes(
       timeoutMs,
       maxToolCalls,
     });
+    // Ensure principal helper is referenced cleanly
+    void getRequestPrincipal(req);
     sendJson(res, 200, result);
     return true;
   }

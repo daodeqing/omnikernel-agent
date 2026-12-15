@@ -114,6 +114,15 @@ export interface ApprovalRecord {
   decision_note: string | null;
   created_at: number;
   resolved_at: number | null;
+  actor_id?: string | null;
+  space_id?: string | null;
+  run_id?: string | null;
+  action?: string | null;
+  target?: string | null;
+  args_hash?: string | null;
+  policy_version?: number | null;
+  expires_at?: number | null;
+  consumed_at?: number | null;
 }
 
 export interface ArtifactRecord {
@@ -139,6 +148,11 @@ export interface UsageLedgerRecord {
   cached_tokens: number;
   estimated_usd: number;
   created_at: number;
+  request_id?: string | null;
+  run_id?: string | null;
+  pricing_version?: string | null;
+  micro_usd?: number | null;
+  billing_day?: string | null;
 }
 
 export interface KvSettingRecord {
@@ -147,10 +161,141 @@ export interface KvSettingRecord {
   updated_at: number;
 }
 
+// --- Caller Identity & Scopes (W1) ---
+
+export type PrincipalRole = 'master' | 'mobile_pairing';
+
+export interface CallerPrincipal {
+  actorId: string;
+  role: PrincipalRole;
+  scopes: string[];
+  tokenId: string;
+}
+
+// --- Durable Runs, Steps, Events & Micro-USD Cost Holds (W1) ---
+
+export type DurableRunStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_input'
+  | 'waiting_approval'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'needs_reconcile';
+
+export type DurableStepStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_input'
+  | 'waiting_approval'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'skipped'
+  | 'needs_reconcile';
+
+export type SideEffectClass = 'read_only' | 'idempotent' | 'external_side_effect';
+
+export type CostHoldStatus = 'held' | 'settled' | 'released' | 'needs_reconcile';
+
+export interface DurableRunRecord {
+  run_id: string;
+  parent_run_id: string | null;
+  kind: 'recipe' | 'chat' | 'replay';
+  recipe_id: string | null;
+  recipe_version: string | null;
+  session_id: string | null;
+  space_id: string | null;
+  actor_id: string;
+  role: string | null;
+  permission_summary: string | null;
+  status: DurableRunStatus;
+  params_json: string | null;
+  result_json: string | null;
+  error_message: string | null;
+  lease_owner: string | null;
+  lease_expires_at: number | null;
+  version: number;
+  cancel_requested: number;
+  last_seq: number;
+  started_at: number | null;
+  finished_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface DurableRunStepRecord {
+  id: number;
+  run_id: string;
+  step_id: string;
+  attempt: number;
+  title: string;
+  kind: 'model' | 'shell' | 'program' | 'approval';
+  side_effect_class: SideEffectClass;
+  status: DurableStepStatus;
+  model_role: string | null;
+  gateway_id: string | null;
+  model_id: string | null;
+  request_id: string | null;
+  approval_id: string | null;
+  input_summary_json: string | null;
+  output_text: string | null;
+  output_data_json: string | null;
+  evidence_json: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cached_tokens: number;
+  micro_usd: number;
+  error_code: string | null;
+  error_message: string | null;
+  started_at: number | null;
+  finished_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface DurableRunEventRecord {
+  id: number;
+  run_id: string;
+  seq: number;
+  session_id: string | null;
+  type: string;
+  payload_json: string;
+  created_at: number;
+}
+
+export interface CostHoldRecord {
+  request_id: string;
+  session_id: string | null;
+  run_id: string | null;
+  step_id: string | null;
+  billing_day: string;
+  provider_id: string;
+  model_id: string;
+  role_tag: string;
+  pricing_version: string;
+  reserved_micro_usd: number;
+  actual_micro_usd: number | null;
+  status: CostHoldStatus;
+  failure_reason: string | null;
+  created_at: number;
+  settled_at: number | null;
+  updated_at: number;
+}
+
+export interface DurableRunDetail {
+  run: DurableRunRecord;
+  steps: DurableRunStepRecord[];
+  costHolds: CostHoldRecord[];
+}
+
 // --- WebSocket Resumable Stream Protocol (docs/ARCHITECTURE_SPECS.md §3.3) ---
 
 export type StreamEventType =
   | 'run.started'
+  | 'run.updated'
+  | 'run.step.updated'
   | 'text.delta'
   | 'thinking.delta'
   | 'tool.started'
@@ -391,6 +536,25 @@ export interface ToolResult {
   metadata?: Record<string, unknown>;
 }
 
+export interface ProviderFixedAudit {
+  format: 'openai' | 'anthropic';
+  templateVersion: string;
+  payloadHash: string;
+  systemBytes: number;
+  toolsBytes: number;
+  systemTokens: number;
+  toolsTokens: number;
+  totalTokens: number;
+  toolCount: number;
+  toolNames: string[];
+  countingMethod: 'measured' | 'estimated';
+  tokenizerName: string;
+  verified: boolean;
+  withinBudget: boolean;
+  strictVerified: boolean;
+  status: 'verified_pass' | 'estimated_pass' | 'unverified_estimate' | 'over_budget';
+}
+
 export interface ColdStartBreakdown {
   systemPromptTokens: number;
   coreToolsTokens: number;
@@ -399,6 +563,14 @@ export interface ColdStartBreakdown {
   /** Hard microkernel cold-start ceiling (1400 tokens) */
   budgetLimit: number;
   withinBudget: boolean;
+  countingMethod?: 'measured' | 'estimated';
+  tokenizerName?: string;
+  templateVersion?: string;
+  strictVerified?: boolean;
+  providers?: {
+    openai: ProviderFixedAudit;
+    anthropic: ProviderFixedAudit;
+  };
 }
 
 export interface QueuedMessage {
@@ -421,6 +593,12 @@ export interface BudgetStatus {
   todayCompletionTokens: number;
   todayCachedTokens: number;
   cacheHitRate: number;
+  heldMicroUsd?: number;
+  needsReconcileMicroUsd?: number;
+  todaySettledMicroUsd?: number;
+  dailyBudgetMicroUsd?: number;
+  billingDay?: string;
+  pricingVersion?: string;
 }
 
 export interface AttachmentInput {
@@ -437,6 +615,7 @@ export interface AppSettings {
   uiMode: UiMode;
   defaultPermissionMode: PermissionMode;
   dailyBudgetUsd: number;
+  strictBudget?: boolean;
   piiRedaction: boolean;
   telemetry: false;
   allowLanRemote: boolean;
@@ -519,12 +698,26 @@ export interface ExtensionSummary {
   error?: string;
 }
 
+export interface RecipeParameterSpec {
+  description?: string;
+  type?: 'string' | 'number' | 'boolean' | 'object' | 'array';
+  default?: unknown;
+  required?: boolean;
+}
+
 export interface RecipeStep {
   id: string;
   title: string;
   prompt?: string;
   shell?: string;
+  program?: string;
+  argv?: Array<string | number | boolean>;
+  stdin?: string;
   modelRole?: ModelRole;
+  timeoutMs?: number;
+  maxTokens?: number;
+  outputSchema?: Record<string, unknown>;
+  sideEffectClass?: SideEffectClass;
   parallel?: boolean;
   dependsOn?: string[];
 }
@@ -535,28 +728,41 @@ export interface RecipeSummary {
   description?: string;
   filePath: string;
   version?: string;
-  parameters?: Record<
-    string,
-    { description?: string; default?: string; required?: boolean }
-  >;
+  timeoutMs?: number;
+  parameters?: Record<string, RecipeParameterSpec>;
   steps: RecipeStep[];
 }
 
 export interface RecipeStepResult {
   stepId: string;
   ok: boolean;
+  status?: DurableStepStatus;
   output: string;
+  outputData?: unknown;
   durationMs: number;
+  modelRole?: string;
+  gatewayId?: string;
+  modelId?: string;
+  requestId?: string;
+  approvalId?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  cachedTokens?: number;
+  microUsd?: number;
+  errorCode?: string;
   error?: string;
 }
 
 export interface RecipeRunResult {
   recipeId: string;
+  recipeVersion?: string;
   runId: string;
   ok: boolean;
+  status?: DurableRunStatus;
   steps: RecipeStepResult[];
   startedAt: number;
   finishedAt: number;
+  error?: string;
 }
 
 export interface ScriptRunResult {
@@ -707,6 +913,8 @@ export interface McpServerRecord {
   tools?: McpToolSummary[];
   lastError?: string;
   lastConnectedAt?: number;
+  configHash?: string;
+  trustedConfigHash?: string;
 }
 
 export interface WorkspaceFileEntry {

@@ -29,14 +29,18 @@ import {
   type CoreToolExecutor,
 } from './core-tools.js';
 import type { HandoffManager } from './handoff.js';
+import { buildColdStartAudit, type LocalTokenizer } from './prompt-budget.js';
 
 export interface LazyRecipeRunner {
   runRecipe(input: {
     recipeId: string;
-    params?: Record<string, string>;
+    params?: Record<string, unknown>;
     sessionId?: string;
+    spaceId?: string;
+    actorId?: string;
     permissionMode?: PermissionMode;
     workspaceDir?: string;
+    unattended?: boolean;
   }): Promise<RecipeRunResult>;
 }
 
@@ -649,23 +653,24 @@ export class ToolRegistry {
         }
         const rawParams =
           args.params && typeof args.params === 'object' && !Array.isArray(args.params)
-            ? Object.fromEntries(
-                Object.entries(args.params as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
-              )
+            ? { ...(args.params as Record<string, unknown>) }
             : undefined;
         const result = await this.recipeEngine.runRecipe({
           recipeId,
           params: rawParams,
           sessionId: ctx.sessionId,
+          spaceId: ctx.spaceId,
+          actorId: ctx.actorId,
           permissionMode: ctx.permissionMode,
           workspaceDir: ctx.workspaceDir,
+          unattended: ctx.unattended,
         });
         return {
           toolCallId: '',
           name: 'run_recipe',
           ok: result.ok,
           output: JSON.stringify(result),
-          ...(result.ok ? {} : { error: 'One or more recipe steps failed' }),
+          ...(result.ok ? {} : { error: result.error || 'One or more recipe steps failed' }),
           metadata: { result },
         };
       },
@@ -985,6 +990,45 @@ export class ToolRegistry {
         };
       },
     );
+
+    this.registerLazyTool(
+      {
+        name: 'read_space_memory',
+        description:
+          'Read the current workspace Space Memory Bank notes on demand (excluded from cold-start system prompt).',
+        geneId: 'tool_search',
+        category: 'kernel',
+        keywords: ['memory', 'space', 'notes', 'bank', 'context', 'project', 'instructions'],
+        parameters: {
+          type: 'object',
+          properties: {
+            maxChars: { type: 'number', description: 'Optional maximum characters to return (default 4000)' },
+          },
+        },
+      },
+      async (args, ctx) => {
+        const session = this.db.getSession(ctx.sessionId);
+        const spaceId = ctx.spaceId || session?.space_id || 'default-space';
+        const space = this.db.getSpace(spaceId);
+        const raw = space?.memory_bank_md?.trim() ?? '';
+        const maxChars =
+          typeof args.maxChars === 'number' && args.maxChars > 0
+            ? Math.min(Math.floor(args.maxChars), 16_000)
+            : 4000;
+        const truncated = raw.length > maxChars;
+        return {
+          toolCallId: '',
+          name: 'read_space_memory',
+          ok: true,
+          output: raw ? raw.slice(0, maxChars) : '(Space memory bank is empty)',
+          metadata: {
+            spaceId,
+            totalChars: raw.length,
+            truncated,
+          },
+        };
+      },
+    );
   }
 
   registerLazyTool(def: ToolDefinition, handler: LazyToolHandler): void {
@@ -1020,20 +1064,13 @@ export class ToolRegistry {
     }));
   }
 
-  getColdStartBreakdown(): ColdStartBreakdown {
-    const systemPromptTokens = Math.ceil(BASE_SYSTEM_PROMPT.length / 3.5);
+  getColdStartBreakdown(options?: {
+    modelId?: string;
+    strict?: boolean;
+    tokenizer?: LocalTokenizer;
+  }): ColdStartBreakdown {
     const coldTools = [...CORE_TOOL_DEFINITIONS, TOOL_SEARCH_DEFINITION];
-    const coreToolsTokens = Math.ceil(JSON.stringify(coldTools).length / 3.5);
-    const totalTokens = systemPromptTokens + coreToolsTokens;
-    const budgetLimit = 1400;
-    return {
-      systemPromptTokens,
-      coreToolsTokens,
-      totalTokens,
-      lazyToolsTokens: 0,
-      budgetLimit,
-      withinBudget: totalTokens < budgetLimit,
-    };
+    return buildColdStartAudit(BASE_SYSTEM_PROMPT, coldTools, options);
   }
 
   private isToolGeneEnabled(def: ToolDefinition): boolean {
@@ -1041,20 +1078,61 @@ export class ToolRegistry {
     return this.geneCatalog.isEnabled(def.geneId);
   }
 
-  buildSystemPrompt(sessionId: string, spaceMemoryMd?: string): string {
+  /**
+   * Returns the strictly bounded cold-start system prompt.
+   * Never injects unbounded lazy tool name lists or space memory notes into the fixed cold-start payload.
+   * Lazy tools are discovered via `tool_search`, and space memory is fetched on demand via `read_space_memory`.
+   */
+  buildSystemPrompt(sessionId: string, _spaceMemoryMd?: string): string {
     void sessionId;
-    const enabledLazyNames = [...this.lazyTools.values()]
-      .filter((entry) => this.isToolGeneEnabled(entry.def))
-      .map((entry) => entry.def.name);
+    void _spaceMemoryMd;
+    return BASE_SYSTEM_PROMPT;
+  }
 
-    const parts: string[] = [BASE_SYSTEM_PROMPT];
-    if (enabledLazyNames.length > 0) {
-      parts.push(`Lazy tools (names only, load via tool_search): ${enabledLazyNames.join(', ')}`);
+  activateToolForSession(sessionId: string, toolName: string): boolean {
+    const entry = this.lazyTools.get(toolName);
+    if (!entry || !this.isToolGeneEnabled(entry.def)) {
+      return false;
     }
-    if (spaceMemoryMd && spaceMemoryMd.trim()) {
-      parts.push(`Space Memory:\n${spaceMemoryMd.trim().slice(0, 1200)}`);
+    let activeSet = this.sessionActivatedTools.get(sessionId);
+    if (!activeSet) {
+      activeSet = new Set<string>();
+      this.sessionActivatedTools.set(sessionId, activeSet);
     }
-    return parts.join('\n\n');
+    activeSet.add(toolName);
+    return true;
+  }
+
+  deactivateSessionTools(sessionId: string, names?: string[]): void {
+    if (!names || names.length === 0) {
+      this.sessionActivatedTools.delete(sessionId);
+      return;
+    }
+    const activeSet = this.sessionActivatedTools.get(sessionId);
+    if (!activeSet) return;
+    for (const name of names) {
+      activeSet.delete(name);
+    }
+    if (activeSet.size === 0) {
+      this.sessionActivatedTools.delete(sessionId);
+    }
+  }
+
+  isToolActivatedInSession(sessionId: string, toolName: string): boolean {
+    if (toolName === 'tool_search' || CORE_TOOL_DEFINITIONS.some((t) => t.name === toolName)) {
+      return true;
+    }
+    const activeSet = this.sessionActivatedTools.get(sessionId);
+    return Boolean(activeSet && activeSet.has(toolName));
+  }
+
+  getActivatedToolNames(sessionId: string): string[] {
+    const activeSet = this.sessionActivatedTools.get(sessionId);
+    if (!activeSet) return [];
+    return [...activeSet].filter((name) => {
+      const entry = this.lazyTools.get(name);
+      return Boolean(entry && this.isToolGeneEnabled(entry.def));
+    });
   }
 
   getActiveToolSchemas(sessionId: string): ToolDefinition[] {
@@ -1170,6 +1248,7 @@ export class ToolRegistry {
         toolCallId: call.id,
         name: call.name,
         ok: false,
+        blocked: true,
         output: '',
         error: `Unknown tool: ${call.name}`,
       };
@@ -1183,6 +1262,42 @@ export class ToolRegistry {
         blocked: true,
         output: '',
         error: `Tool '${call.name}' is disabled because gene '${lazy.def.geneId}' is turned off.`,
+      };
+    }
+
+    // Explicitly enforce session activation for model-initiated tool calls
+    const mustBeActivated =
+      ctx.requireActivation === true || ctx.invocationSource === 'model';
+    if (mustBeActivated && !this.isToolActivatedInSession(sessionId, call.name)) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: false,
+        blocked: true,
+        output: '',
+        error: `Lazy tool '${call.name}' is not activated in session '${sessionId}'. Discover and activate it via tool_search first.`,
+      };
+    }
+
+    // Validate lazy/extension/MCP tool invocations through SafetyGuard AFTER hooks/extensions may have modified arguments
+    const guardCheck = await this.coreExecutor.authorizeControlledTool(
+      call.name,
+      call.arguments ?? {},
+      ctx,
+      {
+        category: lazy.def.category,
+        requiresApproval: lazy.def.requiresApproval,
+      },
+    );
+    if (!guardCheck.allowed) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: false,
+        blocked: true,
+        ...(guardCheck.approvalId ? { approvalId: guardCheck.approvalId } : {}),
+        output: '',
+        error: guardCheck.reason || `Tool '${call.name}' blocked by SafetyGuard`,
       };
     }
 

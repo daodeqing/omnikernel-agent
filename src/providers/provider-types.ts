@@ -57,6 +57,39 @@ export function extractMessageText(content: ChatMessagePayload['content']): stri
   return '';
 }
 
+export class StreamInterruptedError extends Error {
+  readonly code = 'STREAM_INTERRUPTED';
+  readonly partialDelivered: boolean;
+  readonly unknownUsage: boolean;
+
+  constructor(
+    message: string,
+    opts?: { partialDelivered?: boolean; unknownUsage?: boolean },
+  ) {
+    super(message);
+    this.name = 'StreamInterruptedError';
+    this.partialDelivered = Boolean(opts?.partialDelivered);
+    this.unknownUsage = opts?.unknownUsage !== false;
+  }
+}
+
+export class GatewayAttemptError extends Error {
+  readonly code: string;
+  readonly definitePreSend: boolean;
+  readonly httpStatus?: number;
+
+  constructor(
+    message: string,
+    opts?: { code?: string; definitePreSend?: boolean; httpStatus?: number },
+  ) {
+    super(message);
+    this.name = 'GatewayAttemptError';
+    this.code = opts?.code ?? 'GATEWAY_ERROR';
+    this.definitePreSend = opts?.definitePreSend ?? true;
+    this.httpStatus = opts?.httpStatus;
+  }
+}
+
 export function safeParseToolArguments(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
   if (!trimmed) {

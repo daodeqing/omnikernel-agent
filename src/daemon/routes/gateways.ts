@@ -1,9 +1,15 @@
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
-import { PLAYGROUND_BASE_URL, PLAYGROUND_MODELS } from '../../providers/gateway-pool.js';
+import {
+  type CustomPricingMap,
+  PLAYGROUND_BASE_URL,
+  PLAYGROUND_MODELS,
+  PRICING_VERSION,
+} from '../../providers/gateway-pool.js';
 import type { GatewayEndpoint, ModelRole, ModelRoutingConfig } from '../../types.js';
 import {
+  assertMasterPrincipal,
   type DaemonRouteContext,
   HttpRequestError,
   readJsonBody,
@@ -27,6 +33,7 @@ export async function handleGatewayRoutes(
 
   // PUT /api/gateways
   if (method === 'PUT' && pathname === '/api/gateways') {
+    assertMasterPrincipal(req, 'PUT /api/gateways');
     const body = await readJsonBody(req);
     const list = Array.isArray(body._value)
       ? body._value
@@ -37,6 +44,7 @@ export async function handleGatewayRoutes(
       throw new HttpRequestError(400, 'gateways array is required');
     }
     const saved = ctx.gatewayPool.saveGateways(list as GatewayEndpoint[]);
+    ctx.safetyGuard.bumpPolicyVersion();
     sendJson(res, 200, { gateways: saved });
     return true;
   }
@@ -55,6 +63,7 @@ export async function handleGatewayRoutes(
 
   // POST /api/gateways/discover
   if (method === 'POST' && pathname === '/api/gateways/discover') {
+    assertMasterPrincipal(req, 'POST /api/gateways/discover');
     const body = await readJsonBody(req);
     const autoAssign = body.autoAssign !== false;
     const discovered = await ctx.gatewayPool.discoverLocalGateways();
@@ -87,6 +96,7 @@ export async function handleGatewayRoutes(
 
   // POST /api/gateways/playground
   if (method === 'POST' && pathname === '/api/gateways/playground') {
+    assertMasterPrincipal(req, 'POST /api/gateways/playground');
     const body = await readJsonBody(req);
     const enabled = body.enabled !== false;
     const current = ctx.gatewayPool.getGateways();
@@ -165,6 +175,55 @@ export async function handleGatewayRoutes(
     return true;
   }
 
+  // GET /api/pricing
+  if (method === 'GET' && pathname === '/api/pricing') {
+    sendJson(res, 200, {
+      pricingVersion: PRICING_VERSION,
+      customPricing: ctx.db.getSetting<CustomPricingMap>('model_pricing', {}),
+    });
+    return true;
+  }
+
+  // PUT /api/pricing
+  if (method === 'PUT' && pathname === '/api/pricing') {
+    assertMasterPrincipal(req, 'PUT /api/pricing');
+    const body = await readJsonBody(req);
+    const rawMap =
+      body.customPricing && typeof body.customPricing === 'object' && !Array.isArray(body.customPricing)
+        ? (body.customPricing as Record<string, unknown>)
+        : body;
+    const sanitized: CustomPricingMap = {};
+    for (const [k, v] of Object.entries(rawMap)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const rec = v as Record<string, unknown>;
+        const inputUsdPerMillion = Number(rec.inputUsdPerMillion ?? rec.input);
+        const outputUsdPerMillion = Number(rec.outputUsdPerMillion ?? rec.output);
+        const cachedRaw = rec.cachedInputUsdPerMillion ?? rec.cachedInput;
+        const cachedInputUsdPerMillion =
+          cachedRaw !== undefined ? Number(cachedRaw) : undefined;
+        if (
+          Number.isFinite(inputUsdPerMillion) &&
+          inputUsdPerMillion >= 0 &&
+          Number.isFinite(outputUsdPerMillion) &&
+          outputUsdPerMillion >= 0
+        ) {
+          sanitized[k] = {
+            inputUsdPerMillion,
+            outputUsdPerMillion,
+            ...(cachedInputUsdPerMillion !== undefined &&
+            Number.isFinite(cachedInputUsdPerMillion) &&
+            cachedInputUsdPerMillion >= 0
+              ? { cachedInputUsdPerMillion }
+              : {}),
+          };
+        }
+      }
+    }
+    ctx.db.setSetting('model_pricing', sanitized);
+    sendJson(res, 200, { pricingVersion: PRICING_VERSION, customPricing: sanitized });
+    return true;
+  }
+
   // GET /api/logs
   if (method === 'GET' && pathname === '/api/logs') {
     const rawLines = Number(url.searchParams.get('lines') ?? '120');
@@ -191,6 +250,7 @@ export async function handleGatewayRoutes(
 
   // PUT /api/routing
   if (method === 'PUT' && pathname === '/api/routing') {
+    assertMasterPrincipal(req, 'PUT /api/routing');
     const body = await readJsonBody(req);
     const patch =
       body.modelRouting && typeof body.modelRouting === 'object'
@@ -211,6 +271,7 @@ export async function handleGatewayRoutes(
 
   // PUT /api/settings
   if (method === 'PUT' && pathname === '/api/settings') {
+    assertMasterPrincipal(req, 'PUT /api/settings');
     const body = await readJsonBody(req);
     const patch =
       body.settings && typeof body.settings === 'object'
@@ -229,6 +290,7 @@ export async function handleGatewayRoutes(
 
   // PATCH /api/genes/:id
   if (method === 'PATCH' && segments.length === 3 && segments[1] === 'genes') {
+    assertMasterPrincipal(req, 'PATCH /api/genes/:id');
     const geneId = segments[2];
     const body = await readJsonBody(req);
     let gene = ctx.geneCatalog.getGene(geneId);
@@ -253,6 +315,7 @@ export async function handleGatewayRoutes(
     if (body.config && typeof body.config === 'object' && !Array.isArray(body.config)) {
       gene = ctx.geneCatalog.updateGeneConfig(geneId, body.config as Record<string, unknown>) ?? gene;
     }
+    ctx.safetyGuard.bumpPolicyVersion();
     sendJson(res, 200, gene);
     return true;
   }
@@ -265,6 +328,7 @@ export async function handleGatewayRoutes(
 
   // GET /api/mobile/pairing
   if (method === 'GET' && pathname === '/api/mobile/pairing') {
+    assertMasterPrincipal(req, 'GET /api/mobile/pairing');
     const pairingToken = ctx.issuePairingToken();
     const lanHost = ctx.detectLanIpv4Host();
     const port = ctx.getBoundPort() > 0 ? ctx.getBoundPort() : ctx.config.port;

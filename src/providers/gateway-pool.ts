@@ -17,14 +17,15 @@ import {
   PLAYGROUND_MODELS,
   completePlaygroundChat,
 } from './playground-provider.js';
-import type {
-  ChatContentPart,
-  ChatMessagePayload,
-  CompleteChatRequest,
-  CompleteChatResponse,
+import {
+  type ChatContentPart,
+  type ChatMessagePayload,
+  type CompleteChatRequest,
+  type CompleteChatResponse,
+  StreamInterruptedError,
 } from './provider-types.js';
 
-export { PLAYGROUND_BASE_URL, PLAYGROUND_MODELS };
+export { PLAYGROUND_BASE_URL, PLAYGROUND_MODELS, StreamInterruptedError };
 export type { ChatContentPart, ChatMessagePayload, CompleteChatRequest, CompleteChatResponse };
 
 export interface ProbedModelInfo {
@@ -40,6 +41,116 @@ export interface ProbeModelsResult {
 }
 
 const GATEWAYS_KV_KEY = 'gateways';
+export const PRICING_VERSION = '2026-12-w1';
+
+export interface ModelPricing {
+  known: boolean;
+  pricingVersion: string;
+  /** Integer micro-USD per 1,000,000 input tokens ($1.00 = 1_000_000 micro-USD) */
+  inputMicroPerMillion: number;
+  /** Integer micro-USD per 1,000,000 output tokens */
+  outputMicroPerMillion: number;
+  /** Integer micro-USD per 1,000,000 cached input tokens */
+  cachedInputMicroPerMillion: number;
+}
+
+export type CustomPricingMap = Record<
+  string,
+  { inputUsdPerMillion: number; outputUsdPerMillion: number; cachedInputUsdPerMillion?: number }
+>;
+
+export function resolveModelPricing(
+  modelId: string,
+  customPricing?: CustomPricingMap,
+): ModelPricing {
+  const trimmed = (modelId || '').trim();
+  const lower = trimmed.toLowerCase();
+
+  if (customPricing && trimmed && customPricing[trimmed]) {
+    const c = customPricing[trimmed];
+    const inMicro = Math.max(0, Math.round(c.inputUsdPerMillion * 1_000_000));
+    const outMicro = Math.max(0, Math.round(c.outputUsdPerMillion * 1_000_000));
+    const cachedMicro =
+      typeof c.cachedInputUsdPerMillion === 'number'
+        ? Math.max(0, Math.round(c.cachedInputUsdPerMillion * 1_000_000))
+        : Math.round(inMicro * 0.1);
+    return {
+      known: true,
+      pricingVersion: PRICING_VERSION,
+      inputMicroPerMillion: inMicro,
+      outputMicroPerMillion: outMicro,
+      cachedInputMicroPerMillion: cachedMicro,
+    };
+  }
+
+  let known = true;
+  let inputUsd = 1.5;
+  let outputUsd = 6.0;
+
+  if (
+    lower.includes('playground') ||
+    lower.includes('ollama') ||
+    lower.includes('local') ||
+    lower.includes('llama')
+  ) {
+    inputUsd = 0;
+    outputUsd = 0;
+  } else if (lower.includes('opus')) {
+    inputUsd = 15.0;
+    outputUsd = 75.0;
+  } else if (lower.includes('sonnet') || lower.includes('claude')) {
+    inputUsd = 3.0;
+    outputUsd = 15.0;
+  } else if (lower.includes('haiku') || lower.includes('mini') || lower.includes('flash')) {
+    inputUsd = 0.25;
+    outputUsd = 1.0;
+  } else if (
+    lower.includes('gpt-4o') ||
+    lower.includes('gpt-5') ||
+    lower.includes('o3') ||
+    lower.includes('o1')
+  ) {
+    inputUsd = 2.5;
+    outputUsd = 10.0;
+  } else if (lower.includes('deepseek') || lower.includes('qwen')) {
+    inputUsd = 0.3;
+    outputUsd = 1.2;
+  } else if (lower.includes('gemini')) {
+    inputUsd = 1.25;
+    outputUsd = 5.0;
+  } else {
+    known = false;
+  }
+
+  const inputMicro = Math.round(inputUsd * 1_000_000);
+  const outputMicro = Math.round(outputUsd * 1_000_000);
+  return {
+    known,
+    pricingVersion: PRICING_VERSION,
+    inputMicroPerMillion: inputMicro,
+    outputMicroPerMillion: outputMicro,
+    cachedInputMicroPerMillion: Math.round(inputMicro * 0.1),
+  };
+}
+
+export function computeUsageMicroUsd(
+  pricing: ModelPricing,
+  promptTokens: number,
+  completionTokens: number,
+  cachedTokens = 0,
+): number {
+  const safePrompt = Math.max(0, Math.floor(promptTokens || 0));
+  const safeCompletion = Math.max(0, Math.floor(completionTokens || 0));
+  const safeCached = Math.min(safePrompt, Math.max(0, Math.floor(cachedTokens || 0)));
+  const uncachedPrompt = Math.max(0, safePrompt - safeCached);
+
+  const micro =
+    (uncachedPrompt * pricing.inputMicroPerMillion +
+      safeCached * pricing.cachedInputMicroPerMillion +
+      safeCompletion * pricing.outputMicroPerMillion) /
+    1_000_000;
+  return Math.max(0, Math.ceil(micro));
+}
 
 /**
  * Rough transparent price estimation (USD) per 1M tokens when gateway does not report cost.
@@ -51,45 +162,23 @@ export function estimateUsageUsd(
   completionTokens: number,
   cachedTokens = 0,
 ): number {
-  const lower = (modelId || '').toLowerCase();
-  let inputPerMillion = 1.5;
-  let outputPerMillion = 6.0;
-
-  if (
-    lower.includes('playground') ||
-    lower.includes('ollama') ||
-    lower.includes('local') ||
-    lower.includes('llama')
-  ) {
-    inputPerMillion = 0;
-    outputPerMillion = 0;
-  } else if (lower.includes('opus')) {
-    inputPerMillion = 15.0;
-    outputPerMillion = 75.0;
-  } else if (lower.includes('sonnet') || lower.includes('claude')) {
-    inputPerMillion = 3.0;
-    outputPerMillion = 15.0;
-  } else if (lower.includes('haiku') || lower.includes('mini') || lower.includes('flash')) {
-    inputPerMillion = 0.25;
-    outputPerMillion = 1.0;
-  } else if (
-    lower.includes('gpt-4o') ||
-    lower.includes('gpt-5') ||
-    lower.includes('o3') ||
-    lower.includes('o1')
-  ) {
-    inputPerMillion = 2.5;
-    outputPerMillion = 10.0;
-  } else if (lower.includes('deepseek') || lower.includes('qwen')) {
-    inputPerMillion = 0.3;
-    outputPerMillion = 1.2;
-  }
-
+  const pricing = resolveModelPricing(modelId);
   const uncachedPrompt = Math.max(0, promptTokens - cachedTokens);
-  const cachedPromptCost = (cachedTokens / 1_000_000) * (inputPerMillion * 0.1);
-  const promptCost = (uncachedPrompt / 1_000_000) * inputPerMillion;
-  const completionCost = (completionTokens / 1_000_000) * outputPerMillion;
+  const cachedPromptCost = (cachedTokens / 1_000_000) * (pricing.cachedInputMicroPerMillion / 1_000_000);
+  const promptCost = (uncachedPrompt / 1_000_000) * (pricing.inputMicroPerMillion / 1_000_000);
+  const completionCost = (completionTokens / 1_000_000) * (pricing.outputMicroPerMillion / 1_000_000);
   return Number((promptCost + cachedPromptCost + completionCost).toFixed(6));
+}
+
+function isLoopbackGatewayUrl(baseUrl: string): boolean {
+  if (baseUrl === PLAYGROUND_BASE_URL) return true;
+  try {
+    const u = new URL(baseUrl);
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+  } catch {
+    return false;
+  }
 }
 
 function normalizeBaseUrl(url: string): string {
@@ -459,6 +548,11 @@ export class GatewayPool {
           ]
       : enabledGateways;
 
+    const primaryGateway = requestedGatewayId
+      ? enabledGateways.find((g) => g.id === requestedGatewayId)
+      : orderedGateways[0];
+    const primaryIsLoopback = primaryGateway ? isLoopbackGatewayUrl(primaryGateway.baseUrl) : null;
+
     const attemptErrors: string[] = [];
     const wantStream = req.stream !== false;
     const formattedTools =
@@ -482,6 +576,15 @@ export class GatewayPool {
       }
 
       const isFallbackGateway = Boolean(requestedGatewayId && ep.id !== requestedGatewayId);
+      if (isFallbackGateway && primaryIsLoopback !== null) {
+        const epIsLoopback = isLoopbackGatewayUrl(ep.baseUrl);
+        if (epIsLoopback !== primaryIsLoopback) {
+          attemptErrors.push(
+            `Skipped fallback gateway "${ep.id}": egress boundary mismatch (primary loopback=${primaryIsLoopback}, fallback loopback=${epIsLoopback})`,
+          );
+          continue;
+        }
+      }
       if (
         isFallbackGateway &&
         effectiveModel &&
@@ -539,6 +642,16 @@ export class GatewayPool {
         }
 
         const startedAt = Date.now();
+        let deliveredPartialOutput = false;
+        const wrappedOnDelta = req.onDelta
+          ? (d: { text?: string; reasoning?: string }) => {
+              if (d.text || d.reasoning) {
+                deliveredPartialOutput = true;
+              }
+              req.onDelta!(d);
+            }
+          : undefined;
+
         try {
           const response = await fetch(url, {
             method: 'POST',
@@ -572,27 +685,45 @@ export class GatewayPool {
           if (protocol === 'anthropic') {
             if (!wantStream || contentType.includes('application/json')) {
               const json = (await response.json()) as Record<string, unknown>;
-              parsed = parseAnthropicJsonCompletion(json, modelToUse, ep.id, req.onDelta);
+              parsed = parseAnthropicJsonCompletion(json, modelToUse, ep.id, wrappedOnDelta);
             } else {
               parsed = await parseAnthropicSseOrJsonStream(
                 response,
                 modelToUse,
                 ep.id,
-                req.onDelta,
+                wrappedOnDelta,
               );
             }
           } else if (!wantStream || contentType.includes('application/json')) {
             const json = (await response.json()) as Record<string, unknown>;
-            parsed = parseOpenAiJsonCompletion(json, modelToUse, ep.id, req.onDelta);
+            parsed = parseOpenAiJsonCompletion(json, modelToUse, ep.id, wrappedOnDelta);
           } else {
-            parsed = await parseOpenAiSseOrJsonStream(response, modelToUse, ep.id, req.onDelta);
+            parsed = await parseOpenAiSseOrJsonStream(response, modelToUse, ep.id, wrappedOnDelta);
           }
 
           this.recordEndpointStatus(ep.id, Date.now() - startedAt, undefined);
           return parsed;
         } catch (error) {
           if (req.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+            if (deliveredPartialOutput) {
+              throw new StreamInterruptedError('Stream aborted after partial output delivery', {
+                partialDelivered: true,
+                unknownUsage: true,
+              });
+            }
             throw error;
+          }
+          // NEVER silently retry once stream started / interrupted or partial output was delivered!
+          if (error instanceof StreamInterruptedError || deliveredPartialOutput) {
+            const msg = error instanceof Error ? error.message : String(error);
+            this.recordEndpointStatus(ep.id, Date.now() - startedAt, msg);
+            if (error instanceof StreamInterruptedError) {
+              throw error;
+            }
+            throw new StreamInterruptedError(msg, {
+              partialDelivered: true,
+              unknownUsage: true,
+            });
           }
           const msg = error instanceof Error ? error.message : String(error);
           if (!attemptErrors.some((e) => e.endsWith(msg))) {

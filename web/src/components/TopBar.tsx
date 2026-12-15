@@ -421,7 +421,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span className="w-2 h-2 rounded-xs bg-[var(--accent)]" />
                     {t.topbar.systemPrompt}
                   </span>
-                  <span>{coldStart.systemPromptTokens} tok</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      data-testid="cold-start-meter-badge"
+                      className="px-1 py-0.5 rounded text-[9px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--fg-muted)]"
+                    >
+                      {coldStart.countingMethod === 'measured'
+                        ? t.topbar.badgeMeasured
+                        : t.topbar.badgeEstimated}
+                    </span>
+                    <span>{coldStart.systemPromptTokens} tok</span>
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
@@ -447,7 +457,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span className="w-2 h-2 rounded-xs bg-[var(--status-warn)]" />
                     {t.topbar.historyMessages}
                   </span>
-                  <span>{historyTokens.toLocaleString()} tok</span>
+                  <span className="inline-flex items-center gap-1">
+                    {historyTokens > 0 && (
+                      <span
+                        data-testid="session-meter-badge"
+                        className="px-1 py-0.5 rounded text-[9px] bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]"
+                      >
+                        {t.topbar.badgeMeasured}
+                      </span>
+                    )}
+                    <span>{historyTokens.toLocaleString()} tok</span>
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
@@ -465,6 +485,22 @@ export const TopBar: React.FC<TopBarProps> = ({
                     ${budget.todaySpendUsd.toFixed(4)} / ${budget.dailyBudgetUsd.toFixed(2)}
                   </span>
                 </div>
+                {(budget.heldMicroUsd ?? 0) > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-[var(--fg-muted)]">{t.topbar.heldBudget}</span>
+                    <span className="text-[var(--status-warn)]">
+                      ${((budget.heldMicroUsd ?? 0) / 1_000_000).toFixed(4)}
+                    </span>
+                  </div>
+                )}
+                {(budget.needsReconcileMicroUsd ?? 0) > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-[var(--fg-muted)]">{t.topbar.reconcilePending}</span>
+                    <span className="text-[var(--status-warn)] font-medium">
+                      ${((budget.needsReconcileMicroUsd ?? 0) / 1_000_000).toFixed(4)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2">
                   <span className="text-[var(--fg-muted)] shrink-0">{t.topbar.activeModel}</span>
                   <span className="omni-mono truncate text-[var(--accent)]">

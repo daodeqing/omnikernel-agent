@@ -4,6 +4,7 @@ import {
   estimateUsageUsd,
   type GatewayPool,
 } from '../providers/gateway-pool.js';
+import type { RoleRequestService } from '../providers/role-request-service.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type { SessionTree } from '../storage/session-tree.js';
 import type {
@@ -20,6 +21,7 @@ import type {
   PlanProposal,
   PlanStep,
   StreamEventType,
+  UsageRoleTag,
 } from '../types.js';
 
 const ROUTING_KV_KEY = 'model_routing';
@@ -80,6 +82,7 @@ export class Orchestrator {
   private readonly db: OmniDatabase;
   private readonly sessionTree: SessionTree;
   private readonly gatewayPool: GatewayPool;
+  private readonly roleRequestService?: RoleRequestService;
   private readonly emitEvent: (
     sessionId: string,
     type: StreamEventType,
@@ -90,6 +93,7 @@ export class Orchestrator {
     db: OmniDatabase;
     sessionTree: SessionTree;
     gatewayPool: GatewayPool;
+    roleRequestService?: RoleRequestService;
     emitEvent: (
       sessionId: string,
       type: StreamEventType,
@@ -99,7 +103,73 @@ export class Orchestrator {
     this.db = deps.db;
     this.sessionTree = deps.sessionTree;
     this.gatewayPool = deps.gatewayPool;
+    this.roleRequestService = deps.roleRequestService;
     this.emitEvent = deps.emitEvent;
+  }
+
+  private async executeBilledRoleCall(input: {
+    role: UsageRoleTag;
+    sessionId?: string | null;
+    runId?: string | null;
+    gatewayId?: string;
+    modelId?: string;
+    messages: import('../providers/gateway-pool.js').ChatMessagePayload[];
+    stream?: boolean;
+    temperature?: number;
+    locale?: AppLocale;
+    signal?: AbortSignal;
+    onDelta?: (d: { text?: string; reasoning?: string }) => void;
+  }): Promise<{
+    response: import('../providers/gateway-pool.js').CompleteChatResponse;
+    estimatedUsd: number;
+  }> {
+    if (this.roleRequestService) {
+      const res = await this.roleRequestService.executeRoleRequest({
+        role: input.role,
+        sessionId: input.sessionId ?? null,
+        runId: input.runId ?? null,
+        gatewayId: input.gatewayId,
+        modelId: input.modelId,
+        messages: input.messages,
+        stream: input.stream !== false,
+        temperature: input.temperature,
+        locale: input.locale,
+        allowPlayground: true,
+        signal: input.signal,
+        onDelta: input.onDelta,
+      });
+      return { response: res.response, estimatedUsd: res.estimatedUsd };
+    }
+
+    const resp = await this.gatewayPool.completeChat({
+      gatewayId: input.gatewayId,
+      model: input.modelId,
+      messages: input.messages,
+      stream: input.stream !== false,
+      temperature: input.temperature,
+      locale: input.locale,
+      signal: input.signal,
+      onDelta: input.onDelta,
+    });
+    const estimatedUsd = estimateUsageUsd(
+      resp.modelUsed,
+      resp.promptTokens,
+      resp.completionTokens,
+      resp.cachedTokens,
+    );
+    if (resp.promptTokens + resp.completionTokens > 0) {
+      this.db.recordUsage({
+        sessionId: input.sessionId ?? null,
+        providerId: resp.gatewayId,
+        modelId: resp.modelUsed,
+        roleTag: input.role,
+        promptTokens: resp.promptTokens,
+        completionTokens: resp.completionTokens,
+        cachedTokens: resp.cachedTokens,
+        estimatedUsd,
+      });
+    }
+    return { response: resp, estimatedUsd };
   }
 
   private safeEmit(
@@ -196,9 +266,11 @@ export class Orchestrator {
           ? [{ type: 'text', text: prompt || 'Analyze the attached image(s).' }, ...options.imageParts]
           : prompt;
 
-      const resp = await this.gatewayPool.completeChat({
+      const { response: resp } = await this.executeBilledRoleCall({
+        role,
+        sessionId,
         gatewayId: target.gatewayId,
-        model: target.modelId,
+        modelId: target.modelId,
         stream: true,
         temperature: 0.2,
         signal: AbortSignal.timeout(90_000),
@@ -207,25 +279,6 @@ export class Orchestrator {
           { role: 'user', content: userContent },
         ],
       });
-
-      const totalTokens = resp.promptTokens + resp.completionTokens;
-      if (totalTokens > 0) {
-        this.db.recordUsage({
-          sessionId,
-          providerId: resp.gatewayId,
-          modelId: resp.modelUsed,
-          roleTag: role,
-          promptTokens: resp.promptTokens,
-          completionTokens: resp.completionTokens,
-          cachedTokens: resp.cachedTokens,
-          estimatedUsd: estimateUsageUsd(
-            resp.modelUsed,
-            resp.promptTokens,
-            resp.completionTokens,
-            resp.cachedTokens,
-          ),
-        });
-      }
 
       return {
         helperNotes: resp.content.trim(),
@@ -279,9 +332,11 @@ export class Orchestrator {
         ? 'Write all fields ("title", "summary", step titles and descriptions) in clear English.'
         : '所有字段（title、summary、各步骤 title 与 description）请使用自然流畅的简体中文编写。';
 
-      const resp = await this.gatewayPool.completeChat({
+      const { response: resp } = await this.executeBilledRoleCall({
+        role: 'planner',
+        sessionId,
         gatewayId: plannerTarget.gatewayId,
-        model: explicitModel || undefined,
+        modelId: explicitModel || undefined,
         stream: true,
         temperature: 0.2,
         locale,
@@ -296,23 +351,6 @@ export class Orchestrator {
       });
 
       plannerModelUsed = resp.modelUsed;
-      if (resp.promptTokens + resp.completionTokens > 0) {
-        this.db.recordUsage({
-          sessionId,
-          providerId: resp.gatewayId,
-          modelId: resp.modelUsed,
-          roleTag: 'planner',
-          promptTokens: resp.promptTokens,
-          completionTokens: resp.completionTokens,
-          cachedTokens: resp.cachedTokens,
-          estimatedUsd: estimateUsageUsd(
-            resp.modelUsed,
-            resp.promptTokens,
-            resp.completionTokens,
-            resp.cachedTokens,
-          ),
-        });
-      }
 
       const json = extractJsonObject(resp.content);
       if (json && Array.isArray(json.steps) && json.steps.length > 0) {
@@ -471,9 +509,11 @@ export class Orchestrator {
       let revisedByModel = false;
       if (plannerModel && annotated.length > 0) {
         try {
-          const resp = await this.gatewayPool.completeChat({
+          const { response: resp } = await this.executeBilledRoleCall({
+            role: 'planner',
+            sessionId,
             gatewayId: routing.planner.gatewayId,
-            model: plannerModel,
+            modelId: plannerModel,
             stream: true,
             temperature: 0.2,
             signal: AbortSignal.timeout(90_000),
@@ -565,8 +605,11 @@ export class Orchestrator {
         const startedAt = Date.now();
 
         try {
-          const resp = await this.gatewayPool.completeChat({
-            model: modelId,
+          const { response: resp, estimatedUsd } = await this.executeBilledRoleCall({
+            role: 'arena',
+            sessionId: req.sessionId?.trim() || null,
+            runId,
+            modelId,
             stream: true,
             messages: [
               ...(req.systemPrompt
@@ -587,25 +630,6 @@ export class Orchestrator {
             },
           });
           const latencyMs = Math.max(1, Date.now() - startedAt);
-          const estimatedUsd = estimateUsageUsd(
-            resp.modelUsed,
-            resp.promptTokens,
-            resp.completionTokens,
-            resp.cachedTokens,
-          );
-
-          if (resp.promptTokens + resp.completionTokens > 0) {
-            this.db.recordUsage({
-              sessionId: req.sessionId?.trim() || null,
-              providerId: resp.gatewayId,
-              modelId: resp.modelUsed,
-              roleTag: 'arena',
-              promptTokens: resp.promptTokens,
-              completionTokens: resp.completionTokens,
-              cachedTokens: resp.cachedTokens,
-              estimatedUsd,
-            });
-          }
 
           const candidate: ArenaCandidateResult = {
             candidateId,
@@ -683,9 +707,11 @@ export class Orchestrator {
 
     let summaryText = '';
     try {
-      const resp = await this.gatewayPool.completeChat({
+      const { response: resp } = await this.executeBilledRoleCall({
+        role: 'judge',
+        sessionId: sessionId ?? null,
         gatewayId,
-        model: judgeModelId,
+        modelId: judgeModelId,
         stream: true,
         temperature: 0.1,
         messages: [
@@ -702,23 +728,6 @@ export class Orchestrator {
       });
 
       summaryText = resp.content.trim();
-      if (resp.promptTokens + resp.completionTokens > 0) {
-        this.db.recordUsage({
-          sessionId: sessionId ?? null,
-          providerId: resp.gatewayId,
-          modelId: resp.modelUsed,
-          roleTag: 'judge',
-          promptTokens: resp.promptTokens,
-          completionTokens: resp.completionTokens,
-          cachedTokens: resp.cachedTokens,
-          estimatedUsd: estimateUsageUsd(
-            resp.modelUsed,
-            resp.promptTokens,
-            resp.completionTokens,
-            resp.cachedTokens,
-          ),
-        });
-      }
 
       const json = extractJsonObject(resp.content);
       if (json && Array.isArray(json.scores)) {
@@ -854,9 +863,11 @@ export class Orchestrator {
     let modelUsed = reviewerModel;
 
     try {
-      const resp = await this.gatewayPool.completeChat({
+      const { response: resp } = await this.executeBilledRoleCall({
+        role: 'reviewer',
+        sessionId,
         gatewayId: routing.reviewer.gatewayId,
-        model: reviewerModel,
+        modelId: reviewerModel,
         stream: true,
         temperature: 0.1,
         locale,
@@ -876,24 +887,6 @@ export class Orchestrator {
       modelUsed = resp.modelUsed;
       promptTokens = resp.promptTokens;
       completionTokens = resp.completionTokens;
-
-      if (promptTokens + completionTokens > 0) {
-        this.db.recordUsage({
-          sessionId,
-          providerId: resp.gatewayId,
-          modelId: resp.modelUsed,
-          roleTag: 'reviewer',
-          promptTokens: resp.promptTokens,
-          completionTokens: resp.completionTokens,
-          cachedTokens: resp.cachedTokens,
-          estimatedUsd: estimateUsageUsd(
-            resp.modelUsed,
-            resp.promptTokens,
-            resp.completionTokens,
-            resp.cachedTokens,
-          ),
-        });
-      }
 
       const json = extractJsonObject(resp.content);
       if (json) {

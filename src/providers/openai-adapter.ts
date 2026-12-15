@@ -3,6 +3,7 @@ import {
   type CompleteChatRequest,
   type CompleteChatResponse,
   type RawToolCallAccum,
+  StreamInterruptedError,
   safeParseToolArguments,
 } from './provider-types.js';
 
@@ -149,6 +150,8 @@ export async function parseOpenAiSseOrJsonStream(
   let rawNonSseBody = '';
   let detectedJson = false;
   let sawSseLine = false;
+  let sawDoneMarker = false;
+  let sawAnyDelta = false;
 
   let content = '';
   let reasoningContent = '';
@@ -181,6 +184,7 @@ export async function parseOpenAiSseOrJsonStream(
     const dataStr = line.slice(5).trim();
     if (!dataStr) return false;
     if (dataStr === '[DONE]') {
+      sawDoneMarker = true;
       return true;
     }
 
@@ -223,6 +227,7 @@ export async function parseOpenAiSseOrJsonStream(
 
     if (typeof delta.content === 'string' && delta.content.length > 0) {
       content += delta.content;
+      sawAnyDelta = true;
       onDelta?.({ text: delta.content });
     }
 
@@ -234,10 +239,12 @@ export async function parseOpenAiSseOrJsonStream(
           : '';
     if (reasoningPiece.length > 0) {
       reasoningContent += reasoningPiece;
+      sawAnyDelta = true;
       onDelta?.({ reasoning: reasoningPiece });
     }
 
     if (Array.isArray(delta.tool_calls)) {
+      sawAnyDelta = true;
       for (const rawTc of delta.tool_calls as Array<Record<string, unknown>>) {
         const idx = typeof rawTc.index === 'number' ? rawTc.index : 0;
         const existing = toolAccum.get(idx) ?? {
@@ -293,6 +300,17 @@ export async function parseOpenAiSseOrJsonStream(
         break;
       }
     }
+  } catch (err) {
+    if (err instanceof StreamInterruptedError) {
+      throw err;
+    }
+    throw new StreamInterruptedError(
+      `OpenAI SSE stream read interrupted: ${err instanceof Error ? err.message : String(err)}`,
+      {
+        partialDelivered: sawAnyDelta,
+        unknownUsage: promptTokens === 0 && completionTokens === 0,
+      },
+    );
   } finally {
     reader.releaseLock();
   }
@@ -304,6 +322,16 @@ export async function parseOpenAiSseOrJsonStream(
 
   if (lineBuffer.trim()) {
     processLine(lineBuffer);
+  }
+
+  if (sawSseLine && !sawDoneMarker && !finishReason) {
+    throw new StreamInterruptedError(
+      'OpenAI SSE stream closed before [DONE] or finish_reason',
+      {
+        partialDelivered: sawAnyDelta,
+        unknownUsage: promptTokens === 0 && completionTokens === 0,
+      },
+    );
   }
 
   const toolCalls: ToolCall[] = [...toolAccum.entries()]

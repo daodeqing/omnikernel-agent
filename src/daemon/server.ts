@@ -15,6 +15,7 @@ import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
 import { ToolRegistry } from '../harness/tool-registry.js';
 import { GatewayPool, PLAYGROUND_BASE_URL } from '../providers/gateway-pool.js';
+import { RoleRequestService } from '../providers/role-request-service.js';
 import { RecipeEngine } from '../recipes/recipe-engine.js';
 import { HookManager } from '../runtime/hook-manager.js';
 import { OmarchyThemeWatcher } from '../runtime/omarchy-theme.js';
@@ -26,6 +27,8 @@ import { OmniDatabase } from '../storage/database.js';
 import { SessionTree } from '../storage/session-tree.js';
 import type {
   AppSettings,
+  CallerPrincipal,
+  DurableRunEventRecord,
   GatewayEndpoint,
   ModelRoutingConfig,
   StreamEvent,
@@ -37,13 +40,16 @@ import {
   type DaemonRouteContext,
   decodeSegment,
   HttpRequestError,
+  isMobileRouteAllowed,
   isValidLocale,
   isValidPermissionMode,
   isValidThemeMode,
   isValidUiMode,
   MAX_PAIRING_TOKENS,
+  MOBILE_ALLOWED_SCOPES,
   PAIRING_TOKEN_TTL_MS,
   sendJson,
+  setRequestPrincipal,
 } from './routes/context.js';
 import { handleEcosystemRoutes } from './routes/ecosystem.js';
 import { handleGatewayRoutes } from './routes/gateways.js';
@@ -55,6 +61,9 @@ import crypto from 'node:crypto';
 interface WsClientState {
   sessionId: string;
   lastSentSeq: number;
+  runId: string;
+  lastRunSeq: number;
+  principal: CallerPrincipal;
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -211,9 +220,16 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   const piiRedactor = new PiiRedactor();
   const geneCatalog = new GeneCatalog(db);
   const gatewayPool = new GatewayPool(db, config);
+  const roleRequestService = new RoleRequestService({ db, config, gatewayPool });
   const coreExecutor = new CoreToolExecutor({ db, sessionTree, safetyGuard });
   const handoff = new HandoffManager({ db, sessionTree, gatewayPool });
-  const orchestrator = new Orchestrator({ db, sessionTree, gatewayPool, emitEvent });
+  const orchestrator = new Orchestrator({
+    db,
+    sessionTree,
+    gatewayPool,
+    roleRequestService,
+    emitEvent,
+  });
   const toolRegistry = new ToolRegistry({
     coreExecutor,
     geneCatalog,
@@ -232,6 +248,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     sessionTree,
     toolRegistry,
     gatewayPool,
+    roleRequestService,
     piiRedactor,
     orchestrator,
     geneCatalog,
@@ -245,11 +262,19 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       emitEvent(sessionId, 'worktree.updated', { worktree });
     },
   });
+
+  let broadcastRunEvent: ((event: DurableRunEventRecord) => void) | undefined;
   const recipeEngine = new RecipeEngine({
     dataDir: config.dataDir,
     workspaceDir: config.workspaceDir,
     safetyGuard,
     gatewayPool,
+    roleRequestService,
+    db,
+    emitEvent,
+    onRunEvent: (eventRecord) => {
+      broadcastRunEvent?.(eventRecord);
+    },
   });
   const extensionManager = new ExtensionManager({
     dataDir: config.dataDir,
@@ -269,7 +294,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     ...(lspIdleMs !== undefined ? { idleSleepMs: lspIdleMs } : {}),
   });
   const ragEngine = new LocalRagEngine(config.dataDir);
-  const mcpClient = new McpClientManager({ db, toolRegistry });
+  const mcpClient = new McpClientManager({ db, toolRegistry, safetyGuard });
 
   // Automatic silent post-write/edit diagnostics self-correction loop (zero noise when clean)
   coreExecutor.setAutoDiagnose(async (filePath, workspaceDir) => {
@@ -322,12 +347,12 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     emitEvent('*', 'theme.omarchy_updated', palette as unknown as Record<string, unknown>);
   });
 
-  const pairingTokens = new Map<string, number>();
+  const pairingTokens = new Map<string, { id: string; expiresAt: number }>();
 
   function pruneExpiredPairingTokens(): void {
     const now = Date.now();
-    for (const [tok, expiresAt] of pairingTokens.entries()) {
-      if (expiresAt <= now) {
+    for (const [tok, meta] of pairingTokens.entries()) {
+      if (meta.expiresAt <= now) {
         pairingTokens.delete(tok);
       }
     }
@@ -341,20 +366,37 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   function issuePairingToken(): string {
     pruneExpiredPairingTokens();
     const pairingToken = createPairingToken();
-    pairingTokens.set(pairingToken, Date.now() + PAIRING_TOKEN_TTL_MS);
+    const id = `mobile_${crypto.randomBytes(6).toString('hex')}`;
+    pairingTokens.set(pairingToken, { id, expiresAt: Date.now() + PAIRING_TOKEN_TTL_MS });
     return pairingToken;
   }
 
-  function isValidAuthToken(candidate: string): boolean {
-    if (!candidate) return false;
-    let matched = constantTimeEqual(candidate, token);
+  function authenticateToken(candidate: string): CallerPrincipal | null {
+    if (!candidate) return null;
+    if (constantTimeEqual(candidate, token)) {
+      return {
+        actorId: 'local-master',
+        role: 'master',
+        scopes: ['*'],
+        tokenId: 'master',
+      };
+    }
     const now = Date.now();
-    for (const [pToken, expiresAt] of pairingTokens.entries()) {
-      if (expiresAt > now && constantTimeEqual(candidate, pToken)) {
-        matched = true;
+    let matchedMeta: { id: string; expiresAt: number } | null = null;
+    for (const [pToken, meta] of pairingTokens.entries()) {
+      if (meta.expiresAt > now && constantTimeEqual(candidate, pToken)) {
+        matchedMeta = meta;
       }
     }
-    return matched;
+    if (matchedMeta) {
+      return {
+        actorId: matchedMeta.id,
+        role: 'mobile_pairing',
+        scopes: [...MOBILE_ALLOWED_SCOPES],
+        tokenId: matchedMeta.id,
+      };
+    }
+    return null;
   }
 
   function getAppSettings(): AppSettings {
@@ -376,6 +418,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         stored.dailyBudgetUsd >= 0
           ? stored.dailyBudgetUsd
           : config.dailyBudgetUsd,
+      strictBudget: typeof stored.strictBudget === 'boolean' ? stored.strictBudget : false,
       piiRedaction:
         typeof stored.piiRedaction === 'boolean' ? stored.piiRedaction : config.piiRedaction,
       telemetry: false as const,
@@ -398,6 +441,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       ...current,
       telemetry: false as const,
     };
+    let securityPolicyChanged = false;
 
     if (isValidLocale(patch.locale)) {
       nextStored.locale = patch.locale;
@@ -409,6 +453,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       nextStored.uiMode = patch.uiMode;
     }
     if (isValidPermissionMode(patch.defaultPermissionMode)) {
+      if (patch.defaultPermissionMode !== current.defaultPermissionMode) {
+        securityPolicyChanged = true;
+      }
       nextStored.defaultPermissionMode = patch.defaultPermissionMode;
     }
     if (
@@ -418,10 +465,22 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     ) {
       nextStored.dailyBudgetUsd = patch.dailyBudgetUsd;
     }
+    if (typeof patch.strictBudget === 'boolean') {
+      if (patch.strictBudget !== current.strictBudget) {
+        securityPolicyChanged = true;
+      }
+      nextStored.strictBudget = patch.strictBudget;
+    }
     if (typeof patch.piiRedaction === 'boolean') {
+      if (patch.piiRedaction !== current.piiRedaction) {
+        securityPolicyChanged = true;
+      }
       nextStored.piiRedaction = patch.piiRedaction;
     }
     if (typeof patch.allowLanRemote === 'boolean') {
+      if (patch.allowLanRemote !== current.allowLanRemote) {
+        securityPolicyChanged = true;
+      }
       nextStored.allowLanRemote = patch.allowLanRemote;
     }
     if (typeof patch.localPlaygroundEnabled === 'boolean') {
@@ -432,9 +491,14 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
     if (Array.isArray(patch.gateways)) {
       gatewayPool.saveGateways(patch.gateways as GatewayEndpoint[]);
+      securityPolicyChanged = true;
     }
     if (patch.modelRouting && typeof patch.modelRouting === 'object') {
       orchestrator.saveModelRouting(patch.modelRouting as Partial<ModelRoutingConfig>);
+    }
+
+    if (securityPolicyChanged) {
+      safetyGuard.bumpPolicyVersion();
     }
 
     return getAppSettings();
@@ -457,6 +521,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     omarchyWatcher,
     geneCatalog,
     gatewayPool,
+    roleRequestService,
     orchestrator,
     toolRegistry,
     handoff,
@@ -547,9 +612,19 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       const bearerToken = extractBearerToken(req);
       const queryToken = !isApi ? url.searchParams.get('token')?.trim() || '' : '';
       const candidateToken = bearerToken || queryToken;
+      const principal = authenticateToken(candidateToken);
 
-      if (!isValidAuthToken(candidateToken)) {
+      if (!principal) {
         sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+
+      setRequestPrincipal(req, principal);
+
+      if (principal.role === 'mobile_pairing' && !isMobileRouteAllowed(method, pathname)) {
+        sendJson(res, 403, {
+          error: `Forbidden: mobile pairing token (${principal.actorId}) cannot access ${method} ${pathname}`,
+        });
         return;
       }
 
@@ -608,6 +683,27 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     }
   }
 
+  function convertDurableRunEvent(record: DurableRunEventRecord): StreamEvent {
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(record.payload_json) as Record<string, unknown>;
+    } catch {
+      payload = {};
+    }
+    return {
+      seq: record.seq,
+      sessionId: record.session_id || 'global',
+      type: (record.type as StreamEventType) || 'run.updated',
+      timestamp: record.created_at,
+      payload: {
+        ...payload,
+        runId: record.run_id,
+        runSeq: record.seq,
+        durable: true,
+      },
+    };
+  }
+
   function replaySessionEvents(ws: WebSocket, state: WsClientState, lastSeq: number): void {
     if (!state.sessionId) {
       return;
@@ -620,6 +716,36 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       }
     }
   }
+
+  function replayDurableRunEvents(ws: WebSocket, state: WsClientState, lastRunSeq: number): void {
+    if (!state.runId) {
+      return;
+    }
+    let cursor = lastRunSeq;
+    const pageSize = 1000;
+    while (true) {
+      const batch = db.listRunEvents(state.runId, cursor, pageSize);
+      if (batch.length === 0) break;
+      for (const rec of batch) {
+        if (rec.seq > state.lastRunSeq) {
+          sendWsEvent(ws, convertDurableRunEvent(rec));
+          state.lastRunSeq = rec.seq;
+        }
+        cursor = rec.seq;
+      }
+      if (batch.length < pageSize) break;
+    }
+  }
+
+  broadcastRunEvent = (record: DurableRunEventRecord): void => {
+    const event = convertDurableRunEvent(record);
+    for (const [ws, state] of wsClients.entries()) {
+      if (state.runId && state.runId === record.run_id && record.seq > state.lastRunSeq) {
+        sendWsEvent(ws, event);
+        state.lastRunSeq = record.seq;
+      }
+    }
+  };
 
   server.on('upgrade', (req, socket, head) => {
     let url: URL;
@@ -647,27 +773,45 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     const queryToken = url.searchParams.get('token')?.trim() || '';
     const bearerToken = extractBearerToken(req);
     const candidate = queryToken || bearerToken;
+    const principal = authenticateToken(candidate);
 
-    if (!isValidAuthToken(candidate)) {
+    if (!principal) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
       return;
     }
 
     const initialSessionId = url.searchParams.get('sessionId')?.trim() || '';
+    const initialRunId = url.searchParams.get('runId')?.trim() || '';
     const rawLastSeq = Number(url.searchParams.get('lastSeq') ?? '0');
     const initialLastSeq = Number.isFinite(rawLastSeq) && rawLastSeq >= 0 ? rawLastSeq : 0;
 
     wss.handleUpgrade(req, socket, head, (ws) => {
       const state: WsClientState = {
         sessionId: initialSessionId,
-        lastSentSeq: initialLastSeq,
+        lastSentSeq: initialRunId ? 0 : initialLastSeq,
+        runId: initialRunId,
+        lastRunSeq: initialRunId ? initialLastSeq : 0,
+        principal,
       };
       wsClients.set(ws, state);
 
-      replaySessionEvents(ws, state, initialLastSeq);
+      if (initialRunId) {
+        replayDurableRunEvents(ws, state, initialLastSeq);
+      }
+      if (initialSessionId) {
+        replaySessionEvents(ws, state, initialRunId ? 0 : initialLastSeq);
+      }
 
       const unsubscribe = streamBuffer.subscribe((event) => {
+        // Avoid duplicating run events if the client is explicitly subscribed to runId durable stream
+        if (
+          state.runId &&
+          (event.type === 'run.updated' || event.type === 'run.step.updated') &&
+          event.payload?.runId === state.runId
+        ) {
+          return;
+        }
         if (event.type === 'theme.omarchy_updated') {
           sendWsEvent(ws, event);
           return;
@@ -707,15 +851,22 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         } catch {
           return;
         }
-        if (parsed.type === 'subscribe' && typeof parsed.sessionId === 'string') {
-          const nextSessionId = parsed.sessionId.trim();
+        if (parsed.type === 'subscribe') {
           const reqLastSeq =
             typeof parsed.lastSeq === 'number' && Number.isFinite(parsed.lastSeq) && parsed.lastSeq >= 0
               ? parsed.lastSeq
               : 0;
-          state.sessionId = nextSessionId;
-          state.lastSentSeq = reqLastSeq;
-          replaySessionEvents(ws, state, reqLastSeq);
+          if (typeof parsed.runId === 'string' && parsed.runId.trim()) {
+            state.runId = parsed.runId.trim();
+            state.lastRunSeq = reqLastSeq;
+            replayDurableRunEvents(ws, state, reqLastSeq);
+          }
+          if (typeof parsed.sessionId === 'string') {
+            const nextSessionId = parsed.sessionId.trim();
+            state.sessionId = nextSessionId;
+            state.lastSentSeq = typeof parsed.runId === 'string' ? 0 : reqLastSeq;
+            replaySessionEvents(ws, state, state.lastSentSeq);
+          }
         } else if (parsed.type === 'ping') {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
@@ -740,6 +891,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (isStopped) {
       throw new Error('Cannot restart a stopped DaemonServer instance');
     }
+
+    // Recover any interrupted durable runs from a prior crash/restart before accepting new traffic
+    recipeEngine.recoverInterruptedRuns();
 
     await new Promise<void>((resolve, reject) => {
       const onError = (err: Error) => {
@@ -836,6 +990,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     omarchyWatcher,
     geneCatalog,
     gatewayPool,
+    roleRequestService,
     orchestrator,
     toolRegistry,
     handoff,
