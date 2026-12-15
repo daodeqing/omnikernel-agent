@@ -187,6 +187,19 @@ fn main() {
                     cmd.env_remove(key);
                 }
 
+                // A GUI launcher or service may ignore Ctrl+C. Windows passes
+                // this flag to children, including the new interactive shell.
+                #[cfg(windows)]
+                {
+                    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+                    // SAFETY: a null handler clears only our inheritable flag.
+                    if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+                        eprintln!(
+                            "Cannot restore console control handling: {}",
+                            io::Error::last_os_error()
+                        );
+                    }
+                }
                 let mut child = match pair.slave.spawn_command(cmd) {
                     Ok(c) => c,
                     Err(err) => {

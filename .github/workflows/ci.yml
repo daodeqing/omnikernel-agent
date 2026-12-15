@@ -117,10 +117,10 @@ jobs:
         run: node scripts/verify-phase3.mjs
 
       - name: Run Wave 1–8 end-to-end regressions
-        shell: bash
+        shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
         env:
           OMNIKERNEL_WAVE8_SCREENSHOT_DIR: ${{ runner.temp }}/wave8-ui
-        run: npm run verify:waves
+        run: ${{ runner.os == 'Windows' && 'npm.cmd' || 'npm' }} run verify:waves
 
       - name: Verify real Chromium UI
         shell: bash
