@@ -1,6 +1,6 @@
 {
   "name": "omnikernel-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "private": true,
   "engines": {
@@ -16,6 +16,7 @@
     "build": "npm run build:daemon && npm run build:web",
     "prepare:sidecar": "node scripts/prepare-sidecar.mjs",
     "build:desktop:prep": "npm run build && node scripts/prepare-sidecar.mjs",
+    "tauri": "tauri",
     "build:desktop": "npx @tauri-apps/cli build",
     "start": "node dist/daemon.mjs",
     "launch": "node scripts/launcher.mjs",
