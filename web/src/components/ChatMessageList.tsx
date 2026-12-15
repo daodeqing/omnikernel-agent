@@ -52,6 +52,16 @@ function summarizeToolTarget(tc: { name: string; arguments: Record<string, unkno
   return pathArg || titleArg || queryArg || docArg || outArg || '';
 }
 
+function stoppedRetry(output?: string): string | undefined {
+  if (!output?.includes('"RETRY_STOPPED"')) return;
+  try {
+    const result = JSON.parse(output);
+    if (result?.code === 'RETRY_STOPPED' && result.blocked === true && result.ok === false) return result.error;
+  } catch {
+    // Unstructured tool output.
+  }
+}
+
 function isOkToolOutput(rawOutput?: string): boolean {
   if (!rawOutput) return true;
   if (/^Error:/i.test(rawOutput) || /"ok"\s*:\s*false/.test(rawOutput) || /"blocked"\s*:\s*true/.test(rawOutput)) {
@@ -87,12 +97,13 @@ const CollapsibleToolRow: React.FC<{
   target: string;
   running?: boolean;
   ok?: boolean;
+  skipped?: boolean;
   argsJson?: string;
   output?: string;
   activeSpaceId?: string;
   activeSessionId?: string;
-}> = ({ title, target, running = false, ok = true, argsJson, output, activeSpaceId, activeSessionId }) => {
-  const { t } = useI18n();
+}> = ({ title, target, running = false, ok = true, skipped, argsJson, output, activeSpaceId, activeSessionId }) => {
+  const { locale, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [extraOutput, setExtraOutput] = useState<string | null>(null);
   const [extraLoading, setExtraLoading] = useState(false);
@@ -164,6 +175,10 @@ const CollapsibleToolRow: React.FC<{
               <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" strokeWidth={1.5} />
               <span className="text-[var(--fg-muted)]">{t.chat.toolRunning}</span>
             </>
+          ) : skipped ? (
+            <span data-testid="retry-skipped" className="text-[var(--status-warn)]">
+              {locale === 'en' ? 'Not executed' : '未执行'}
+            </span>
           ) : ok ? (
             <>
               <Check className="w-3 h-3 text-[var(--status-ok)]" strokeWidth={1.5} />
@@ -594,7 +609,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
         {toolCalls.map((tc) => {
           const resultMsg = pairedToolResults.get(tc.id);
-          if (tc.name === 'run_shell') {
+          const stopped = stoppedRetry(resultMsg?.content);
+          if (tc.name === 'run_shell' && !stopped) {
             const cmd = String(tc.arguments?.command ?? '');
             const exitMatch = resultMsg?.content.match(/exitCode[:=]\s*(-?\d+)/i);
             const exitCode = exitMatch ? Number(exitMatch[1]) : resultMsg ? 0 : undefined;
@@ -619,11 +635,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
             <CollapsibleToolRow
               key={tc.id}
               title={getToolHumanLabel(tc.name)}
-              target={summarizeToolTarget(tc)}
-              running={false}
-              ok={isOkToolOutput(resultMsg?.content)}
+              target={tc.name === 'run_shell' ? String(tc.arguments?.command ?? '') : summarizeToolTarget(tc)}
+              running={!resultMsg && isRunning}
+              skipped={Boolean(stopped)}
+              ok={Boolean(resultMsg) && isOkToolOutput(resultMsg?.content)}
               argsJson={tc.rawArguments || JSON.stringify(tc.arguments, null, 2)}
-              output={resultMsg?.content}
+              output={stopped || resultMsg?.content}
               activeSpaceId={activeSpaceId}
               activeSessionId={activeSessionId}
             />

@@ -47,7 +47,9 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
               <div className="flex items-center gap-2 min-w-0">
                 <ShieldAlert className="w-4 h-4 text-[var(--status-warn)] shrink-0" strokeWidth={1.5} />
                 <span className="font-semibold text-[var(--fg-primary)]">
-                  {t.auth.approvalBannerTitle}
+                  {item.action === 'repeat_tool'
+                    ? (locale === 'en' ? 'Repeated tool call' : '重复调用确认')
+                    : t.auth.approvalBannerTitle}
                 </span>
                 <span className="px-2 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] omni-mono text-[11px] text-[var(--status-warn)]">
                   {item.tool_name}

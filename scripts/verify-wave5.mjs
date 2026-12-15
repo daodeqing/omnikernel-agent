@@ -214,8 +214,10 @@ async function runVerification() {
     await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/input`, {
       token,
       method: 'POST',
-      body: { source: 'human', data: windows ? `node -e "setTimeout(()=>console.log('SLEEP_'+'FINISHED_15S'),15000)"\n` : 'sleep 15 && echo "SLEEP_""FINISHED_15S"\n' },
+      body: { source: 'human', data: windows ? `node -e "console.log('SLEEP_'+'STARTED');setTimeout(()=>console.log('SLEEP_'+'FINISHED_15S'),15000)"\n` : 'sleep 15 && echo "SLEEP_""FINISHED_15S"\n' },
     });
+    // Only interrupt after the foreground process has actually started.
+    if (windows) await waitForPtyText(baseUrl, token, ptyId, (txt) => txt.includes('SLEEP_STARTED'));
     await sleep(250);
     const sigRes = await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/signal`, {
       token,
@@ -223,6 +225,10 @@ async function runVerification() {
       body: { signal: 'SIGINT' },
     });
     assert.equal(sigRes.status, 200);
+    if (windows) {
+      // A key sent before cmd has processed the interrupt can be discarded.
+      await waitForPtyText(baseUrl, token, ptyId, (txt) => /\[signal:SIGINT\][\s\S]*>/.test(txt));
+    }
     await sleep(200);
     await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/input`, {
       token,

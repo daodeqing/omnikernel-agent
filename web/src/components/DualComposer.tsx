@@ -38,6 +38,7 @@ export interface ComposerPreferences {
   skills: SkillIndexEntry[];
   skillsEnabled: boolean;
   skillError: string;
+  openSkills: () => void;
   sideQuestion: SideQuestion | null;
   dismissSideQuestion: () => void;
 }
@@ -130,6 +131,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   skills,
   skillsEnabled,
   skillError,
+  openSkills,
   sideQuestion,
   dismissSideQuestion,
   value,
@@ -770,7 +772,14 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       )}
 
       {skillMode && skillError && (
-        <p role="alert" data-testid="skill-error" className="mb-2 text-xs text-[var(--status-danger)] [overflow-wrap:anywhere]">{skillError}</p>
+        <p role="alert" data-testid="skill-error" className="mb-2 text-xs text-[var(--status-danger)] [overflow-wrap:anywhere]">
+          {skillError}
+          {!isRunning && skillsEnabled && (
+            <button type="button" onClick={openSkills} className="ml-2 text-[var(--accent)] underline cursor-pointer">
+              {locale === 'en' ? 'Review skills' : '查看技能与信任'}
+            </button>
+          )}
+        </p>
       )}
       {sideQuestion && (
         <section data-testid="side-question" aria-live="polite" className="mb-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs">

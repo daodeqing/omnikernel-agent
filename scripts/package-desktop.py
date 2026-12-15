@@ -114,6 +114,29 @@ def installers() -> list[Path]:
     return outputs
 
 
+def matches_launcher(source: Path, extracted: Path, suffix: str) -> bool:
+    # Tauri patches this fixed-width marker once for each bundler, then
+    # restores the unbundled binary. The rest must match byte for byte.
+    original = source.read_bytes()
+    code = {".exe": b"NSS", ".msi": b"MSI", ".deb": b"DEB"}[suffix]
+    prefix = b"__TAURI_BUNDLE_TYPE_VAR_"
+    if prefix + b"UNK" not in original:
+        raise ValueError("Missing Tauri bundle type marker in unbundled app")
+    return extracted.read_bytes() == original.replace(prefix + b"UNK", prefix + code, 1)
+
+
+def elf_code(filename: Path) -> str:
+    # linuxdeploy may rewrite ELF paths and strip symbols. Compare compiled
+    # machine code separately from those mutable ELF sections.
+    with tempfile.TemporaryDirectory(prefix="omni-code-") as directory:
+        code = Path(directory) / "program.bin"
+        subprocess.run(["objcopy", "-O", "binary", "--only-section=.text", str(filename), str(code)],
+                       check=True, timeout=60)
+        if code.stat().st_size == 0:
+            raise ValueError(f"Missing ELF code in {filename}")
+        return file_hash(code)
+
+
 def inspect_installers(packages: list[Path]) -> None:
     """Read installer payloads independently of Tauri's build directory."""
     files = payload()
@@ -139,10 +162,13 @@ def inspect_installers(packages: list[Path]) -> None:
                               if item.is_file() and item.as_posix().endswith("/" + name)]
                 if not candidates:
                     raise ValueError(f"Missing {name} in {package.name}")
-                # AppImage may patch ELF runtime paths during bundling.
                 if package.suffix == ".AppImage" and name.startswith("omnikernel-"):
-                    if not any(item.stat().st_mode & 0o111 for item in candidates):
-                        raise ValueError(f"Not executable in AppImage: {name}")
+                    if not any(item.stat().st_mode & 0o111 and elf_code(item) == elf_code(source)
+                               for item in candidates):
+                        raise ValueError(f"Invalid machine code or mode in AppImage: {name}")
+                elif name in ("omnikernel-agent", "omnikernel-agent.exe"):
+                    if not any(matches_launcher(source, item, package.suffix) for item in candidates):
+                        raise ValueError(f"Unexpected launcher or bundle type in {package.name}")
                 elif not any(file_hash(item) == file_hash(source) for item in candidates):
                     raise ValueError(f"Unexpected {name} in {package.name}")
             print("Verified extracted installer payload", package.name)

@@ -446,6 +446,7 @@ async function main() {
     await input.press('Control+Enter');
     const banner = page.locator('[data-testid="approval-banner"][data-approval-action="repeat_tool"]');
     await banner.filter({ hasText: '第 3 次' }).waitFor();
+    assert.match(await banner.innerText(), /重复调用确认/);
     const allow = banner.getByRole('button', { name: '仅本次允许', exact: true });
     const reject = banner.getByRole('button', { name: '拒绝', exact: true });
     // Do not let Playwright's automatic scrolling hide inaccessible controls.
@@ -468,6 +469,19 @@ async function main() {
     assert.deepEqual(ids, interactive.slice(0, 3).map((c) => c.id));
     assert.equal(daemon.safetyGuard.listPending().length, 0);
     assert.equal(requests.length, beforeApproval + 1);
+    const skipped = page.getByTestId('retry-skipped');
+    const currentTool = branch().at(-1);
+    assert.equal(JSON.parse(currentTool.content).code, 'RETRY_STOPPED');
+    await until(async () => await skipped.count() >= 1, 'rejected call clearly marked as not executed');
+    await page.reload({ waitUntil: 'networkidle' });
+    await input.waitFor();
+    const outcome = skipped.last();
+    await outcome.waitFor();
+    assert.equal(await outcome.innerText(), '未执行');
+    const lastCalls = outcome.locator('xpath=ancestor::*[@data-branch-message][1]');
+    assert.equal(await lastCalls.getByText('完成', { exact: true }).count(), 3);
+    assert.equal(await lastCalls.getByText('未执行', { exact: true }).count(), 1);
+    await capture('approval-result-600');
     console.log('PASS 9: 600px browser approval UI, allow once executes only the third call, rejection stops the fourth');
 
     fs.appendFileSync(skillFile, '\nchanged after completing the menu');
@@ -477,11 +491,19 @@ async function main() {
     const denied = page.waitForResponse((response) => response.url().endsWith(submit) && response.status() === 403);
     await input.press('Control+Enter');
     await denied;
-    await page.getByTestId('skill-error').waitFor();
+    const failure = page.getByTestId('skill-error');
+    await failure.waitFor();
+    assert.match(await failure.innerText(), /文件已变更/);
     assert.equal(await input.inputValue(), preserved);
     assert.equal(requests.length, staleCount);
     assert.ok(!branch().some((msg) => msg.content === preserved));
     await capture('skill-denied-600');
+    await failure.getByRole('button', { name: '查看技能与信任' }).click();
+    const skillRow = page.getByTestId('skills-panel').locator('[data-skill-row]').filter({ hasText: 'audit-note' });
+    await skillRow.getByRole('button', { name: '变更后重新信任' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('skills-panel').waitFor({ state: 'hidden' });
+    assert.equal(await input.inputValue(), preserved);
     await input.fill('');
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByTestId('open-settings').click();

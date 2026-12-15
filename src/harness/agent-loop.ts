@@ -948,7 +948,10 @@ export class AgentLoop {
                   for (const pending of restoredCalls.slice(index)) {
                     this.sessionTree.appendMessage({
                       sessionId, role: 'tool', toolCallId: pending.id,
-                      content: activeLocale === 'en' ? 'Retry stopped. Tool not executed.' : '已停止重复调用，工具未执行。',
+                      content: JSON.stringify({
+                        ok: false, blocked: true, code: 'RETRY_STOPPED',
+                        error: activeLocale === 'en' ? 'Retry stopped. Tool not executed.' : '已停止重复调用，工具未执行。',
+                      }),
                     });
                   }
                   throw new DOMException('Retry stopped', 'AbortError');

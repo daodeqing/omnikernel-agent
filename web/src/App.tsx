@@ -240,6 +240,13 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     [stream],
   );
 
+  const openSkills = useCallback(() => {
+    if (uiMode === 'visual') handleToggleUiMode('control');
+    stream.setSourcesSubTab('skills');
+    void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
+    handleAutoOpenInspector('sources');
+  }, [uiMode, handleToggleUiMode, stream, boot.activeSessionId, boot.activeSpace?.id, boot.activeSpaceId, handleAutoOpenInspector]);
+
   useKeyboardShortcuts({
     disabled: isMobileRoute,
     uiMode,
@@ -381,11 +388,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         id: 'open-skills-panel',
         group: t.palette.groupTools,
         label: locale === 'en' ? 'Declarative Skills (SKILL.md)' : '声明式技能与信任 (SKILL.md)',
-        run: () => {
-          stream.setSourcesSubTab('skills');
-          void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
-          handleAutoOpenInspector('sources');
-        },
+        run: openSkills,
       },
       {
         id: 'open-schedules',
@@ -478,6 +481,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     locale,
     boot,
     openFind,
+    openSkills,
     uiMode,
     rightInspectorOpen,
     arenaOpen,
@@ -541,6 +545,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     skillsEnabled: Boolean(boot.genes.find((g) => g.id === 'skills_registry')?.enabled),
     skills: stream.skillsList,
     skillError: stream.skillError,
+    openSkills,
     sideQuestion: stream.sideQuestion,
     dismissSideQuestion: stream.dismissSideQuestion,
   };

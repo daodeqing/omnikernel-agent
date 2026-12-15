@@ -1570,12 +1570,12 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   </label>
                 </div>
 
-                <label className="flex items-center gap-3 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer text-xs">
                   <input type="checkbox" data-testid="settings-modified-enter" checked={draftModifiedEnter}
-                    onChange={(e) => setDraftModifiedEnter(e.target.checked)} className="accent-[var(--accent)]" />
+                    onChange={(e) => setDraftModifiedEnter(e.target.checked)} className="mt-0.5 accent-[var(--accent)]" />
                   <span>
                     <span className="block font-medium">{locale === 'en' ? 'Send with Ctrl/⌘+Enter' : '用 Ctrl/⌘+Enter 发送'}</span>
-                    <span className="text-[var(--fg-muted)]">{locale === 'en' ? 'Enter inserts a new line. Tab still queues while running. This device only.' : '开启后 Enter 换行，运行中仍可用 Tab 排队。仅在本机生效。'}</span>
+                    <span className="block mt-0.5 text-[11px] text-[var(--fg-muted)]">{locale === 'en' ? 'Enter inserts a new line. Tab still queues while running. This device only.' : '开启后 Enter 换行，运行中仍可用 Tab 排队。仅在本机生效。'}</span>
                   </span>
                 </label>
 

@@ -734,7 +734,7 @@ export async function handleSessionRoutes(
       if (skillCommand) {
         assertMasterPrincipal(req, '/skill');
         if (!ctx.geneCatalog.isEnabled('skills_registry')) {
-          throw new HttpRequestError(403, 'Capability disabled: skills_registry');
+          throw new HttpRequestError(403, activeLocale === 'en' ? 'Capability disabled: skills_registry' : '声明式技能已关闭，请先在能力面板启用。');
         }
         const session = ctx.db.getSession(sessionId);
         if (!session) throw new HttpRequestError(404, 'Session not found');
@@ -746,7 +746,7 @@ export async function handleSessionRoutes(
         }
         try {
           const { skill, body: instructions } = ctx.skillRegistry.readSkillBody(skillCommand[1], {
-            spaceId: session.space_id, workspaceDir: ctx.resolveWorkspaceDir(sessionId),
+            spaceId: session.space_id, workspaceDir: ctx.resolveWorkspaceDir(sessionId), locale: activeLocale,
           });
           explicitSkill = { key: skill.skillKey, hash: skill.contentHash, body: instructions };
         } catch (error) {

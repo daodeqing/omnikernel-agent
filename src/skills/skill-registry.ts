@@ -4,6 +4,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import type { OmniDatabase } from '../storage/database.js';
 import type {
+  AppLocale,
   SkillIndexEntry,
   SkillResourceRef,
   SkillRootConfig,
@@ -668,26 +669,33 @@ export class SkillRegistry {
 
   readSkillBody(
     skillKeyOrName: string,
-    options?: { spaceId?: string; workspaceDir?: string },
+    options?: { spaceId?: string; workspaceDir?: string; locale?: AppLocale },
   ): {
     skill: SkillIndexEntry;
     body: string;
     note: string;
   } {
     const { skills } = this.scan(options);
+    const zh = options?.locale === 'zh-CN';
     const matches = skills.filter(
       (s) => s.skillKey === skillKeyOrName || s.name === skillKeyOrName,
     );
     if (matches.length === 0) {
-      throw new Error(`Skill not found: ${skillKeyOrName}`);
+      throw new Error(zh ? `找不到技能「${skillKeyOrName}」，请检查名称。` : `Skill not found: ${skillKeyOrName}`);
     }
     if (matches.length > 1 && !matches.some((m) => m.skillKey === skillKeyOrName)) {
       throw new Error(
+        zh ? `有多个同名技能，请从补全菜单选择完整标识。` :
         `Ambiguous skill name '${skillKeyOrName}' (${matches.map((m) => m.skillKey).join(', ')}). Specify exact skillKey.`,
       );
     }
     const target = matches.find((m) => m.skillKey === skillKeyOrName) ?? matches[0];
     if (target.trustStatus !== 'trusted') {
+      if (zh) {
+        throw new Error(target.trustStatus === 'trust_stale'
+          ? '技能文件已变更，请核对内容后重新信任。'
+          : '该技能尚未获得信任，请先核对内容。');
+      }
       throw new Error(
         target.trustStatus === 'trust_stale'
           ? `Skill '${target.name}' changed on disk since last trust approval (hash ${target.contentHash.slice(0, 12)}). Re-trust required.`
@@ -717,7 +725,7 @@ export class SkillRegistry {
       skillMd: sha256Hex(raw),
       scripts: target.scripts.map((s) => `${s.relPath}:${s.sha256}`),
     }));
-    if (readHash !== target.contentHash) throw new Error('Skill changed while reading. Re-trust required.');
+    if (readHash !== target.contentHash) throw new Error(zh ? '技能在读取时发生变更，请重新核对。' : 'Skill changed while reading. Re-trust required.');
     const parsed = parseFrontmatter(raw);
     if (!parsed.ok) {
       throw new Error(parsed.reason);
