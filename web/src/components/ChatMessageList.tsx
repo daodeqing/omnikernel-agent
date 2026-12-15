@@ -93,6 +93,7 @@ function extractSpilledOutputId(output?: string): string | null {
 }
 
 const CollapsibleToolRow: React.FC<{
+  callId: string;
   title: string;
   target: string;
   running?: boolean;
@@ -102,7 +103,7 @@ const CollapsibleToolRow: React.FC<{
   output?: string;
   activeSpaceId?: string;
   activeSessionId?: string;
-}> = ({ title, target, running = false, ok = true, skipped, argsJson, output, activeSpaceId, activeSessionId }) => {
+}> = ({ callId, title, target, running = false, ok = true, skipped, argsJson, output, activeSpaceId, activeSessionId }) => {
   const { locale, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [extraOutput, setExtraOutput] = useState<string | null>(null);
@@ -148,7 +149,7 @@ const CollapsibleToolRow: React.FC<{
   };
 
   return (
-    <div className="mt-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs overflow-hidden">
+    <div data-tool-call-id={callId} className="mt-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs overflow-hidden">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
@@ -255,6 +256,7 @@ export interface ChatMessageListProps {
   activeSessionId?: string;
   sessionLive: LiveStreamState;
   isRunning: boolean;
+  waitingForRetry: boolean;
   bootstrapReady: boolean;
   availableModels: string[];
   localPlaygroundEnabled: boolean;
@@ -292,6 +294,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   activeSessionId,
   sessionLive,
   isRunning,
+  waitingForRetry,
   bootstrapReady,
   availableModels,
   localPlaygroundEnabled,
@@ -395,17 +398,28 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     }
   };
 
-  const visibleMessages = ancestryChain.filter((msg, idx) => {
-    if (msg.role === 'tool') {
-      const prev = ancestryChain[idx - 1];
-      if (prev?.role === 'assistant' && prev.tool_calls_json) {
-        const calls = parseToolCalls(prev.tool_calls_json);
-        if (calls.some((c) => c.id === msg.tool_call_id)) return false;
+  // Assistant messages can contain a whole batch before the first tool starts.
+  // Pair only stored results with each message and keep newer events in the live feed.
+  const { visibleMessages, resultsByMessage, recordedThisTurn } = React.useMemo(() => {
+    const visibleMessages: MessageRecord[] = [];
+    const resultsByMessage = new Map<string, Map<string, MessageRecord>>();
+    const recordedThisTurn = new Set<string>();
+    for (const msg of ancestryChain) {
+      if (msg.role === 'user') recordedThisTurn.clear();
+      if (msg.role !== 'tool') {
+        visibleMessages.push(msg);
+        continue;
       }
-      return false;
+      const origin = visibleMessages.at(-1);
+      if (origin?.role !== 'assistant' || !msg.tool_call_id) continue;
+      const results = resultsByMessage.get(origin.id) ?? new Map<string, MessageRecord>();
+      results.set(msg.tool_call_id, msg);
+      resultsByMessage.set(origin.id, results);
+      recordedThisTurn.add(msg.tool_call_id);
     }
-    return true;
-  });
+    return { visibleMessages, resultsByMessage, recordedThisTurn };
+  }, [ancestryChain]);
+  const liveTools = sessionLive.tools.filter((tl) => !recordedThisTurn.has(tl.toolCallId));
 
   const renderMessageItem = (msg: MessageRecord) => {
     if (msg.role === 'plan') {
@@ -512,17 +526,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
     // Assistant message + paired collapsible tool calls
     const toolCalls = parseToolCalls(msg.tool_calls_json);
-    const pairedToolResults = new Map<string, MessageRecord>();
-    if (toolCalls.length > 0) {
-      const originIdx = ancestryChain.findIndex((m) => m.id === msg.id);
-      if (originIdx !== -1) {
-        for (let k = originIdx + 1; k < ancestryChain.length; k++) {
-          const cand = ancestryChain[k];
-          if (cand.role !== 'tool') break;
-          if (cand.tool_call_id) pairedToolResults.set(cand.tool_call_id, cand);
-        }
-      }
-    }
+    const pairedToolResults = resultsByMessage.get(msg.id);
 
     return (
       <div key={msg.id} data-branch-message={msg.id} className="group w-full py-1">
@@ -608,7 +612,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
         })()}
 
         {toolCalls.map((tc) => {
-          const resultMsg = pairedToolResults.get(tc.id);
+          const resultMsg = pairedToolResults?.get(tc.id);
+          if (!resultMsg && (isRunning || waitingForRetry)) return null;
           const stopped = stoppedRetry(resultMsg?.content);
           if (tc.name === 'run_shell' && !stopped) {
             const cmd = String(tc.arguments?.command ?? '');
@@ -634,9 +639,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           return (
             <CollapsibleToolRow
               key={tc.id}
+              callId={tc.id}
               title={getToolHumanLabel(tc.name)}
               target={tc.name === 'run_shell' ? String(tc.arguments?.command ?? '') : summarizeToolTarget(tc)}
-              running={!resultMsg && isRunning}
               skipped={Boolean(stopped)}
               ok={Boolean(resultMsg) && isOkToolOutput(resultMsg?.content)}
               argsJson={tc.rawArguments || JSON.stringify(tc.arguments, null, 2)}
@@ -786,15 +791,17 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           visibleMessages.map((msg) => renderMessageItem(msg))
         )}
 
-        {(isRunning ||
+        {((isRunning && !waitingForRetry) ||
           sessionLive.text ||
           sessionLive.thinking ||
-          sessionLive.tools.length > 0) && (
+          liveTools.length > 0) && (
           <div data-branch-message="live" className="w-full py-1 space-y-2.5">
-            <div className="flex items-center gap-2 text-[11px] text-[var(--accent)]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
-              <span className="font-medium">{t.chat.generating}</span>
-            </div>
+            {isRunning && !waitingForRetry && (
+              <div className="flex items-center gap-2 text-[11px] text-[var(--accent)]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+                <span className="font-medium">{t.chat.generating}</span>
+              </div>
+            )}
             {sessionLive.thinking && (
               <details className="text-xs text-[var(--fg-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl p-3">
                 <summary className="cursor-pointer font-medium">{t.chat.thinkingProcess}</summary>
@@ -803,7 +810,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 </div>
               </details>
             )}
-            {sessionLive.tools.map((tl) =>
+            {liveTools.map((tl) =>
               tl.name === 'run_shell' ? (
                 <CommandBlock
                   key={tl.toolCallId}
@@ -816,6 +823,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               ) : (
                 <CollapsibleToolRow
                   key={tl.toolCallId}
+                  callId={tl.toolCallId}
                   title={getToolHumanLabel(tl.name)}
                   target={summarizeToolTarget(tl)}
                   running={tl.running}
@@ -825,7 +833,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 />
               ),
             )}
-            <MemoMarkdown content={sessionLive.text} streaming={isRunning} />
+            {sessionLive.text && <MemoMarkdown content={sessionLive.text} streaming={isRunning && !waitingForRetry} />}
           </div>
         )}
 

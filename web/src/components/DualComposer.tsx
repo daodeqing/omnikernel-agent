@@ -34,6 +34,7 @@ import { useI18n } from '../lib/i18n';
 import type { SideQuestion } from '../hooks/useSessionStream';
 
 export interface ComposerPreferences {
+  waitingForRetry: boolean;
   modifiedEnter: boolean;
   skills: SkillIndexEntry[];
   skillsEnabled: boolean;
@@ -127,6 +128,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   sessionId,
   spaceId,
   compact = false,
+  waitingForRetry,
   modifiedEnter,
   skills,
   skillsEnabled,
@@ -315,6 +317,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   const sideMode = /^\s*\/btw(?:\s|$)/i.test(value);
   const skillMode = /^\s*\/skill:/i.test(value);
   const keyLabel = modifiedEnter ? (/Mac/.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter') : 'Enter';
+  const approvalHint = locale === 'en' ? 'Waiting for approval · Tab to queue' : '等待确认 · Tab 排队下条';
   const sendLabel = sideMode ? (locale === 'en' ? 'Ask aside' : '侧问') : (isRunning ? t.composer.steer : t.composer.send);
   const slashList = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -927,8 +930,10 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       {isRunning && (
         <div className="mb-2 px-3 py-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5 min-w-0 text-[var(--accent)]">
-            <Zap className="w-3.5 h-3.5 shrink-0 animate-pulse" strokeWidth={1.5} />
-            <span className="truncate">{t.composer.runningHint.replace('Enter', keyLabel)}</span>
+            {waitingForRetry
+              ? <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+              : <Zap className="w-3.5 h-3.5 shrink-0 animate-pulse" strokeWidth={1.5} />}
+            <span className="truncate">{waitingForRetry ? approvalHint : t.composer.runningHint.replace('Enter', keyLabel)}</span>
           </div>
           <button
             type="button"
@@ -982,7 +987,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           }}
           rows={compact ? 2 : 3}
           disabled={disabled}
-          placeholder={isRunning ? t.composer.placeholderRunning.replace('Enter', keyLabel) : modifiedEnter
+          placeholder={waitingForRetry ? (locale === 'en' ? 'Write the next message…' : '输入下一条消息…')
+            : isRunning ? t.composer.placeholderRunning.replace('Enter', keyLabel) : modifiedEnter
             ? (locale === 'en' ? `Ask anything · ${keyLabel} to send · / for commands` : `输入问题，${keyLabel} 发送，/ 查看命令`) : t.composer.placeholderIdle}
           className={`w-full ${
             compact ? 'px-3 pt-2 pb-1.5 text-[13px]' : 'px-4 pt-3 pb-2 text-[14px]'

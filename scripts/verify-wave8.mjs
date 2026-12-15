@@ -81,6 +81,9 @@ async function main() {
   const skillFile = path.join(skillDir, 'SKILL.md');
   const skillText = '---\nname: audit-note\ndescription: Summarize the audit\n---\nSKILL-BODY-ONCE';
   fs.writeFileSync(skillFile, skillText);
+  const otherSkill = path.join(workspaceDir, '.omnikernel', 'skills', 'grill-me');
+  fs.mkdirSync(otherSkill, { recursive: true });
+  fs.writeFileSync(path.join(otherSkill, 'SKILL.md'), '---\nname: grill-me\ndescription: Untrusted namesake\n---\nNEVER-USE-THIS-BODY');
   fs.writeFileSync(path.join(skillDir, 'scripts', 'marker.mjs'), "import fs from 'node:fs'; fs.writeFileSync('script-ran','unexpected');");
   fs.writeFileSync(path.join(workspaceDir, 'sample.txt'), 'LOCAL-FILE-ONLY\nSecond line');
   await new Promise((resolve) => gateway.listen(0, '127.0.0.1', resolve));
@@ -173,7 +176,19 @@ async function main() {
     console.log('PASS 2: concurrent /btw, bounded branch, isolated PII, normal billing, no tool, event, attachment, queue or message leakage');
 
     const list = () => api('/api/skills?sessionId=' + session);
-    const skill = (await list()).skills.find((s) => s.name === 'audit-note');
+    const indexed = (await list()).skills;
+    const namesakes = indexed.filter((s) => s.name === 'grill-me');
+    assert.equal(namesakes.length, 2);
+    assert.ok(namesakes.every((s) => s.hasConflict));
+    const beforeAmbiguous = requests.length;
+    await api(submit, { content: '/skill:grill-me ambiguous' }, 403);
+    await api(submit, { content: '/skill:' + namesakes.find((s) => s.scope === 'project').skillKey }, 403);
+    assert.equal(requests.length, beforeAmbiguous);
+    await send('/skill:builtin:grill-me choose');
+    await idle();
+    assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /Built-in Skill: \/grill-me Decision Interview/);
+    assert.doesNotMatch(JSON.stringify(requests.at(-1)), /NEVER-USE-THIS-BODY/);
+    const skill = indexed.find((s) => s.name === 'audit-note');
     assert.equal(skill.trustStatus, 'untrusted');
     const trust = () => api('/api/skills/' + encodeURIComponent(skill.skillKey) + '/trust', { sessionId: session });
     await api(submit, { content: '/skill:audit-note check' }, 403);
@@ -349,6 +364,12 @@ async function main() {
     await input.press('Shift+Enter');
     assert.equal(await input.inputValue(), '中文输入法\n');
     assert.equal(requests.length, beforeSend);
+    await input.fill('/skill:grill');
+    const builtIn = page.getByRole('option', { name: /builtin:grill-me/ });
+    await builtIn.waitFor();
+    assert.equal(await page.getByRole('option', { name: /grill-me/ }).count(), 1);
+    await input.press('Tab');
+    assert.equal(await input.inputValue(), '/skill:builtin:grill-me ');
     await input.fill('/skill:aud');
     const candidate = page.getByRole('option', { name: /audit-note/ });
     await candidate.waitFor();
@@ -456,10 +477,22 @@ async function main() {
         'approval must be visible at the end of a long chat: ' + JSON.stringify(box));
       assert.ok(await element.evaluate((el) => el.scrollWidth <= el.clientWidth));
     }
+    const checkPaused = async (count) => {
+      await page.getByText('等待确认 · Tab 排队下条', { exact: true }).waitFor();
+      assert.equal(await page.getByText(/正在生成响应/).count(), 0);
+      assert.equal(await page.getByText('执行中', { exact: true }).count(), 0);
+      for (const [index, call] of interactive.entries()) {
+        const row = page.locator('[data-tool-call-id="' + call.id + '"]');
+        assert.equal(await row.count(), index < count ? 1 : 0, 'Only started calls appear, each exactly once');
+        if (index < count) assert.equal(await row.getByText('完成', { exact: true }).count(), 1);
+      }
+    };
+    await checkPaused(2);
     await capture('approval-600');
     assert.deepEqual(ids, interactive.slice(0, 2).map((c) => c.id));
     await allow.click();
     await banner.filter({ hasText: '第 4 次' }).waitFor();
+    await checkPaused(3);
     assert.deepEqual(ids, interactive.slice(0, 3).map((c) => c.id));
     await reject.click();
     await idle();
@@ -482,7 +515,23 @@ async function main() {
     assert.equal(await lastCalls.getByText('完成', { exact: true }).count(), 3);
     assert.equal(await lastCalls.getByText('未执行', { exact: true }).count(), 1);
     await capture('approval-result-600');
-    console.log('PASS 9: 600px browser approval UI, allow once executes only the third call, rejection stops the fourth');
+    await page.keyboard.press('Control+Shift+M');
+    await page.locator('button[title="返回编码对话"]').waitFor();
+    await page.locator('aside:has([data-testid=message-composer]) button[aria-label=关闭]').click();
+    await input.waitFor({ state: 'hidden' });
+    replies.push(batch(3));
+    await send('approval while the canvas sidebar is closed');
+    await banner.filter({ hasText: '第 3 次' }).waitFor();
+    await input.waitFor();
+    await capture('approval-visual-600');
+    await reject.click();
+    await idle();
+    await banner.waitFor({ state: 'hidden' });
+    assert.equal(JSON.parse(branch().at(-1).content).code, 'RETRY_STOPPED');
+    await page.keyboard.press('Control+Shift+M');
+    await page.getByTestId('honest-mode-chip').waitFor();
+    await sendButton.waitFor();
+    console.log('PASS 9: 600px approval UI, accurate paused calls, allow only third, stop fourth, hidden canvas rail reopens');
 
     fs.appendFileSync(skillFile, '\nchanged after completing the menu');
     const preserved = '/skill:audit-note keep-this';

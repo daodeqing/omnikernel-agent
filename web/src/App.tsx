@@ -158,6 +158,11 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     [boot.approvals, boot.activeSessionId],
   );
 
+  const pendingRetryId = sessionApprovals.find((a) => a.status === 'pending' && a.action === 'repeat_tool')?.id;
+  useEffect(() => {
+    if (pendingRetryId && uiMode === 'visual') setVisualRailOpen(true);
+  }, [pendingRetryId, uiMode]);
+
   const handleDecideApproval: ApprovalBannerProps['onDecide'] = async (id, decision, note) => {
     await api.decideApproval(id, decision, note);
     await boot.refreshBootstrap();
@@ -541,6 +546,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     );
 
   const composerPreferences = {
+    waitingForRetry: Boolean(pendingRetryId),
     modifiedEnter,
     skillsEnabled: Boolean(boot.genes.find((g) => g.id === 'skills_registry')?.enabled),
     skills: stream.skillsList,
@@ -1059,6 +1065,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   activeSessionId={boot.activeSessionId}
                   sessionLive={stream.sessionLive}
                   isRunning={stream.isRunning}
+                  waitingForRetry={Boolean(pendingRetryId)}
                   bootstrapReady={boot.bootstrapReady}
                   availableModels={boot.availableModels}
                   localPlaygroundEnabled={Boolean(boot.settings.localPlaygroundEnabled)}
