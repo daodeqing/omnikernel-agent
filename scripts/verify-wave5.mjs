@@ -186,6 +186,7 @@ async function runVerification() {
     assert.equal(sendZh.status, 200);
     const zhOut = await waitForPtyText(baseUrl, token, ptyId, (txt) => txt.includes(zhMarker));
     assert.ok(zhOut.combined.includes(zhMarker));
+    logPass('PTY emitted the expected Chinese marker');
 
     // Real resize & verify via stty size
     const resizeRes = await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/resize`, {
@@ -205,6 +206,8 @@ async function runVerification() {
       });
       await waitForPtyText(baseUrl, token, ptyId, (txt) => /34\s+118/.test(txt));
     }
+
+    logPass('PTY resize verified');
 
     // Real Ctrl+C interrupts a blocking sleep 15
     const ctrlCStart = Date.now();
@@ -800,6 +803,9 @@ process.stdout.write('本地离线转写测试 file_01.ts\\n');
     logPass('Voice input (Web Speech, local whisper.cpp process & OpenAI STT) draft-only & zero-audio-residue verified');
 
     console.log('\nALL WAVE 5 VERIFICATION GATES PASSED!');
+  } catch (err) {
+    console.error('Wave 5 failed before teardown:', err);
+    throw err;
   } finally {
     if (mockSttServer) {
       await new Promise((resolve) => mockSttServer.close(resolve));
@@ -810,7 +816,7 @@ process.stdout.write('本地离线转写测试 file_01.ts\\n');
     if (daemon2) {
       await daemon2.stop().catch(() => {});
     }
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    await fs.promises.rm(tempRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
   }
 }
 

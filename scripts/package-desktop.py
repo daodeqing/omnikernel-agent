@@ -7,7 +7,9 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tarfile
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -112,13 +114,49 @@ def installers() -> list[Path]:
     return outputs
 
 
+def inspect_installers(packages: list[Path]) -> None:
+    """Read installer payloads independently of Tauri's build directory."""
+    files = payload()
+    for package in packages:
+        if package.suffix not in (".exe", ".msi", ".AppImage", ".deb"):
+            continue  # Arch contents are checked by makepkg and bsdtar.
+        with tempfile.TemporaryDirectory(prefix="omni-installer-") as directory:
+            target = Path(directory)
+            if package.suffix == ".exe":
+                command = ["7z", "x", "-y", "-o" + directory, str(package)]
+            elif package.suffix == ".msi":
+                # Administrative extraction does not install or register the app.
+                command = ["msiexec.exe", "/a", str(package), "/qn", "TARGETDIR=" + directory]
+            elif package.suffix == ".deb":
+                command = ["dpkg-deb", "-x", str(package), directory]
+            else:
+                command = [str(package), "--appimage-extract"]
+            subprocess.run(command, cwd=directory, check=True, timeout=120, stdout=subprocess.DEVNULL)
+            for name, source in files.items():
+                if name == "LICENSE":
+                    continue
+                candidates = [item for item in target.rglob(Path(name).name)
+                              if item.is_file() and item.as_posix().endswith("/" + name)]
+                if not candidates:
+                    raise ValueError(f"Missing {name} in {package.name}")
+                # AppImage may patch ELF runtime paths during bundling.
+                if package.suffix == ".AppImage" and name.startswith("omnikernel-"):
+                    if not any(item.stat().st_mode & 0o111 for item in candidates):
+                        raise ValueError(f"Not executable in AppImage: {name}")
+                elif not any(file_hash(item) == file_hash(source) for item in candidates):
+                    raise ValueError(f"Unexpected {name} in {package.name}")
+            print("Verified extracted installer payload", package.name)
+
+
 if __name__ == "__main__":
     args = argparse.ArgumentParser()
     args.add_argument("--portable-only", action="store_true", help="For local Tauri --no-bundle checks")
     options = args.parse_args()
     archives = [portable()]
     if not options.portable_only:
-        archives.extend(installers())
-    sums = "".join(f"{file_hash(p)}  {p.name}\n" for p in archives)
-    (BUNDLE / "SHA256SUMS.txt").write_text(sums, encoding="utf-8")
+        packages = installers()
+        inspect_installers(packages)
+        archives.extend(packages)
+    sums = "".join(f"{file_hash(p)}  {p.relative_to(BUNDLE).as_posix()}\n" for p in archives)
+    (BUNDLE / "SHA256SUMS.txt").write_text(sums, encoding="utf-8", newline="\n")
     print(sums, end="")

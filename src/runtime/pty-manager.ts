@@ -1110,31 +1110,28 @@ export class PtyManager {
     const proc = this.active.get(ptyId);
     if (proc) {
       this.clearPendingAgentQueue(proc, 'PTY_CLOSED', 'PTY session closed');
-      if (proc.backend !== 'controlled_pipe') {
-        try {
-          this.writeHelperFrame(proc, { type: 'close' });
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        proc.child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
       await new Promise<void>((resolve) => {
+        if (proc.child.exitCode !== null || proc.child.signalCode !== null) return resolve();
         const timer = setTimeout(() => {
           try {
             proc.child.kill('SIGKILL');
           } catch {
-            // ignore
+            // Already exited.
           }
           resolve();
-        }, 400);
+        }, 1500);
         proc.child.once('exit', () => {
           clearTimeout(timer);
           resolve();
         });
+        // The helper must close its PTY before exiting. Terminating it as
+        // soon as we send "close" can strand the shell in its working folder.
+        if (proc.backend === 'controlled_pipe') {
+          proc.child.kill('SIGTERM');
+        } else {
+          this.writeHelperFrame(proc, { type: 'close' });
+          proc.child.stdin?.end();
+        }
       });
       this.active.delete(ptyId);
     }

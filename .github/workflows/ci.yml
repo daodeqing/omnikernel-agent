@@ -88,6 +88,7 @@ jobs:
           node --check scripts/launcher.mjs
           node --check scripts/prepare-sidecar.mjs
           node --check scripts/verify-standalone-app.mjs
+          node --check scripts/verify-windows-desktop.mjs
 
       - name: Typecheck
         shell: bash

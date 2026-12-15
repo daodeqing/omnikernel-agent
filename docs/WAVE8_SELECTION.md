@@ -27,5 +27,5 @@
 
 - `scripts/verify-wave8.mjs` 用真实 Daemon、SQLite、文件系统、审批和 Chromium。回环模型接口控制流式时序及工具参数，用于检查请求内容和实际副作用，不代表任何云模型的准确率。
 - `ci.yml` 在 Ubuntu、Windows 分别执行类型检查、前后端构建、配套程序验证、Phase 1–3、Wave 1–8 和原有浏览器回归。原体积门限保持 1.5 MiB。浏览器测试的示例界面截图可在对应 CI 的 `wave8-ui-*` 中查看，保留 14 天。
-- `release-desktop.yml` 从指定分支构建。Windows 提供 NSIS、MSI、ZIP，Linux 提供 AppImage、DEB、Arch 包及 TAR.GZ。校验便携包内每个文件并为下载产物生成 SHA-256。分支工作流不会自动合并或发布版本标签。
+- `release-desktop.yml` 从指定分支构建。Windows 提供 NSIS、MSI、ZIP，Linux 提供 AppImage、DEB、Arch 包及 TAR.GZ。校验便携包内每个文件，解开安装包检查运行时与网页资源，并为下载产物生成 SHA-256。Windows 从便携 ZIP 实际启动 Tauri，在 WebView2 里检查发送设置、搜索和临时侧问。分支工作流不会自动合并或发布版本标签。
 - 云端测试结果以对应提交的 Actions 记录为准。浏览器键盘事件不能替代真实 macOS 设备或实体输入法验证，安装包生成也不代表每款操作系统均已实机安装。

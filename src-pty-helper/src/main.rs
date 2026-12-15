@@ -173,6 +173,12 @@ fn main() {
                     cmd.cwd(dir);
                 }
                 cmd.env("TERM", "xterm-256color");
+                // portable-pty refreshes PATH from the Windows registry. Keep
+                // tools available in the actual launcher's session as well.
+                #[cfg(windows)]
+                if let Some(path) = std::env::var_os("PATH") {
+                    cmd.env("PATH", path);
+                }
                 for key in [
                     "OMNIKERNEL_PTY_HANDSHAKE",
                     "OMNIKERNEL_DAEMON_TOKEN",
