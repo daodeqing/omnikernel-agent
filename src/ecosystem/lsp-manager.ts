@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { LspDiagnostic, LspStatus } from '../types.js';
+import type { LspDiagnostic, LspStatus, RepoSymbolEntry } from '../types.js';
 
 const DEFAULT_IDLE_SLEEP_MS = 180_000; // 3 minutes
 
@@ -501,6 +501,134 @@ function processFrames() {
           error: { code: -32000, message: err && err.message ? err.message : String(err) },
         });
       }
+    } else if (msg.method === 'omnikernel/workspaceSymbols') {
+      try {
+        const p = msg.params || {};
+        const workspaceDir = path.resolve(p.workspaceDir || process.cwd());
+        const relFiles = Array.isArray(p.relFiles) ? p.relFiles : [];
+        const overlays = (p.unsavedOverlays && typeof p.unsavedOverlays === 'object') ? p.unsavedOverlays : {};
+        if (!tsMod) {
+          sendFrame({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { ok: false, symbols: [], memoryMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(2)) },
+          });
+        } else {
+          const defs = [];
+          const fileIdTokens = new Map();
+          for (const rel of relFiles) {
+            if (!/\\.(?:ts|tsx|js|jsx|mjs|cjs)$/i.test(rel)) continue;
+            const full = path.join(workspaceDir, rel);
+            const isOverlay = Object.prototype.hasOwnProperty.call(overlays, rel);
+            let text = '';
+            if (isOverlay) {
+              text = String(overlays[rel] || '');
+            } else {
+              try {
+                if (!fs.existsSync(full) || fs.statSync(full).size > 512 * 1024) continue;
+                text = fs.readFileSync(full, 'utf8');
+              } catch {
+                continue;
+              }
+            }
+            const sf = tsMod.createSourceFile(rel, text, tsMod.ScriptTarget.Latest, true);
+            const lines = text.split(/\\r?\\n/);
+            const idsInFile = new Map();
+            const isExported = (node) => {
+              const mods = tsMod.canHaveModifiers && tsMod.canHaveModifiers(node) ? tsMod.getModifiers(node) : node.modifiers;
+              return Boolean(mods && mods.some((m) => m.kind === tsMod.SyntaxKind.ExportKeyword));
+            };
+            const addSym = (node, name, kind, container) => {
+              if (!name) return;
+              const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+              const lineNum = pos.line + 1;
+              const colNum = pos.character + 1;
+              const sig = String(lines[pos.line] || '').trim().slice(0, 120);
+              defs.push({
+                symbolId: rel + ':' + lineNum + ':' + (container ? container + '.' : '') + name,
+                name,
+                disambiguatedLabel: (container ? container + '.' : '') + name + ' (' + rel + ':' + lineNum + ')',
+                kind,
+                filePath: rel,
+                line: lineNum,
+                column: colNum,
+                ...(container ? { container } : {}),
+                signature: sig,
+                exported: isExported(node) || Boolean(container),
+                unsavedOverlay: isOverlay,
+                referenceCount: 0,
+                referencedByFiles: [],
+                score: 0,
+              });
+            };
+            const visit = (node, container) => {
+              if (tsMod.isIdentifier(node)) {
+                const nm = node.text;
+                idsInFile.set(nm, (idsInFile.get(nm) || 0) + 1);
+              }
+              if (tsMod.isFunctionDeclaration(node) && node.name) {
+                addSym(node, node.name.text, 'function', container);
+              } else if (tsMod.isClassDeclaration(node) && node.name) {
+                addSym(node, node.name.text, 'class', container);
+                tsMod.forEachChild(node, (child) => {
+                  if (tsMod.isMethodDeclaration(child) && child.name && tsMod.isIdentifier(child.name)) {
+                    addSym(child, child.name.text, 'method', node.name.text);
+                  }
+                });
+                return;
+              } else if (tsMod.isInterfaceDeclaration(node) && node.name) {
+                addSym(node, node.name.text, 'interface', container);
+              } else if (tsMod.isTypeAliasDeclaration(node) && node.name) {
+                addSym(node, node.name.text, 'type', container);
+              } else if (tsMod.isEnumDeclaration(node) && node.name) {
+                addSym(node, node.name.text, 'enum', container);
+              } else if (tsMod.isVariableStatement(node) && isExported(node)) {
+                for (const decl of node.declarationList.declarations) {
+                  if (tsMod.isIdentifier(decl.name)) {
+                    addSym(node, decl.name.text, 'const', container);
+                  }
+                }
+              }
+              tsMod.forEachChild(node, (child) => visit(child, container));
+            };
+            visit(sf, undefined);
+            fileIdTokens.set(rel, idsInFile);
+          }
+
+          // Cross-file reference counting for graph ranking
+          for (const d of defs) {
+            let refCount = 0;
+            const refFiles = [];
+            for (const [fRel, idMap] of fileIdTokens.entries()) {
+              const cnt = idMap.get(d.name) || 0;
+              if (fRel === d.filePath) {
+                if (cnt > 1) refCount += (cnt - 1);
+              } else if (cnt > 0) {
+                refCount += cnt;
+                refFiles.push(fRel);
+              }
+            }
+            d.referenceCount = refCount;
+            d.referencedByFiles = refFiles.slice(0, 10);
+          }
+
+          sendFrame({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              ok: true,
+              symbols: defs,
+              memoryMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(2)),
+            },
+          });
+        }
+      } catch (err) {
+        sendFrame({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32000, message: err && err.message ? err.message : String(err) },
+        });
+      }
     } else if (msg.method === 'shutdown') {
       sendFrame({ jsonrpc: '2.0', id: msg.id, result: null });
     } else if (msg.method === 'exit') {
@@ -823,6 +951,38 @@ export class LspManager {
       return {
         diagnostics,
         formatted,
+        status: this.getStatus(),
+      };
+    } finally {
+      this.inFlightCount = Math.max(0, this.inFlightCount - 1);
+      if (this.inFlightCount === 0 && this.state === 'ready') {
+        this.resetIdleTimer();
+      }
+    }
+  }
+
+  async extractWorkspaceSymbols(
+    workspaceDir: string,
+    options: { relFiles: string[]; unsavedOverlays?: Record<string, string> },
+  ): Promise<{ ok: boolean; symbols: RepoSymbolEntry[]; status: LspStatus }> {
+    const resolvedWorkspace = path.resolve(workspaceDir || this.defaultWorkspaceDir);
+    this.inFlightCount += 1;
+    this.clearIdleTimer();
+    try {
+      await this.ensureAwake(resolvedWorkspace);
+      this.lastUsedAt = Date.now();
+      const response = (await this.sendRpc('omnikernel/workspaceSymbols', {
+        workspaceDir: resolvedWorkspace,
+        relFiles: options.relFiles,
+        unsavedOverlays: options.unsavedOverlays ?? {},
+      })) as { ok?: boolean; symbols?: RepoSymbolEntry[]; memoryMb?: number };
+      this.lastUsedAt = Date.now();
+      if (typeof response?.memoryMb === 'number') {
+        this.memoryMb = response.memoryMb;
+      }
+      return {
+        ok: response?.ok === true,
+        symbols: Array.isArray(response?.symbols) ? response.symbols : [],
         status: this.getStatus(),
       };
     } finally {

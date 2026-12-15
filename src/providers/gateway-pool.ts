@@ -292,6 +292,14 @@ export class GatewayPool {
       models: Array.isArray(ep.models) ? [...ep.models] : [],
       ...(typeof ep.latencyMs === 'number' ? { latencyMs: ep.latencyMs } : {}),
       ...(ep.lastError ? { lastError: ep.lastError } : {}),
+      ...(ep.ttlProvider === 'lmstudio' || ep.ttlProvider === 'ollama' || ep.ttlProvider === 'none'
+        ? { ttlProvider: ep.ttlProvider }
+        : {}),
+      ...(typeof ep.defaultTtlSeconds === 'number' &&
+      Number.isFinite(ep.defaultTtlSeconds) &&
+      ep.defaultTtlSeconds >= 0
+        ? { defaultTtlSeconds: Math.round(ep.defaultTtlSeconds) }
+        : {}),
     }));
     this.db.setSetting(GATEWAYS_KV_KEY, normalized);
     return normalized;

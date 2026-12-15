@@ -352,6 +352,30 @@ const DEFAULT_GENES: GeneDefinition[] = [
     lazy: true,
     tokenCost: 0,
   },
+  {
+    id: 'repo_map',
+    name: '仓库符号地图',
+    description: '优先复用按需 LSP 提取工作区符号定义、签名与引用排序，LSP 关闭时诚实降级为纯正则符号路径列表（零冷启动开销）。',
+    sourceClient: 'builtin',
+    category: 'ecosystem',
+    kind: 'tool',
+    enabled: true,
+    lazy: true,
+    tokenCost: 0,
+    tools: ['get_repo_map'],
+  },
+  {
+    id: 'local_model_lifecycle',
+    name: '本地模型驻留与空闲回收',
+    description: '针对明确支持驻留控制的本地网关展示加载/就绪/等待队列与 TTL 状态，严格仅回收本客户端发起加载的实例，绝不卸载外部实例。',
+    sourceClient: 'builtin',
+    category: 'routing',
+    kind: 'tool',
+    enabled: true,
+    lazy: true,
+    tokenCost: 0,
+    tools: ['local_model_status', 'local_model_evict'],
+  },
 ];
 
 export class GeneCatalog {

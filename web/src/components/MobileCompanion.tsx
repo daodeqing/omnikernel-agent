@@ -130,6 +130,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
     locale === 'en'
       ? [
           '### Available Commands',
+          '- `/honest [on|off|status|<question>]` — Strict honesty mode (alias `/strict`): surface blockers/missing facts upfront without fabrication',
           `- \`/plan <goal>\` — ${t.composer.slashPlanDesc}`,
           `- \`/fork [name]\` — ${t.composer.slashForkDesc}`,
           `- \`/review\` — ${t.composer.slashReviewDesc}`,
@@ -139,6 +140,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
         ].join('\n')
       : [
           '### 可用快捷命令',
+          '- `/honest [on|off|status|<问题>]` — 严格求真模式（别名 `/strict`）：遇做不到或查不到立即在顶部反馈阻塞与缺失项',
           `- \`/plan <目标>\` — ${t.composer.slashPlanDesc}`,
           `- \`/fork [分支名]\` — ${t.composer.slashForkDesc}`,
           `- \`/review\` — ${t.composer.slashReviewDesc}`,

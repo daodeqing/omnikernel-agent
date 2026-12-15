@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  Cpu,
   FlaskConical,
   GitFork,
   Plus,
@@ -13,6 +14,7 @@ import {
   Server,
   Settings,
   ShieldCheck,
+  Sliders,
   Trash2,
   X,
   Zap,
@@ -20,12 +22,18 @@ import {
 import type {
   AppLocale,
   AppSettings,
+  DocumentParserConfig,
   GatewayEndpoint,
   GatewayProtocol,
+  GeneDefinition,
+  LocalModelLifecycleStatus,
   ModelRole,
   ModelRoutingConfig,
   PermissionMode,
   ThemeMode,
+  VoiceInputConfig,
+  VoiceProviderMode,
+  WebSearchConfig,
 } from '../../../src/types';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
@@ -33,7 +41,9 @@ import { useI18n } from '../lib/i18n';
 export interface GatewaySettingsProps {
   open: boolean;
   settings: AppSettings;
+  genes?: GeneDefinition[];
   probedModels: string[];
+  onToggleGene?: (id: string, enabled: boolean) => Promise<void>;
   onProbeModels: () => Promise<{ endpoints: GatewayEndpoint[]; models: string[] }>;
   onDiscoverGateways?: () => Promise<{
     endpoints: GatewayEndpoint[];
@@ -50,13 +60,47 @@ export interface GatewaySettingsProps {
   onClose: () => void;
 }
 
-type SettingsTab = 'providers' | 'routing' | 'safety' | 'diagnostics';
+type SettingsTab = 'providers' | 'routing' | 'capabilities' | 'safety' | 'diagnostics';
 type LogLevelFilter = 'ALL' | 'INFO' | 'WARN' | 'ERROR';
+
+const DEFAULT_DOC_PARSER: DocumentParserConfig = {
+  mode: 'none',
+  mcpServerId: '',
+  mcpToolName: '',
+  cliCommand: '',
+  pinnedVersion: '',
+  pinnedSha256: '',
+  conversionMode: 'local',
+};
+
+const DEFAULT_WEB_SEARCH: WebSearchConfig = {
+  mode: 'none',
+  searxngUrl: '',
+  mcpServerId: '',
+  mcpToolName: '',
+  defaultAllowedDomains: [],
+  authorizedLocalTestOrigins: [],
+  maxFetchBytes: 1_500_000,
+  fetchTimeoutMs: 12_000,
+  maxRedirects: 5,
+};
+
+const DEFAULT_VOICE_CFG: VoiceInputConfig = {
+  provider: 'web_speech',
+  language: 'zh-CN',
+  whisperBinaryPath: '',
+  whisperModelPath: '',
+  sttGatewayId: '',
+  sttModelId: 'whisper-1',
+  autoSend: false,
+};
 
 export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   open,
   settings,
+  genes = [],
   probedModels,
+  onToggleGene,
   onProbeModels,
   onDiscoverGateways,
   onTogglePlayground,
@@ -68,6 +112,10 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [gateways, setGateways] = useState<GatewayEndpoint[]>(settings.gateways);
   const [routing, setRouting] = useState<ModelRoutingConfig>(settings.modelRouting);
   const [dailyBudgetUsd, setDailyBudgetUsd] = useState<number>(settings.dailyBudgetUsd);
+  const [strictBudget, setStrictBudget] = useState<boolean>(Boolean(settings.strictBudget));
+  const [defaultStrictHonesty, setDefaultStrictHonesty] = useState<boolean>(
+    Boolean(settings.defaultStrictHonesty),
+  );
   const [defaultPermissionMode, setDefaultPermissionMode] = useState<PermissionMode>(
     settings.defaultPermissionMode,
   );
@@ -87,7 +135,69 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [logQuery, setLogQuery] = useState('');
   const [logsCopied, setLogsCopied] = useState(false);
 
+  // Wave 6: Local Model Residency & TTL status
+  const [localModelsStatus, setLocalModelsStatus] = useState<LocalModelLifecycleStatus | null>(
+    null,
+  );
+  const [localModelsBusy, setLocalModelsBusy] = useState(false);
+  const [ttlDrafts, setTtlDrafts] = useState<Record<string, string>>({});
+
+  // Wave 6: Unified Capabilities & Sources state
+  const [docParserConfig, setDocParserConfig] = useState<DocumentParserConfig>(DEFAULT_DOC_PARSER);
+  const [webSearchConfig, setWebSearchConfig] = useState<WebSearchConfig>(DEFAULT_WEB_SEARCH);
+  const [allowedDomainsText, setAllowedDomainsText] = useState('');
+  const [voiceConfig, setVoiceConfig] = useState<VoiceInputConfig>(DEFAULT_VOICE_CFG);
+  const [voiceEnabledDraft, setVoiceEnabledDraft] = useState<boolean>(
+    Boolean(genes.find((g) => g.id === 'voice_input')?.enabled),
+  );
+  const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
+
   const prevOpenRef = useRef(false);
+
+  const loadLocalModels = async () => {
+    setLocalModelsBusy(true);
+    try {
+      const status = await api.getLocalModelsStatus();
+      setLocalModelsStatus(status);
+      const nextDrafts: Record<string, string> = {};
+      for (const gw of status.supportedGateways) {
+        for (const inst of gw.instances) {
+          nextDrafts[`${gw.gatewayId}::${inst.modelId}`] = String(
+            inst.ttlSeconds ?? gw.defaultTtlSeconds ?? 3600,
+          );
+        }
+      }
+      setTtlDrafts(nextDrafts);
+    } catch {
+      setLocalModelsStatus(null);
+    } finally {
+      setLocalModelsBusy(false);
+    }
+  };
+
+  const loadCapabilities = async () => {
+    try {
+      const [docRes, webRes, voiceRes] = await Promise.all([
+        api.getDocumentParserConfig().catch(() => null),
+        api.getWebSearchConfig().catch(() => null),
+        api.getVoiceStatus().catch(() => null),
+      ]);
+      if (docRes?.config) {
+        setDocParserConfig({ ...DEFAULT_DOC_PARSER, ...docRes.config });
+      }
+      if (webRes?.config) {
+        setWebSearchConfig({ ...DEFAULT_WEB_SEARCH, ...webRes.config });
+        setAllowedDomainsText((webRes.config.defaultAllowedDomains ?? []).join(', '));
+      }
+      if (voiceRes) {
+        setVoiceConfig({ ...DEFAULT_VOICE_CFG, ...voiceRes.config });
+        setVoiceEnabledDraft(Boolean(voiceRes.enabled));
+      }
+      setCapabilitiesLoaded(true);
+    } catch {
+      setCapabilitiesLoaded(true);
+    }
+  };
 
   // Sync props ONLY on open transition for activeTab so background settings updates NEVER hijack selected tab
   useEffect(() => {
@@ -99,10 +209,15 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       setActiveTab('providers');
       setProbeError(null);
       setProbeNotice(null);
+      setCapabilitiesLoaded(false);
+      void loadLocalModels();
+      void loadCapabilities();
     }
     setGateways(settings.gateways);
     setRouting(settings.modelRouting);
     setDailyBudgetUsd(settings.dailyBudgetUsd);
+    setStrictBudget(Boolean(settings.strictBudget));
+    setDefaultStrictHonesty(Boolean(settings.defaultStrictHonesty));
     setDefaultPermissionMode(settings.defaultPermissionMode);
     setPiiRedaction(settings.piiRedaction);
     setThemeMode(settings.themeMode);
@@ -134,6 +249,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         protocol: 'openai',
         apiKeys: ['sk-key'],
         enabled: true,
+        ttlProvider: 'none',
       },
     ]);
   };
@@ -159,6 +275,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
           ? `Probe complete: found ${res.models?.length ?? 0} model(s).`
           : `探测完成：发现 ${res.models?.length ?? 0} 个可用模型。`,
       );
+      await loadLocalModels();
     } catch (err) {
       setProbeError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -185,6 +302,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             ? 'No active local model service detected. Add an API key or base URL below.'
             : '未探测到在线的本地模型服务，请在下方填入接口地址或 API 密钥。',
       );
+      await loadLocalModels();
     } catch (err) {
       setProbeError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -216,6 +334,35 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     }
   };
 
+  const handleApplyInstanceTtl = async (gatewayId: string, modelId: string) => {
+    const raw = ttlDrafts[`${gatewayId}::${modelId}`];
+    const ttlSeconds = Number(raw);
+    if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) return;
+    setLocalModelsBusy(true);
+    setProbeError(null);
+    try {
+      await api.setLocalModelTtl({ gatewayId, modelId, ttlSeconds });
+      await loadLocalModels();
+    } catch (err) {
+      setProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLocalModelsBusy(false);
+    }
+  };
+
+  const handleEvictOwnedModel = async (gatewayId: string, modelId: string) => {
+    setLocalModelsBusy(true);
+    setProbeError(null);
+    try {
+      await api.evictLocalModel({ gatewayId, modelId });
+      await loadLocalModels();
+    } catch (err) {
+      setProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLocalModelsBusy(false);
+    }
+  };
+
   const loadLogs = async () => {
     setLogsLoading(true);
     try {
@@ -233,20 +380,62 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     setActiveTab(nextTab);
     if (nextTab === 'diagnostics') {
       void loadLogs();
+    } else if (nextTab === 'providers') {
+      void loadLocalModels();
+    } else if (nextTab === 'capabilities' && !capabilitiesLoaded) {
+      void loadCapabilities();
     }
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setProbeError(null);
     try {
       setLocale(selectedLocale);
+      if (capabilitiesLoaded) {
+        const parsedDomains = allowedDomainsText
+          .split(/[\n,]+/)
+          .map((d) => d.trim())
+          .filter(Boolean);
+        await Promise.all([
+          api.saveDocumentParserConfig({
+            mode: docParserConfig.mode,
+            mcpServerId: docParserConfig.mcpServerId?.trim() || undefined,
+            mcpToolName: docParserConfig.mcpToolName?.trim() || undefined,
+            cliCommand: docParserConfig.cliCommand?.trim() || undefined,
+            pinnedVersion: docParserConfig.pinnedVersion?.trim() || undefined,
+            pinnedSha256: docParserConfig.pinnedSha256?.trim() || undefined,
+          }),
+          api.saveWebSearchConfig({
+            mode: webSearchConfig.mode,
+            searxngUrl: webSearchConfig.searxngUrl?.trim() || undefined,
+            mcpServerId: webSearchConfig.mcpServerId?.trim() || undefined,
+            mcpToolName: webSearchConfig.mcpToolName?.trim() || undefined,
+            defaultAllowedDomains: parsedDomains,
+          }),
+          api.saveVoiceConfig({
+            provider: voiceConfig.provider,
+            language: voiceConfig.language,
+            whisperBinaryPath: voiceConfig.whisperBinaryPath,
+            whisperModelPath: voiceConfig.whisperModelPath,
+            sttGatewayId: voiceConfig.sttGatewayId,
+            sttModelId: voiceConfig.sttModelId,
+          }),
+          onToggleGene
+            ? onToggleGene('voice_input', voiceEnabledDraft)
+            : api.patchGene('voice_input', { enabled: voiceEnabledDraft }).then(() => undefined),
+        ]);
+      }
+
       await onSaveAll({
         gateways,
         routing,
         settings: {
           locale: selectedLocale,
           dailyBudgetUsd: Number(dailyBudgetUsd) || 10,
+          strictBudget,
+          defaultStrictHonesty,
           defaultPermissionMode,
           piiRedaction,
           themeMode,
@@ -254,6 +443,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         },
       });
       onClose();
+    } catch (err) {
+      setProbeError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -273,6 +464,11 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'providers', label: t.settings.tabProviders, icon: <Server className="w-3.5 h-3.5" strokeWidth={1.5} /> },
     { id: 'routing', label: t.settings.tabRoles, icon: <GitFork className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    {
+      id: 'capabilities',
+      label: locale === 'en' ? 'Capabilities & Sources' : '能力与工具源',
+      icon: <Sliders className="w-3.5 h-3.5" strokeWidth={1.5} />,
+    },
     { id: 'safety', label: t.settings.tabSafety, icon: <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.5} /> },
     { id: 'diagnostics', label: t.settings.tabLogs, icon: <ScrollText className="w-3.5 h-3.5" strokeWidth={1.5} /> },
   ];
@@ -501,10 +697,208 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                             className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
                           />
                         </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-subtle)]/50">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
+                            <span>
+                              {locale === 'en' ? 'Local Residency Control:' : '本地模型驻留控制：'}
+                            </span>
+                            <select
+                              value={gw.ttlProvider ?? 'none'}
+                              aria-label={locale === 'en' ? 'Residency control' : '驻留控制'}
+                              onChange={(e) =>
+                                handleUpdateEndpoint(idx, {
+                                  ttlProvider: e.target.value as 'none' | 'lmstudio' | 'ollama',
+                                })
+                              }
+                              className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                            >
+                              <option value="none">
+                                {locale === 'en' ? 'Off (Standard Gateway)' : '关闭（普通网关）'}
+                              </option>
+                              <option value="lmstudio">LM Studio (JIT TTL)</option>
+                              <option value="ollama">Ollama (keep_alive)</option>
+                            </select>
+                          </label>
+                          {(gw.ttlProvider === 'lmstudio' || gw.ttlProvider === 'ollama') && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
+                              <span>{locale === 'en' ? 'Idle TTL (s):' : '空闲回收（秒）：'}</span>
+                              <input
+                                type="number"
+                                min={10}
+                                value={gw.defaultTtlSeconds ?? 3600}
+                                onChange={(e) =>
+                                  handleUpdateEndpoint(idx, {
+                                    defaultTtlSeconds: Math.max(10, Number(e.target.value) || 3600),
+                                  })
+                                }
+                                className="w-24 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] omni-mono tabular-nums text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                              />
+                            </label>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
                 </div>
+
+                {/* Local Model Residency & Idle TTL Panel (ONLY rendered when at least one gateway explicitly declares TTL support) */}
+                {localModelsStatus && localModelsStatus.supportedGateways.length > 0 && (
+                  <div
+                    data-testid="local-models-residency-panel"
+                    className="mt-4 pt-4 border-t border-[var(--border-subtle)] space-y-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Cpu className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+                        <h4 className="font-semibold text-[var(--fg-primary)]">
+                          {locale === 'en'
+                            ? 'Local Model Residency & Idle TTL'
+                            : '本地模型驻留与空闲回收'}
+                        </h4>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={localModelsBusy}
+                        onClick={() => void loadLocalModels()}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${localModelsBusy ? 'animate-spin' : ''}`}
+                          strokeWidth={1.5}
+                        />
+                        <span>{locale === 'en' ? 'Refresh' : '刷新状态'}</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-[var(--fg-muted)]">
+                      {locale === 'en'
+                        ? 'Only instances loaded by this client can be evicted on idle TTL; external client instances are displayed read-only and never unloaded.'
+                        : '仅回收本客户端发起加载的本地实例；其他外部客户端占用的模型以只读方式展示，绝不强行卸载。'}
+                    </p>
+                    <div className="space-y-2.5">
+                      {localModelsStatus.supportedGateways.map((lgw) => (
+                        <div
+                          key={lgw.gatewayId}
+                          className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-medium text-[var(--fg-primary)] truncate">
+                                {lgw.gatewayName}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] omni-mono text-[var(--fg-muted)]">
+                                {lgw.provider}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 text-[11px] tabular-nums">
+                              <span
+                                className={
+                                  lgw.reachable
+                                    ? 'text-[var(--status-ok)]'
+                                    : 'text-[var(--status-warn)]'
+                                }
+                              >
+                                {lgw.reachable
+                                  ? locale === 'en'
+                                    ? 'Online'
+                                    : '在线'
+                                  : locale === 'en'
+                                    ? 'Unreachable'
+                                    : '不可达'}
+                              </span>
+                              <span className="text-[var(--fg-muted)]">
+                                {locale === 'en' ? 'Queue:' : '等待队列：'}
+                                {lgw.instances.reduce((sum, inst) => sum + (inst.waitQueueLength || 0), 0)}
+                              </span>
+                            </div>
+                          </div>
+
+                          {lgw.instances.length === 0 ? (
+                            <div className="text-[11px] text-[var(--fg-muted)]">
+                              {locale === 'en'
+                                ? 'No active model instances loaded.'
+                                : '当前无已加载的模型驻留实例。'}
+                            </div>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {lgw.instances.map((inst) => {
+                                const key = `${lgw.gatewayId}::${inst.modelId}`;
+                                const isOwned = inst.owner === 'omnikernel';
+                                return (
+                                  <div
+                                    key={key}
+                                    className="p-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                                  >
+                                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                      <span className="omni-mono font-medium text-[var(--fg-primary)] truncate">
+                                        {inst.modelId}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[10px] text-[var(--fg-muted)]">
+                                        {inst.state}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                          isOwned
+                                            ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                            : 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
+                                        }`}
+                                      >
+                                        {isOwned
+                                          ? locale === 'en'
+                                            ? 'Owned'
+                                            : '本客户端'
+                                          : locale === 'en'
+                                            ? 'External (read-only)'
+                                            : '外部实例（只读）'}
+                                      </span>
+                                    </div>
+                                    {isOwned && (
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <input
+                                          type="number"
+                                          min={5}
+                                          value={ttlDrafts[key] ?? String(inst.ttlSeconds ?? 3600)}
+                                          onChange={(e) =>
+                                            setTtlDrafts((prev) => ({
+                                              ...prev,
+                                              [key]: e.target.value,
+                                            }))
+                                          }
+                                          aria-label="TTL seconds"
+                                          className="w-20 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono tabular-nums text-[11px]"
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={localModelsBusy}
+                                          onClick={() =>
+                                            void handleApplyInstanceTtl(lgw.gatewayId, inst.modelId)
+                                          }
+                                          className="px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
+                                        >
+                                          {locale === 'en' ? 'Set TTL' : '应用 TTL'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={localModelsBusy}
+                                          onClick={() =>
+                                            void handleEvictOwnedModel(lgw.gatewayId, inst.modelId)
+                                          }
+                                          className="px-2 py-0.5 rounded border border-[var(--status-danger)]/50 text-[var(--status-danger)] hover:bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] cursor-pointer"
+                                        >
+                                          {locale === 'en' ? 'Evict' : '回收'}
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Demoted Secondary Section: Offline Demo Mode */}
                 {onTogglePlayground && (
@@ -610,7 +1004,327 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
               </section>
             )}
 
-            {/* Tab 3: Safety, Theme & Language */}
+            {/* Tab 3: Capabilities & Sources (Wave 6 Unified Entry) */}
+            {activeTab === 'capabilities' && (
+              <section className="space-y-4 text-xs" data-settings-panel="capabilities">
+                <div>
+                  <h3 className="text-xs font-semibold text-[var(--fg-primary)]">
+                    {locale === 'en' ? 'Capabilities & Tool Sources' : '能力与工具源'}
+                  </h3>
+                  <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
+                    {locale === 'en'
+                      ? 'Configure local document parsing, controlled web search sources, and draft-only voice adapters in one place.'
+                      : '集中配置本地文档解析器、受控联网搜索源与离线语音输入适配器，保存后立即持久化生效。'}
+                  </p>
+                </div>
+
+                {/* 1. Document Parser */}
+                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
+                  <div className="font-medium text-[var(--fg-primary)]">
+                    {locale === 'en' ? 'Document Parser (Docling MCP / Local CLI)' : '文档解析器（Docling MCP / 本地 CLI）'}
+                  </div>
+                  <div className="grid grid-cols-1 min-[640px]:grid-cols-2 gap-2.5">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en' ? 'Parser Mode' : '解析器模式'}
+                      </span>
+                      <select
+                        data-testid="settings-doc-parser-mode"
+                        value={docParserConfig.mode}
+                        onChange={(e) =>
+                          setDocParserConfig((prev) => ({
+                            ...prev,
+                            mode: e.target.value as DocumentParserConfig['mode'],
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                      >
+                        <option value="none">
+                          {locale === 'en' ? 'Built-in Lightweight Only' : '仅内置轻量解析'}
+                        </option>
+                        <option value="local_mcp">Docling MCP</option>
+                        <option value="local_cli">
+                          {locale === 'en' ? 'Local CLI Command' : '本地 CLI 命令'}
+                        </option>
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en' ? 'Pinned SHA-256 (optional)' : '固定 SHA-256 校验（可选）'}
+                      </span>
+                      <input
+                        type="text"
+                        data-testid="settings-doc-parser-sha256"
+                        value={docParserConfig.pinnedSha256 ?? ''}
+                        onChange={(e) =>
+                          setDocParserConfig((prev) => ({ ...prev, pinnedSha256: e.target.value }))
+                        }
+                        placeholder="sha256 hex..."
+                        className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                  </div>
+                  {docParserConfig.mode === 'local_mcp' && (
+                    <div className="grid grid-cols-1 min-[640px]:grid-cols-2 gap-2.5">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-[var(--fg-muted)] block">
+                          {locale === 'en' ? 'MCP Server ID' : 'MCP 服务 ID'}
+                        </span>
+                        <input
+                          type="text"
+                          value={docParserConfig.mcpServerId ?? ''}
+                          onChange={(e) =>
+                            setDocParserConfig((prev) => ({ ...prev, mcpServerId: e.target.value }))
+                          }
+                          placeholder="docling"
+                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-[var(--fg-muted)] block">
+                          {locale === 'en' ? 'MCP Tool Name' : 'MCP 工具名'}
+                        </span>
+                        <input
+                          type="text"
+                          value={docParserConfig.mcpToolName ?? ''}
+                          onChange={(e) =>
+                            setDocParserConfig((prev) => ({ ...prev, mcpToolName: e.target.value }))
+                          }
+                          placeholder="convert_document"
+                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </label>
+                    </div>
+                  )}
+                  {docParserConfig.mode === 'local_cli' && (
+                    <label className="space-y-1 block">
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en' ? 'Local CLI Path / Command' : '本地 CLI 路径 / 命令'}
+                      </span>
+                      <input
+                        type="text"
+                        data-testid="settings-doc-parser-cli"
+                        value={docParserConfig.cliCommand ?? ''}
+                        onChange={(e) =>
+                          setDocParserConfig((prev) => ({ ...prev, cliCommand: e.target.value }))
+                        }
+                        placeholder="/usr/local/bin/docling"
+                        className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                  )}
+                </div>
+
+                {/* 2. Web Search Source */}
+                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
+                  <div className="font-medium text-[var(--fg-primary)]">
+                    {locale === 'en' ? 'Web Search Source' : '联网搜索源'}
+                  </div>
+                  <div className="grid grid-cols-1 min-[640px]:grid-cols-2 gap-2.5">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en' ? 'Search Mode' : '检索方式'}
+                      </span>
+                      <select
+                        data-testid="settings-web-search-mode"
+                        value={webSearchConfig.mode}
+                        onChange={(e) =>
+                          setWebSearchConfig((prev) => ({
+                            ...prev,
+                            mode: e.target.value as WebSearchConfig['mode'],
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                      >
+                        <option value="none">{locale === 'en' ? 'Disabled (Offline)' : '关闭（纯离线）'}</option>
+                        <option value="searxng">SearXNG</option>
+                        <option value="mcp">MCP Search</option>
+                      </select>
+                    </label>
+                    {webSearchConfig.mode === 'searxng' && (
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-[var(--fg-muted)] block">SearXNG URL</span>
+                        <input
+                          type="text"
+                          data-testid="settings-searxng-url"
+                          value={webSearchConfig.searxngUrl ?? ''}
+                          onChange={(e) =>
+                            setWebSearchConfig((prev) => ({ ...prev, searxngUrl: e.target.value }))
+                          }
+                          placeholder="http://127.0.0.1:8080"
+                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </label>
+                    )}
+                    {webSearchConfig.mode === 'mcp' && (
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-[var(--fg-muted)] block">
+                          {locale === 'en' ? 'MCP Server ID' : 'MCP 服务 ID'}
+                        </span>
+                        <input
+                          type="text"
+                          value={webSearchConfig.mcpServerId ?? ''}
+                          onChange={(e) =>
+                            setWebSearchConfig((prev) => ({ ...prev, mcpServerId: e.target.value }))
+                          }
+                          placeholder="search-mcp"
+                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </label>
+                    )}
+                  </div>
+                  <label className="space-y-1 block">
+                    <span className="text-[11px] text-[var(--fg-muted)] block">
+                      {locale === 'en'
+                        ? 'Default Allowed Domains (comma-separated)'
+                        : '默认允许抓取域名（逗号分隔）'}
+                    </span>
+                    <input
+                      type="text"
+                      data-testid="settings-web-allowed-domains"
+                      value={allowedDomainsText}
+                      onChange={(e) => setAllowedDomainsText(e.target.value)}
+                      placeholder="docs.python.org, developer.mozilla.org"
+                      className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                    />
+                  </label>
+                </div>
+
+                {/* 3. Voice Input Adapter */}
+                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-medium text-[var(--fg-primary)]">
+                      {locale === 'en'
+                        ? 'Voice Input Adapter (Draft Only, Never Auto-Sends)'
+                        : '语音适配（仅入草稿，绝不自动发送）'}
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="settings-voice-enabled-toggle"
+                        checked={voiceEnabledDraft}
+                        onChange={(e) => setVoiceEnabledDraft(e.target.checked)}
+                        className="accent-[var(--accent)]"
+                      />
+                      <span>{locale === 'en' ? 'Enable voice dictation' : '启用语音输入'}</span>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 min-[640px]:grid-cols-2 gap-2.5">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en' ? 'Transcription Backend' : '转写后端'}
+                      </span>
+                      <select
+                        data-testid="settings-voice-provider"
+                        value={voiceConfig.provider}
+                        onChange={(e) =>
+                          setVoiceConfig((prev) => ({
+                            ...prev,
+                            provider: e.target.value as VoiceProviderMode,
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                      >
+                        <option value="web_speech">
+                          {locale === 'en' ? 'Browser Web Speech API (Zero Cost)' : '浏览器 Web Speech API（零成本）'}
+                        </option>
+                        <option value="whisper_cpp">
+                          {locale === 'en' ? 'Local whisper.cpp CLI' : '本地 whisper.cpp 独立进程'}
+                        </option>
+                        <option value="openai_stt">
+                          {locale === 'en' ? 'Gateway OpenAI /audio/transcriptions' : '网关 STT (/audio/transcriptions)'}
+                        </option>
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en' ? 'Dictation Language' : '识别语言'}
+                      </span>
+                      <input
+                        type="text"
+                        value={voiceConfig.language}
+                        onChange={(e) =>
+                          setVoiceConfig((prev) => ({ ...prev, language: e.target.value }))
+                        }
+                        placeholder="zh-CN"
+                        className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                  </div>
+                  {voiceConfig.provider === 'whisper_cpp' && (
+                    <div className="grid grid-cols-1 min-[640px]:grid-cols-2 gap-2.5">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-[var(--fg-muted)] block">
+                          {locale === 'en' ? 'whisper.cpp Binary Path' : 'whisper.cpp 可执行路径'}
+                        </span>
+                        <input
+                          type="text"
+                          value={voiceConfig.whisperBinaryPath}
+                          onChange={(e) =>
+                            setVoiceConfig((prev) => ({ ...prev, whisperBinaryPath: e.target.value }))
+                          }
+                          placeholder="/usr/local/bin/whisper-cli"
+                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-[var(--fg-muted)] block">
+                          {locale === 'en' ? 'Whisper Model Path (.bin)' : 'Whisper 模型文件路径'}
+                        </span>
+                        <input
+                          type="text"
+                          value={voiceConfig.whisperModelPath}
+                          onChange={(e) =>
+                            setVoiceConfig((prev) => ({ ...prev, whisperModelPath: e.target.value }))
+                          }
+                          placeholder="~/.local/share/whisper/ggml-base.bin"
+                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </label>
+                    </div>
+                  )}
+                  {voiceConfig.provider === 'openai_stt' && (
+                    <div className="grid grid-cols-1 min-[640px]:grid-cols-2 gap-2.5">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-[var(--fg-muted)] block">
+                          {locale === 'en' ? 'STT Gateway' : 'STT 网关'}
+                        </span>
+                        <select
+                          value={voiceConfig.sttGatewayId}
+                          onChange={(e) =>
+                            setVoiceConfig((prev) => ({ ...prev, sttGatewayId: e.target.value }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                        >
+                          <option value="">{t.settings.autoSelect}</option>
+                          {gateways.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-[var(--fg-muted)] block">
+                          {locale === 'en' ? 'STT Model ID' : 'STT 模型名'}
+                        </span>
+                        <input
+                          type="text"
+                          value={voiceConfig.sttModelId}
+                          onChange={(e) =>
+                            setVoiceConfig((prev) => ({ ...prev, sttModelId: e.target.value }))
+                          }
+                          placeholder="whisper-1"
+                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* Tab 4: Safety, Theme & Language */}
             {activeTab === 'safety' && (
               <section className="space-y-4" data-settings-panel="safety">
                 <div>
@@ -681,7 +1395,87 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   </label>
                 </div>
 
+                {/* Plain-language Permission Preset Guide */}
+                <div
+                  data-testid="permission-presets-guide"
+                  className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5 text-[11px]"
+                >
+                  <div className="font-medium text-[var(--fg-primary)]">
+                    {locale === 'en' ? 'When Approval Prompts Appear' : '权限预设说明（何时弹窗确认）'}
+                  </div>
+                  <div className="grid grid-cols-1 min-[640px]:grid-cols-3 gap-2 text-[var(--fg-muted)]">
+                    <div>
+                      <span className="font-medium text-[var(--fg-primary)]">
+                        {t.composer.scopeReadonly}:{' '}
+                      </span>
+                      {locale === 'en'
+                        ? 'Prompts before every file write, edit, or shell command.'
+                        : '每次写入、修改文件或执行命令都会弹窗确认。'}
+                    </div>
+                    <div>
+                      <span className="font-medium text-[var(--fg-primary)]">
+                        {t.composer.scopeWorkspace}:{' '}
+                      </span>
+                      {locale === 'en'
+                        ? 'Allows safe edits inside the workspace; prompts on shell commands, deletes, or outside paths.'
+                        : '允许工作区内常规编辑；执行命令、删除或越界写入时弹窗确认。'}
+                    </div>
+                    <div>
+                      <span className="font-medium text-[var(--fg-primary)]">
+                        {t.composer.scopeAuto}:{' '}
+                      </span>
+                      {locale === 'en'
+                        ? 'Auto-runs normal workspace tasks; still prompts on destructive, out-of-workspace, or external-send actions.'
+                        : '自动执行常规工作区任务；高危删除、越界路径与外发动作仍强制弹窗。'}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="space-y-2.5 text-xs">
+                  <label className="flex items-start gap-2.5 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer hover:border-[var(--accent)]">
+                    <input
+                      type="checkbox"
+                      data-testid="settings-default-honest-toggle"
+                      checked={defaultStrictHonesty}
+                      onChange={(e) => setDefaultStrictHonesty(e.target.checked)}
+                      className="accent-[var(--accent)] mt-0.5"
+                    />
+                    <div className="space-y-0.5">
+                      <span className="font-medium text-[var(--fg-primary)] block">
+                        {locale === 'en'
+                          ? 'Enable /honest strict honesty mode by default for new sessions'
+                          : '新会话默认开启 /honest 严格求真反馈'}
+                      </span>
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en'
+                          ? 'Zero cold-start token tax when off. When on, blockers, empty lookups, or tool errors are surfaced upfront without fabrication.'
+                          : '关闭时冷启动 0 额外 Token；开启后遇做不到、查不到或工具报错在顶部直白反馈阻塞点与缺失信息。'}
+                      </span>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer hover:border-[var(--accent)]">
+                    <input
+                      type="checkbox"
+                      data-testid="settings-strict-budget-toggle"
+                      checked={strictBudget}
+                      onChange={(e) => setStrictBudget(e.target.checked)}
+                      className="accent-[var(--accent)] mt-0.5"
+                    />
+                    <div className="space-y-0.5">
+                      <span className="font-medium text-[var(--fg-primary)] block">
+                        {locale === 'en'
+                          ? 'Strict Daily Budget Enforcement'
+                          : '严格日预算拦截'}
+                      </span>
+                      <span className="text-[11px] text-[var(--fg-muted)] block">
+                        {locale === 'en'
+                          ? 'Automatically halt new model requests once the daily USD budget limit is reached.'
+                          : '达到每日美元预算上限后立即阻断新模型请求，防止意外超额消耗。'}
+                      </span>
+                    </div>
+                  </label>
+
                   <label className="flex items-start gap-2.5 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer hover:border-[var(--accent)]">
                     <input
                       type="checkbox"

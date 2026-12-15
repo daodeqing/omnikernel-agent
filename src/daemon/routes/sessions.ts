@@ -205,6 +205,11 @@ export async function handleSessionRoutes(
             ? body.modelId.trim()
             : null,
     });
+    if (settings.defaultStrictHonesty === true || body.strictHonesty === true) {
+      const honestMap = ctx.db.getSetting<Record<string, boolean>>('session_honest_modes', {});
+      honestMap[session.id] = true;
+      ctx.db.setSetting('session_honest_modes', honestMap);
+    }
     sendJson(res, 201, session);
     return true;
   }
@@ -664,7 +669,7 @@ export async function handleSessionRoutes(
           ? attachments.map((a) => a.name)
           : attachmentIds.map((docId) => ctx.db.getDocument(docId)?.display_name || docId);
 
-      const effectiveContent = content.trim()
+      let effectiveContent = content.trim()
         ? content
         : activeLocale === 'en'
           ? `Please analyze the attached file(s): ${attachedLabels.join(', ')}`
@@ -711,6 +716,8 @@ export async function handleSessionRoutes(
         return true;
       }
 
+      let singleTurnStrictHonesty: boolean | undefined;
+
       if (trimmedContent.startsWith('/')) {
         const spaceIdx = trimmedContent.indexOf(' ');
         const cmdName = (spaceIdx === -1 ? trimmedContent : trimmedContent.slice(0, spaceIdx))
@@ -722,11 +729,70 @@ export async function handleSessionRoutes(
           throw new HttpRequestError(404, `Session not found: ${sessionId}`);
         }
 
+        if (cmdName === 'honest' || cmdName === 'strict') {
+          const honestMap = ctx.db.getSetting<Record<string, boolean>>('session_honest_modes', {});
+          const lowerArg = argsText.toLowerCase();
+          if (!lowerArg || lowerArg === 'status') {
+            const current = Boolean(honestMap[sessionId]);
+            const msgText =
+              activeLocale === 'en'
+                ? `Strict honesty mode (/honest): ${current ? 'ON' : 'OFF'} for this session.`
+                : `当前会话严格求真模式（/honest）：${current ? '已开启' : '已关闭'}。`;
+            const noteMsg = ctx.sessionTree.appendMessage({
+              sessionId,
+              role: 'system_note',
+              branchLabel: 'honest',
+              content: msgText,
+            });
+            ctx.emitEvent(sessionId, 'run.finished', { sessionId, status: 'idle', strictHonesty: current });
+            sendJson(res, 200, {
+              accepted: true,
+              mode: 'normal',
+              command: 'honest',
+              strictHonesty: current,
+              message: noteMsg,
+            });
+            return true;
+          }
+          if (lowerArg === 'on' || lowerArg === 'off') {
+            const nextVal = lowerArg === 'on';
+            honestMap[sessionId] = nextVal;
+            ctx.db.setSetting('session_honest_modes', honestMap);
+            const msgText =
+              activeLocale === 'en'
+                ? nextVal
+                  ? 'Strict honesty mode (/honest) enabled for this session. Blockers and empty lookups will be surfaced at the top without fabrication.'
+                  : 'Strict honesty mode (/honest) disabled for this session.'
+                : nextVal
+                  ? '已为当前会话开启严格求真模式（/honest）：遇做不到、检索为空或工具报错将在顶部明确告知阻塞点与缺失信息，不编造事实。'
+                  : '已为当前会话关闭严格求真模式（/honest）。';
+            const noteMsg = ctx.sessionTree.appendMessage({
+              sessionId,
+              role: 'system_note',
+              branchLabel: 'honest',
+              content: msgText,
+            });
+            ctx.emitEvent(sessionId, 'run.finished', { sessionId, status: 'idle', strictHonesty: nextVal });
+            sendJson(res, 200, {
+              accepted: true,
+              mode: 'normal',
+              command: 'honest',
+              strictHonesty: nextVal,
+              message: noteMsg,
+            });
+            return true;
+          }
+          // Single-turn `/honest <question>`: enable strictHonesty for THIS turn only without mutating session default
+          singleTurnStrictHonesty = true;
+          effectiveContent = argsText;
+        }
+
         if (cmdName === 'help') {
           const helpMarkdown =
             activeLocale === 'en'
               ? [
                   '### Available Commands',
+                  '- `/honest [on|off|status|<question>]` — Strict honesty mode (alias `/strict`): surface blockers/missing facts upfront without fabrication',
                   '- `/plan <goal>` — Generate a reviewable step-by-step plan',
                   '- `/fork [name]` — Create an isolated branch from the current turn',
                   '- `/review` — Audit recent code changes and report findings',
@@ -736,6 +802,7 @@ export async function handleSessionRoutes(
                 ].join('\n')
               : [
                   '### 可用快捷命令',
+                  '- `/honest [on|off|status|<问题>]` — 严格求真模式（别名 `/strict`）：遇做不到或查不到立即在顶部反馈阻塞与缺失项',
                   '- `/plan <目标>` — 生成可批注的分步实施计划',
                   '- `/fork [分支名]` — 从当前对话节点新建独立分支',
                   '- `/review` — 审查当前工作区代码变更并给出检查结论',
@@ -852,33 +919,35 @@ export async function handleSessionRoutes(
           return true;
         }
 
-        const workspaceDir = ctx.resolveWorkspaceDir(sessionId);
-        const cmdRes = await ctx.extensionManager.runCommand(cmdName, argsText, {
-          sessionId,
-          workspaceDir,
-        });
-        if (cmdRes.found) {
-          const outText = cmdRes.error
-            ? `/${cmdName} error: ${cmdRes.error}`
-            : cmdRes.output || `Command /${cmdName} completed`;
-          const noteMsg = ctx.sessionTree.appendMessage({
+        if (cmdName !== 'honest' && cmdName !== 'strict') {
+          const workspaceDir = ctx.resolveWorkspaceDir(sessionId);
+          const cmdRes = await ctx.extensionManager.runCommand(cmdName, argsText, {
             sessionId,
-            role: 'system_note',
-            branchLabel: cmdName,
-            content: outText,
+            workspaceDir,
           });
-          ctx.emitEvent(sessionId, 'run.finished', {
-            sessionId,
-            status: sess.status === 'running' ? 'running' : 'idle',
-          });
-          sendJson(res, 200, {
-            accepted: true,
-            mode: 'normal',
-            command: cmdName,
-            output: outText,
-            message: noteMsg,
-          });
-          return true;
+          if (cmdRes.found) {
+            const outText = cmdRes.error
+              ? `/${cmdName} error: ${cmdRes.error}`
+              : cmdRes.output || `Command /${cmdName} completed`;
+            const noteMsg = ctx.sessionTree.appendMessage({
+              sessionId,
+              role: 'system_note',
+              branchLabel: cmdName,
+              content: outText,
+            });
+            ctx.emitEvent(sessionId, 'run.finished', {
+              sessionId,
+              status: sess.status === 'running' ? 'running' : 'idle',
+            });
+            sendJson(res, 200, {
+              accepted: true,
+              mode: 'normal',
+              command: cmdName,
+              output: outText,
+              message: noteMsg,
+            });
+            return true;
+          }
         }
       }
 
@@ -892,6 +961,12 @@ export async function handleSessionRoutes(
         typeof body.modelOverride === 'string' ? body.modelOverride : undefined;
       const piiRedaction =
         typeof body.piiRedaction === 'boolean' ? body.piiRedaction : undefined;
+      const strictHonestyOverride =
+        singleTurnStrictHonesty !== undefined
+          ? singleTurnStrictHonesty
+          : typeof body.strictHonesty === 'boolean'
+            ? body.strictHonesty
+            : undefined;
 
       const principal = getRequestPrincipal(req);
       const result = await ctx.agentLoop.sendMessage({
@@ -901,6 +976,7 @@ export async function handleSessionRoutes(
         roleOverride,
         modelOverride,
         piiRedaction,
+        ...(strictHonestyOverride !== undefined ? { strictHonesty: strictHonestyOverride } : {}),
         actorId: principal.actorId,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
@@ -920,6 +996,31 @@ export async function handleSessionRoutes(
       }
 
       sendJson(res, 200, result);
+      return true;
+    }
+
+    // GET /api/sessions/:id/honest
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'honest') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const honestMap = ctx.db.getSetting<Record<string, boolean>>('session_honest_modes', {});
+      sendJson(res, 200, { sessionId, strictHonesty: Boolean(honestMap[sessionId]) });
+      return true;
+    }
+
+    // PUT /api/sessions/:id/honest
+    if (method === 'PUT' && segments.length === 4 && segments[3] === 'honest') {
+      assertMasterPrincipal(req, 'PUT /api/sessions/:id/honest');
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const body = await readJsonBody(req);
+      const enabled = body.enabled === true || body.strictHonesty === true;
+      const honestMap = ctx.db.getSetting<Record<string, boolean>>('session_honest_modes', {});
+      honestMap[sessionId] = enabled;
+      ctx.db.setSetting('session_honest_modes', honestMap);
+      sendJson(res, 200, { sessionId, strictHonesty: enabled });
       return true;
     }
 

@@ -71,6 +71,7 @@ interface SendMessageInput {
   roleOverride?: ModelRole;
   modelOverride?: string;
   piiRedaction?: boolean;
+  strictHonesty?: boolean;
   attachments?: AttachmentInput[];
   attachmentIds?: string[];
   actorId?: string;
@@ -83,6 +84,35 @@ interface SendMessageResponse {
   message?: MessageRecord;
   queued?: QueuedMessage;
   error?: string;
+}
+
+export const SESSION_HONEST_MODES_KV_KEY = 'session_honest_modes';
+
+export function shouldTriggerStrictHonestySignal(
+  toolResult: ToolResult,
+  spilledOutputId?: string,
+): { triggered: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  if (!toolResult.ok) reasons.push('tool_error');
+  if (toolResult.blocked) reasons.push('tool_blocked');
+  const out = (toolResult.output || '').trim();
+  if (
+    toolResult.ok &&
+    (out === '' ||
+      out === '[]' ||
+      out === '{}' ||
+      /"(?:results|matches|chunks|symbols|items|files|hits|sources)"\s*:\s*\[\s*\]/i.test(out) ||
+      /(?:no\s+(?:matches|results|hits|symbols|documents)|0\s+(?:matches|results|hits))/i.test(out))
+  ) {
+    reasons.push('empty_retrieval');
+  }
+  if (
+    Boolean(spilledOutputId) ||
+    /\[(?:truncated|output truncated)|omittedBytes=\d+|\.\.\.\s*truncated/i.test(out)
+  ) {
+    reasons.push('output_truncated');
+  }
+  return { triggered: reasons.length > 0, reasons };
 }
 
 const MAX_AGENT_STEPS = 16;
@@ -612,9 +642,19 @@ export class AgentLoop {
             : null;
         const workspaceDir = boundWorktreeDir || space?.workspace_path || this.config.workspaceDir;
 
+        const persistedHonestMap = this.db.getSetting<Record<string, boolean>>(
+          SESSION_HONEST_MODES_KV_KEY,
+          {},
+        );
+        const effectiveStrictHonesty =
+          typeof input.strictHonesty === 'boolean'
+            ? input.strictHonesty
+            : Boolean(persistedHonestMap[sessionId]);
+
         const systemPrompt = this.toolRegistry.buildSystemPrompt(
           sessionId,
           space?.memory_bank_md,
+          { strictHonesty: effectiveStrictHonesty },
         );
         const messages = this.buildChatHistory(sessionId, systemPrompt, shouldRedact);
         if (step === 0 && attachments.length > 0) {
@@ -857,6 +897,7 @@ export class AgentLoop {
             }
 
             let toolResult: ToolResult;
+            let spilledOutputId: string | undefined;
             if (hookBlockedReason) {
               this.emitEvent(sessionId, 'hook.blocked', {
                 runId,
@@ -954,7 +995,6 @@ export class AgentLoop {
               }
 
               let emittedOutput = toolResult.output;
-              let spilledOutputId: string | undefined;
               let spilledByteSize: number | undefined;
               let spilledLineCount: number | undefined;
 
@@ -1015,13 +1055,22 @@ export class AgentLoop {
               toolResult = { ...toolResult, output: emittedOutput };
             }
 
+            let finalToolContent = toolResult.ok
+              ? toolResult.output
+              : toolResult.error || toolResult.output || 'Tool execution failed';
+
+            if (effectiveStrictHonesty) {
+              const signalCheck = shouldTriggerStrictHonestySignal(toolResult, spilledOutputId);
+              if (signalCheck.triggered) {
+                finalToolContent = `${finalToolContent}\n\n[STRICT_HONESTY_SIGNAL reasons=${signalCheck.reasons.join(',')}] Do not fabricate missing details. Surface 【无法完成 / 检索缺失】, 【已尝试路径】, and 【需要你协助】 at the top of your response, separating Verified Facts from Unverified Hypotheses.`;
+              }
+            }
+
             this.sessionTree.appendMessage({
               sessionId,
               role: 'tool',
               toolCallId: effectiveCall.id,
-              content: toolResult.ok
-                ? toolResult.output
-                : toolResult.error || toolResult.output || 'Tool execution failed',
+              content: finalToolContent,
             });
           }
 

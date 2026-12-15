@@ -9,6 +9,7 @@ import { DocumentService } from '../ecosystem/document-parser.js';
 import { LocalRagEngine } from '../ecosystem/local-rag.js';
 import { LspManager } from '../ecosystem/lsp-manager.js';
 import { McpClientManager } from '../ecosystem/mcp-client.js';
+import { RepoMapService } from '../ecosystem/repo-map.js';
 import { WebResearchClient } from '../ecosystem/web-research-client.js';
 import { ExtensionManager } from '../extensions/extension-manager.js';
 import { GeneCatalog } from '../genes/gene-catalog.js';
@@ -20,6 +21,7 @@ import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
 import { ToolRegistry } from '../harness/tool-registry.js';
 import { GatewayPool, PLAYGROUND_BASE_URL } from '../providers/gateway-pool.js';
+import { LocalModelLifecycleManager } from '../providers/local-model-lifecycle.js';
 import { RoleRequestService } from '../providers/role-request-service.js';
 import { RecipeEngine } from '../recipes/recipe-engine.js';
 import { LocalScheduler } from '../recipes/scheduler.js';
@@ -72,6 +74,7 @@ import { handleSessionRoutes } from './routes/sessions.js';
 import { handleWave3Routes } from './routes/wave3.js';
 import { handleWave4Routes } from './routes/wave4.js';
 import { handleWave5Routes } from './routes/wave5.js';
+import { handleWave6Routes } from './routes/wave6.js';
 import { StreamBuffer } from './stream-buffer.js';
 import crypto from 'node:crypto';
 
@@ -420,6 +423,15 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     dataDir: config.dataDir,
     emitEvent,
   });
+  const repoMapService = new RepoMapService({
+    lspManager,
+    geneCatalog,
+  });
+  const localModelLifecycle = new LocalModelLifecycleManager({
+    db,
+    gatewayPool,
+    geneCatalog,
+  });
 
   recipeEngine.setBrowserInspector(async (inspectInput) => {
     if (!geneCatalog.isEnabled('controlled_browser')) {
@@ -475,6 +487,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   toolRegistry.setBrowserManager(browserManager);
   toolRegistry.setPtyManager(ptyManager);
   toolRegistry.setLivePilotBridge(livePilotBridge);
+  toolRegistry.setRepoMapService(repoMapService);
+  toolRegistry.setLocalModelLifecycle(localModelLifecycle);
 
   agentLoop.setHookManager(hookManager);
   agentLoop.setExtensionHooks(extensionManager);
@@ -556,6 +570,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
           ? stored.dailyBudgetUsd
           : config.dailyBudgetUsd,
       strictBudget: typeof stored.strictBudget === 'boolean' ? stored.strictBudget : false,
+      defaultStrictHonesty:
+        typeof stored.defaultStrictHonesty === 'boolean' ? stored.defaultStrictHonesty : false,
       piiRedaction:
         typeof stored.piiRedaction === 'boolean' ? stored.piiRedaction : config.piiRedaction,
       telemetry: false as const,
@@ -607,6 +623,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         securityPolicyChanged = true;
       }
       nextStored.strictBudget = patch.strictBudget;
+    }
+    if (typeof patch.defaultStrictHonesty === 'boolean') {
+      nextStored.defaultStrictHonesty = patch.defaultStrictHonesty;
     }
     if (typeof patch.piiRedaction === 'boolean') {
       if (patch.piiRedaction !== current.piiRedaction) {
@@ -681,6 +700,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     ptyManager,
     livePilotBridge,
     voiceAdapter,
+    repoMapService,
+    localModelLifecycle,
     emitEvent,
     resolveWorkspaceDir,
     getAppSettings,
@@ -724,6 +745,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (await handleWave3Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave4Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave5Routes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleWave6Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleSessionRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleGatewayRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleAutomationRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
@@ -1099,6 +1121,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (geneCatalog.isEnabled('local_scheduler')) {
       localScheduler.start();
     }
+    localModelLifecycle.startSweepLoop();
     await extensionManager.reload({ workspaceDir: resolveWorkspaceDir() });
     isStarted = true;
     return { host: boundHost, port: boundPort, token };
@@ -1112,6 +1135,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
     omarchyWatcher.stop();
     localScheduler.stop();
+    localModelLifecycle.stop();
     await swarmCoordinator.stopAll().catch(() => {});
     await browserManager.shutdownAll().catch(() => {});
     await ptyManager.shutdownAll().catch(() => {});
@@ -1209,6 +1233,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     ptyManager,
     livePilotBridge,
     voiceAdapter,
+    repoMapService,
+    localModelLifecycle,
     start,
     stop,
   };
