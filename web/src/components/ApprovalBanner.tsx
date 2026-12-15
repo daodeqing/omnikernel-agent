@@ -89,7 +89,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
                 type="button"
                 disabled={busy}
                 onClick={() => void handleDecision(item.id, 'approved')}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--status-ok)] text-[var(--bg-canvas)] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-ok)] bg-[var(--status-ok)] text-[var(--bg-canvas)] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
                 <span>{t.auth.approvalApprove}</span>

@@ -323,6 +323,16 @@ async function main() {
     await page.goto(base + '/?token=' + encodeURIComponent(token), { waitUntil: 'networkidle' });
     await input.waitFor();
     await page.locator('[data-branch-message="' + anchor.id + '"]').waitFor();
+    const paletteInput = page.locator('[role=dialog] input');
+    for (const key of ['Control+k', 'Meta+k', 'Control+k']) {
+      await page.keyboard.press(key);
+      await paletteInput.waitFor();
+      assert.ok(await paletteInput.evaluate((el) => el === document.activeElement));
+      await page.keyboard.type('grill');
+      assert.equal(await paletteInput.inputValue(), 'grill');
+      await page.keyboard.press('Escape');
+      await paletteInput.waitFor({ state: 'hidden' });
+    }
     await page.keyboard.press('Control+k');
     await page.locator('[role=dialog] input').fill('搜索当前分支');
     await page.locator('[role=dialog] input').press('Enter');

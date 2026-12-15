@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Command, Search, X } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
 
@@ -23,11 +23,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, actions, o
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     setQuery('');
     setActiveIdx(0);
-    window.setTimeout(() => inputRef.current?.focus(), 0);
+    // A visible palette must own the very next keystroke, even on a busy renderer.
+    inputRef.current?.focus({ preventScroll: true });
   }, [open]);
 
   const filtered = useMemo(() => {
@@ -73,6 +74,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, actions, o
               setActiveIdx(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === 'Escape') {
                 e.preventDefault();
                 onClose();
