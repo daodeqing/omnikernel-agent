@@ -41,7 +41,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
             key={item.id}
             data-testid="approval-banner"
             data-approval-action={item.action ?? item.tool_name}
-            className="[overflow-wrap:anywhere] rounded-xl border border-[var(--status-warn)]/60 bg-[color-mix(in_srgb,var(--status-warn)_10%,var(--bg-surface))] p-3.5 space-y-2.5 text-xs shadow-[var(--shadow-sm)]"
+            className="[overflow-wrap:anywhere] rounded-xl border border-[var(--status-warn)]/60 bg-[color-mix(in_srgb,var(--status-warn)_10%,var(--bg-surface))] p-3 space-y-2 text-xs shadow-[var(--shadow-sm)]"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -51,7 +51,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
                     ? (locale === 'en' ? 'Repeated tool call' : '重复调用确认')
                     : t.auth.approvalBannerTitle}
                 </span>
-                <span className="px-2 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] omni-mono text-[11px] text-[var(--status-warn)]">
+                <span className="min-w-0 truncate px-2 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] omni-mono text-[11px] text-[var(--status-warn)]">
                   {item.tool_name}
                 </span>
               </div>
@@ -74,7 +74,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
                 value={notes[item.id] ?? ''}
                 onChange={(e) => setNotes((prev) => ({ ...prev, [item.id]: e.target.value }))}
                 placeholder={t.mobile.notePlaceholder}
-                className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
+                className="flex-[1_1_210px] min-w-0 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
               />
               <button
                 type="button"

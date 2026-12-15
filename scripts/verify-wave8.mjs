@@ -523,6 +523,9 @@ async function main() {
     await send('approval while the canvas sidebar is closed');
     await banner.filter({ hasText: '第 3 次' }).waitFor();
     await input.waitFor();
+    const decisions = await Promise.all([allow.boundingBox(), reject.boundingBox()]);
+    assert.ok(decisions.every((box) => box && box.x >= 0 && box.x + box.width <= 320 && box.y + box.height <= 760));
+    assert.equal(decisions[0].y, decisions[1].y, 'Keep both decisions together inside the narrow canvas rail');
     await capture('approval-visual-600');
     await reject.click();
     await idle();

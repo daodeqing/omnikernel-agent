@@ -117,11 +117,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   });
 
   useEffect(() => {
-    if (findSignal > 0) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [stream.ancestryChain.length, stream.sessionLive.text]);
-
-  useEffect(() => {
     if (!boot.bootstrapReady || !boot.activeSessionId) {
       setStrictHonesty(false);
       return;
@@ -162,6 +157,11 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   useEffect(() => {
     if (pendingRetryId && uiMode === 'visual') setVisualRailOpen(true);
   }, [pendingRetryId, uiMode]);
+
+  useEffect(() => {
+    if (findSignal > 0) return;
+    messagesEndRef.current?.scrollIntoView({ behavior: pendingRetryId ? 'instant' : 'smooth', block: 'end' });
+  }, [stream.ancestryChain.length, stream.sessionLive.text, pendingRetryId, uiMode]);
 
   const handleDecideApproval: ApprovalBannerProps['onDecide'] = async (id, decision, note) => {
     await api.decideApproval(id, decision, note);

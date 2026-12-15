@@ -12,22 +12,6 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 
-// RunAs creates a separate console. Return the result atomically to the job.
-const report = process.argv[2];
-const steps = [];
-const record = (...items) => {
-  steps.push(items.join(' '));
-  console.log(...items);
-};
-let failure;
-process.on('uncaughtExceptionMonitor', (err) => { failure = err.stack || String(err); });
-process.on('exit', (code) => {
-  if (!report) return;
-  const success = code === 0 && !failure && steps.some((step) => step.startsWith('PASS actual Windows WebView2'));
-  fs.writeFileSync(report + '.part', JSON.stringify({ success, steps, error: failure ?? 'Unexpected exit ' + code }));
-  fs.renameSync(report + '.part', report);
-});
-
 assert.equal(process.platform, 'win32');
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Run in the Windows release job');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omnikernel-webview-'));
@@ -76,7 +60,7 @@ async function waitForReady(label, check) {
     await delay(200);
   }
   if (label === 'WebView2') {
-    record('WebView2 created its profile:', fs.existsSync(path.join(root, 'webview')));
+    console.log('WebView2 created its profile:', fs.existsSync(path.join(root, 'webview')));
   }
   throw new Error('Timed out waiting for ' + label);
 }
@@ -87,7 +71,8 @@ try {
   fs.mkdirSync(workspace);
   await new Promise((resolve) => provider.listen(0, loopback, resolve));
   const port = await freePort();
-  const debug = await freePort();
+  const debug = Number(process.argv[2]);
+  assert.ok(Number.isInteger(debug) && debug > 1024 && debug <= 65535);
   assert.notEqual(debug, port);
   const base = 'http://' + loopback + ':' + port;
   const endpoint = 'http://' + loopback + ':' + debug;
@@ -106,7 +91,6 @@ try {
       OMNIKERNEL_DEFAULT_GATEWAY_URL: 'http://' + loopback + ':' + provider.address().port + '/v1',
       OMNIKERNEL_DEFAULT_API_KEY: randomUUID(),
       WEBVIEW2_USER_DATA_FOLDER: path.join(root, 'webview'),
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-address=127.0.0.1 --remote-debugging-port=' + debug,
     },
   });
   await waitForReady('packaged daemon', () => ready(base + '/healthz'));
@@ -118,7 +102,7 @@ try {
   const cap = await (await fetch(base + '/api/pty/capabilities', { headers })).json();
   assert.equal(cap.preferredBackend, 'rust_portable_pty');
   assert.ok(fs.readFileSync(path.join(data, 'daemon.log'), 'utf8').toLowerCase().includes(path.join(app, 'omnikernel-node.exe').toLowerCase()));
-  record('PASS ZIP desktop boots with bundled Node, Rust PTY and authenticated daemon', boot.coldStart.totalTokens);
+  console.log('PASS ZIP desktop boots with bundled Node, Rust PTY and authenticated daemon', boot.coldStart.totalTokens);
 
   await waitForReady('WebView2', () => ready(endpoint + '/json/version'));
   browser = await chromium.connectOverCDP(endpoint);
@@ -126,7 +110,7 @@ try {
     .find((p) => /^https?:\/\/tauri\.localhost\//.test(p.url()));
   await waitForReady('Tauri webview page', webview);
   const page = webview();
-  record('Connected to packaged Tauri page');
+  console.log('Connected to packaged Tauri page');
   page.setDefaultTimeout(12000);
   const input = page.getByTestId('message-composer');
   await input.waitFor();
@@ -158,7 +142,7 @@ try {
   assert.equal(requests[1].messages.at(-1).content, 'portable-side');
   assert.equal(requests[1].tools?.length ?? 0, 0);
   assert.equal(await page.locator('[data-branch-message]').filter({ hasText: 'Portable aside' }).count(), 0);
-  record('PASS actual Windows WebView2: saved key binding, real send, find, /btw isolated from the main branch');
+  console.log('PASS actual Windows WebView2: saved key binding, real send, find, /btw isolated from the main branch');
 } finally {
   await browser?.close().catch(() => {});
   if (child?.pid && child.exitCode === null) {

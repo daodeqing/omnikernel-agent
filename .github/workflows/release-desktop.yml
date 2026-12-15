@@ -129,21 +129,27 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: |
-          # WebView2 ignores environment-supplied debugging options on elevated hosts.
-          # Launch the whole test, including the real ZIP, as a standard user.
-          $entry = Join-Path $env:GITHUB_WORKSPACE 'scripts\verify-windows-desktop.mjs'
-          $node = (Get-Command node.exe).Source
-          $result = Join-Path $env:RUNNER_TEMP "desktop-smoke-$env:GITHUB_RUN_ID.json"
-          runas.exe /trustlevel:0x20000 /env "`"$node`" `"$entry`" `"$result`""
-          if ($LASTEXITCODE -ne 0) { throw 'Could not start the standard-user test' }
-          $limit = (Get-Date).AddMinutes(4)
-          while (-not (Test-Path -LiteralPath $result)) {
-            if ((Get-Date) -gt $limit) { throw 'No result from the standard-user WebView2 test' }
-            Start-Sleep -Seconds 1
+          # WebView2 150+ ignores environment switch overrides on elevated hosts.
+          # Only the disposable hosted VM and the extracted app get the test port.
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a GitHub-hosted VM' }
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          try { $port = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
+          $app = 'omnikernel-agent.exe'
+          $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey(
+            'SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments')
+          try {
+            if ($null -ne $key.GetValue($app)) { throw 'Refusing to replace an existing policy' }
+            $key.SetValue($app, "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$port")
+            try {
+              node scripts/verify-windows-desktop.mjs $port
+              if ($LASTEXITCODE -ne 0) { throw "Desktop smoke test exited with $LASTEXITCODE" }
+            } finally {
+              $key.DeleteValue($app)
+            }
+          } finally {
+            $key.Dispose()
           }
-          $summary = Get-Content -LiteralPath $result -Encoding UTF8 -Raw | ConvertFrom-Json
-          $summary.steps | ForEach-Object { Write-Host $_ }
-          if (-not $summary.success) { throw $summary.error }
 
       - name: Attach Portable Archive to GitHub Release (tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
