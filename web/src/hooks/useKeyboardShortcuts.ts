@@ -17,6 +17,8 @@ export interface KeyboardShortcutsOptions {
   };
   onCloseTopModal: () => void;
   onTogglePalette: () => void;
+  onFind: () => void;
+  onCloseFind?: () => void;
   onToggleUiMode: (next: UiMode) => void;
   onForkLatest: () => void;
   onOpenHandoff: () => void;
@@ -33,6 +35,8 @@ export function useKeyboardShortcuts(opts: KeyboardShortcutsOptions): void {
     modals,
     onCloseTopModal,
     onTogglePalette,
+    onFind,
+    onCloseFind,
     onToggleUiMode,
     onForkLatest,
     onOpenHandoff,
@@ -45,6 +49,7 @@ export function useKeyboardShortcuts(opts: KeyboardShortcutsOptions): void {
   useEffect(() => {
     if (disabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const mod = e.ctrlKey || e.metaKey;
       const lower = e.key.toLowerCase();
 
@@ -52,7 +57,15 @@ export function useKeyboardShortcuts(opts: KeyboardShortcutsOptions): void {
         const hasOpenOverlay = Object.values(modals).some(Boolean);
         if (hasOpenOverlay) {
           onCloseTopModal();
+        } else {
+          onCloseFind?.();
         }
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && lower === 'f' && !Object.values(modals).some(Boolean)) {
+        e.preventDefault();
+        onFind();
         return;
       }
 
@@ -112,6 +125,8 @@ export function useKeyboardShortcuts(opts: KeyboardShortcutsOptions): void {
     modals,
     onCloseTopModal,
     onTogglePalette,
+    onFind,
+    onCloseFind,
     onToggleUiMode,
     onForkLatest,
     onOpenHandoff,

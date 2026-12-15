@@ -90,7 +90,7 @@ function formatTreeNodeLabel(node: MessageRecord, locale: AppLocale, planPrefix:
     .replace(/\s+/g, ' ')
     .trim();
   if (clean) return clean.slice(0, 64);
-  if (node.branch_label) {
+  if (node.branch_label && !node.branch_label.startsWith('skill:')) {
     return node.branch_label;
   }
   return locale === 'en' ? 'Message' : '消息';
@@ -160,7 +160,7 @@ function buildFlattenedTree(
       badgeText: node.role === 'user' ? (locale === 'en' ? 'You' : '我') : node.role === 'plan' ? planPrefix : undefined,
       depth,
       hasChildren: children.length > 0,
-      isBranchStart: siblingCount > 1 || Boolean(node.branch_label),
+      isBranchStart: siblingCount > 1 || Boolean(node.branch_label && !node.branch_label.startsWith('skill:')),
     });
     for (const child of children) {
       visit(child, children.length > 1 ? depth + 1 : depth, children.length);
@@ -702,7 +702,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                           </span>
                         )}
                         <span className="truncate">{label}</span>
-                        {isBranchStart && node.branch_label && (
+                        {isBranchStart && node.branch_label && !node.branch_label.startsWith('skill:') && (
                           <span className="px-1 py-0.2 rounded-[4px] text-[10px] bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[var(--status-info)] shrink-0">
                             {node.branch_label}
                           </span>

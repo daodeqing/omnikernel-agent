@@ -324,6 +324,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     locale === 'en'
       ? [
           '### Available Commands',
+          '- `/btw <question>` — Ask in a temporary panel. Billed normally. No tools or chat history.',
+          '- `/skill:name [request]` — Use a trusted skill for this turn only.',
+          '- `Ctrl/⌘+F` — Search this branch or browse your questions.',
           '- `/honest [on|off|status|<question>]` — Strict honesty mode (alias `/strict`): surface blockers/missing facts upfront without fabrication',
           `- \`/plan <goal>\` — ${t.composer.slashPlanDesc}`,
           `- \`/fork [name]\` — ${t.composer.slashForkDesc}`,
@@ -334,6 +337,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
         ].join('\n')
       : [
           '### 可用快捷命令',
+          '- `/btw <问题>` — 临时侧问，正常计费，不用工具，不写入对话。',
+          '- `/skill:名称 [请求]` — 仅本轮使用已信任的技能。',
+          '- `Ctrl/⌘+F` — 搜索本分支，留空浏览历史提问。',
           '- `/honest [on|off|status|<问题>]` — 严格求真模式（别名 `/strict`）：遇做不到或查不到立即在顶部反馈阻塞与缺失项',
           `- \`/plan <目标>\` — ${t.composer.slashPlanDesc}`,
           `- \`/fork [分支名]\` — ${t.composer.slashForkDesc}`,
@@ -475,13 +481,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     if (msg.role === 'user') {
       return (
         <div key={msg.id} className="group flex flex-col items-end">
-          <div className="max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-sm)]">
+          <div data-branch-message={msg.id} className="max-w-[85%] [overflow-wrap:anywhere] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-sm)]">
             {msg.content && <MemoMarkdown content={msg.content} />}
           </div>
-          <div className="mt-1 px-1 flex items-center gap-2 text-[11px] text-[var(--fg-muted)]">
+          <div className="mt-1 px-1 flex max-w-full items-center gap-2 text-[11px] text-[var(--fg-muted)]">
             {msg.branch_label && (
-              <span className="px-1.5 py-0.2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] text-[var(--status-info)]">
-                {msg.branch_label}
+              <span title={msg.branch_label} className="truncate px-1.5 py-0.2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] text-[var(--status-info)]">
+                {msg.branch_label.startsWith('skill:') ? msg.branch_label.split(' · ')[0].split(':').slice(1, 3).join(' · ') : msg.branch_label}
               </span>
             )}
             <button
@@ -514,7 +520,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     }
 
     return (
-      <div key={msg.id} className="group w-full py-1">
+      <div key={msg.id} data-branch-message={msg.id} className="group w-full py-1">
         {(msg.model_used ||
           msg.branch_label ||
           msg.prompt_tokens > 0 ||
@@ -779,7 +785,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           sessionLive.text ||
           sessionLive.thinking ||
           sessionLive.tools.length > 0) && (
-          <div className="w-full py-1 space-y-2.5">
+          <div data-branch-message="live" className="w-full py-1 space-y-2.5">
             <div className="flex items-center gap-2 text-[11px] text-[var(--accent)]">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
               <span className="font-medium">{t.chat.generating}</span>

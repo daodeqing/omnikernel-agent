@@ -28,7 +28,7 @@ import type {
   StreamEvent,
   UiMode,
 } from '../../../src/types';
-import { api, ApiAuthError, getAuthToken } from '../lib/api';
+import { api, ApiAuthError, getAuthToken, type SideAnswer } from '../lib/api';
 import {
   getCachedBootstrap,
   getCachedDraft,
@@ -59,6 +59,13 @@ export interface LiveStreamState {
 }
 
 export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan' | 'sources' | 'terminal';
+export interface SideQuestion {
+  sessionId: string;
+  question: string;
+  answer?: SideAnswer;
+  error?: string;
+}
+
 export type SourcesSubTab = 'citations' | 'research' | 'memories' | 'skills';
 
 export function computeAncestryChain(
@@ -157,6 +164,18 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   >({});
   const [wsState, setWsState] = useState<WsConnectionState>('disconnected');
   const [composerText, setComposerText] = useState('');
+  const [sideQuestion, setSideQuestion] = useState<SideQuestion | null>(null);
+  const sideRequest = useRef<AbortController | null>(null);
+  const draftSession = useRef('');
+  const dismissSideQuestion = useCallback(() => {
+    sideRequest.current?.abort();
+    sideRequest.current = null;
+    setSideQuestion(null);
+  }, []);
+  useEffect(() => {
+    dismissSideQuestion();
+    return () => sideRequest.current?.abort();
+  }, [activeSessionId, dismissSideQuestion]);
   const [composerAttachments, setComposerAttachments] = useState<AttachmentInput[]>([]);
   const [automationRefreshSignal, setAutomationRefreshSignal] = useState(0);
   const [filesRefreshSignal, setFilesRefreshSignal] = useState(0);
@@ -350,8 +369,9 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         setActiveLeafId(cachedTree.activeLeafId);
         setCheckpoints(cachedTree.checkpoints);
       }
-      if (activeSessionRef.current === sessionId) {
-        setComposerText(cachedDraft);
+      if (activeSessionRef.current === sessionId && draftSession.current !== sessionId) {
+        draftSession.current = sessionId;
+        setComposerText(/^\s*\/btw(?:\s|$)/i.test(cachedDraft) ? '' : cachedDraft);
       }
 
       try {
@@ -813,8 +833,9 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
 
   const handleComposerChange = useCallback(
     (val: string) => {
+      draftSession.current = activeSessionId;
       setComposerText(val);
-      void setCachedDraft(activeSessionId, val);
+      void setCachedDraft(activeSessionId, /^\s*\/btw(?:\s|$)/i.test(val) ? '' : val);
     },
     [activeSessionId],
   );
@@ -828,12 +849,13 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           nodeId,
           `branch-${Date.now().toString(36).slice(-4)}`,
         );
+        dismissSideQuestion();
         await loadSessionDetails(activeSessionId);
       } catch (err) {
         onSetError(err instanceof Error ? err.message : String(err));
       }
     },
-    [activeSessionId, loadSessionDetails, onSetError],
+    [activeSessionId, loadSessionDetails, onSetError, dismissSideQuestion],
   );
 
   const handleForkLatest = useCallback(() => {
@@ -846,6 +868,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const handleSelectLeaf = useCallback(
     async (leafId: string) => {
       if (!activeSessionId) return;
+      dismissSideQuestion();
       setActiveLeafId(leafId);
       try {
         await api.selectLeaf(activeSessionId, leafId);
@@ -854,7 +877,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         onSetError(err instanceof Error ? err.message : String(err));
       }
     },
-    [activeSessionId, loadSessionDetails, onSetError],
+    [activeSessionId, loadSessionDetails, onSetError, dismissSideQuestion],
   );
 
   const handlePruneNode = useCallback(
@@ -928,6 +951,38 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const handleSend = useCallback(
     async (mode: SendMode, explicitText?: string) => {
       const rawContent = (explicitText ?? composerText).trim();
+      // Route before @file expansion, normal draft handling and the steering queue.
+      if (activeSessionId && /^\/btw(?:\s|$)/i.test(rawContent)) {
+        if (sideRequest.current) return;
+        const question = rawContent.slice(4).trim();
+        const en = localeRef.current === 'en';
+        if (!question || question.length > 4000) {
+          setSideQuestion({ sessionId: activeSessionId, question: '', error: en ? 'Enter a question of 1–4000 characters.' : '请在 /btw 后输入 1–4000 字的问题。' });
+          return;
+        }
+        const controller = new AbortController();
+        sideRequest.current = controller;
+        const current = { sessionId: activeSessionId, question };
+        setSideQuestion(current);
+        if (!explicitText) setComposerText('');
+        try {
+          const result = await api.askSideQuestion(activeSessionId, rawContent, localeRef.current, controller.signal);
+          if (controller.signal.aborted || activeSessionRef.current !== activeSessionId) return;
+          setSideQuestion({ ...current, answer: result.sideAnswer });
+          callbacksRef.current.onSetBudget(result.budget);
+        } catch (err) {
+          if (!controller.signal.aborted && activeSessionRef.current === activeSessionId) {
+            setSideQuestion({ ...current, error: err instanceof Error ? err.message : String(err) });
+          }
+        } finally {
+          if (sideRequest.current === controller) sideRequest.current = null;
+        }
+        return;
+      }
+      if (/^\/skill:/i.test(rawContent) && isRunning) {
+        onSetError(localeRef.current === 'en' ? 'Wait for this turn to finish before invoking a skill.' : '请在本轮结束后调用技能，输入已保留。');
+        return;
+      }
       let outgoingAttachments = !explicitText && mode === 'normal' ? [...composerAttachments] : [];
       if (rawContent && activeSessionId) {
         const mentionMatches = Array.from(rawContent.matchAll(/(?:^|\s)@([a-zA-Z0-9_./-]{2,})/g))
@@ -1057,6 +1112,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           onSetError(res.error);
         }
         if (res.command === 'fork' || res.command === 'clear') {
+          dismissSideQuestion();
           await onRefreshBootstrap();
         }
         if (mode === 'normal') {
@@ -1070,6 +1126,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     [
       composerText,
       composerAttachments,
+      dismissSideQuestion,
+      isRunning,
       activeSessionId,
       activeSpaceId,
       activeSession?.model_id,
@@ -1400,6 +1458,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     arenaLiveCandidates,
     setArenaLiveCandidates,
     composerText,
+    sideQuestion: sideQuestion?.sessionId === activeSessionId ? sideQuestion : null,
+    dismissSideQuestion,
     composerAttachments,
     setComposerAttachments,
     automationRefreshSignal,

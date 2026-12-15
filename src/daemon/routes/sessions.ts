@@ -8,6 +8,7 @@ import {
   getWorkspaceGitDiff,
   revertWorkspaceGitFile,
 } from '../../runtime/git-diff.js';
+import { answerSideQuestion } from './side-question.js';
 import { captureScreenshot } from '../../runtime/screenshot.js';
 import type {
   AppLocale,
@@ -664,6 +665,16 @@ export async function handleSessionRoutes(
         ? body.locale
         : (settings.locale ?? 'zh-CN');
 
+      const sideQuestion = /^\/btw(?:\s+([\s\S]*))?$/i.exec(content.trim());
+      if (sideQuestion) {
+        assertMasterPrincipal(req, '/btw');
+        if (attachments?.length || attachmentIds.length) {
+          throw new HttpRequestError(400, activeLocale === 'en' ? '/btw accepts text only.' : '临时侧问只接受文字。');
+        }
+        await answerSideQuestion(ctx, res, sessionId, sideQuestion[1]?.trim() ?? '', activeLocale);
+        return true;
+      }
+
       const attachedLabels =
         attachments && attachments.length > 0
           ? attachments.map((a) => a.name)
@@ -718,7 +729,30 @@ export async function handleSessionRoutes(
 
       let singleTurnStrictHonesty: boolean | undefined;
 
-      if (trimmedContent.startsWith('/')) {
+      const skillCommand = /^\/skill:([^\s]*)/i.exec(trimmedContent);
+      let explicitSkill: { key: string; hash: string; body: string } | undefined;
+      if (skillCommand) {
+        assertMasterPrincipal(req, '/skill');
+        if (!ctx.geneCatalog.isEnabled('skills_registry')) {
+          throw new HttpRequestError(403, 'Capability disabled: skills_registry');
+        }
+        const session = ctx.db.getSession(sessionId);
+        if (!session) throw new HttpRequestError(404, 'Session not found');
+        if (!skillCommand[1] || skillCommand[1].length > 128) {
+          throw new HttpRequestError(400, activeLocale === 'en' ? 'Use /skill:name [request]' : '用法为 /skill:名称 [请求]');
+        }
+        if (ctx.agentLoop.isRunning(sessionId)) {
+          throw new HttpRequestError(409, activeLocale === 'en' ? 'Wait for the current turn before invoking a skill.' : '请在本轮结束后调用技能。');
+        }
+        try {
+          const { skill, body: instructions } = ctx.skillRegistry.readSkillBody(skillCommand[1], {
+            spaceId: session.space_id, workspaceDir: ctx.resolveWorkspaceDir(sessionId),
+          });
+          explicitSkill = { key: skill.skillKey, hash: skill.contentHash, body: instructions };
+        } catch (error) {
+          throw new HttpRequestError(403, error instanceof Error ? error.message : 'Skill unavailable');
+        }
+      } else if (trimmedContent.startsWith('/')) {
         const spaceIdx = trimmedContent.indexOf(' ');
         const cmdName = (spaceIdx === -1 ? trimmedContent : trimmedContent.slice(0, spaceIdx))
           .slice(1)
@@ -792,6 +826,8 @@ export async function handleSessionRoutes(
             activeLocale === 'en'
               ? [
                   '### Available Commands',
+                  '- `/btw <question>` — Temporary text answer, billed normally, no tools or chat history',
+                  '- `/skill:name [request]` — Use a trusted skill for this turn only',
                   '- `/honest [on|off|status|<question>]` — Strict honesty mode (alias `/strict`): surface blockers/missing facts upfront without fabrication',
                   '- `/plan <goal>` — Generate a reviewable step-by-step plan',
                   '- `/fork [name]` — Create an isolated branch from the current turn',
@@ -802,6 +838,8 @@ export async function handleSessionRoutes(
                 ].join('\n')
               : [
                   '### 可用快捷命令',
+                  '- `/btw <问题>` — 临时侧问，正常计费，不用工具，不写入对话',
+                  '- `/skill:名称 [请求]` — 仅本轮使用已信任的技能',
                   '- `/honest [on|off|status|<问题>]` — 严格求真模式（别名 `/strict`）：遇做不到或查不到立即在顶部反馈阻塞与缺失项',
                   '- `/plan <目标>` — 生成可批注的分步实施计划',
                   '- `/fork [分支名]` — 从当前对话节点新建独立分支',
@@ -972,6 +1010,7 @@ export async function handleSessionRoutes(
       const result = await ctx.agentLoop.sendMessage({
         sessionId,
         content: effectiveContent,
+        explicitSkill,
         mode,
         roleOverride,
         modelOverride,

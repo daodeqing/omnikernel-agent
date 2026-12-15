@@ -13,7 +13,8 @@ import type {
 import type { LiveStreamState } from '../hooks/useSessionStream';
 import { useI18n } from '../lib/i18n';
 import { ApprovalBanner } from './ApprovalBanner';
-import { DualComposer } from './DualComposer';
+import { DualComposer, type ComposerPreferences } from './DualComposer';
+import { ConversationSearch, SearchButton, type ConversationSearchProps } from './ConversationSearch';
 import { MemoMarkdown } from './MemoMarkdown';
 import { VisualSandboxPane } from './VisualSandboxPane';
 
@@ -21,6 +22,8 @@ export interface VisualCanvasViewProps {
   sessionId?: string;
   spaceId?: string;
   visualRailOpen: boolean;
+  find: ConversationSearchProps;
+  composerPreferences: ComposerPreferences;
   onCloseRail: () => void;
   sessionApprovals: ApprovalRecord[];
   onDecideApproval: (
@@ -82,6 +85,8 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
   sessionId,
   spaceId,
   visualRailOpen,
+  find,
+  composerPreferences,
   onCloseRail,
   sessionApprovals,
   onDecideApproval,
@@ -117,7 +122,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
   onWorkspaceEdited,
 }) => {
   const { t } = useI18n();
-  const cleanFeed = ancestryChain.filter(isReadableCanvasMessage);
+  const cleanFeed = React.useMemo(() => ancestryChain.filter(isReadableCanvasMessage), [ancestryChain]);
 
   return (
     <div className="flex-1 flex min-h-0 overflow-hidden relative">
@@ -129,6 +134,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
               <span>{t.topbar.modeCanvas}</span>
             </span>
             <div className="flex items-center gap-1">
+              <SearchButton onOpen={find.onOpen} />
               <button
                 type="button"
                 onClick={() => onSwitchToCode('control')}
@@ -150,6 +156,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
             </div>
           </div>
 
+          {find.focusSignal > 0 && <ConversationSearch {...find} messages={cleanFeed} live={sessionLive.text} />}
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
             <ApprovalBanner approvals={sessionApprovals} onDecide={onDecideApproval} />
 
@@ -161,6 +168,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
               cleanFeed.map((msg) => (
                 <div
                   key={msg.id}
+                  data-branch-message={msg.id}
                   className={`p-2.5 rounded-xl border ${
                     msg.role === 'user'
                       ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]'
@@ -176,7 +184,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
             )}
 
             {sessionLive.text && (
-              <div className="p-2.5 rounded-xl border border-[var(--accent)]/50 bg-[var(--bg-canvas)]">
+              <div data-branch-message="live" className="p-2.5 rounded-xl border border-[var(--accent)]/50 bg-[var(--bg-canvas)]">
                 <MemoMarkdown content={sessionLive.text} streaming={isRunning} />
               </div>
             )}
@@ -184,6 +192,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
 
           <div className="border-t border-[var(--border-subtle)]">
             <DualComposer
+              {...composerPreferences}
               sessionId={sessionId}
               spaceId={spaceId}
               compact

@@ -1,6 +1,6 @@
 # Maintainer: OmniKernel Agent Contributors
 pkgname=omnikernel-agent
-pkgver=0.1.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Zero-bloat, local-first, dual-mode Microkernel AI Agent Client for Omarchy, Hyprland, and Desktop"
 arch=('x86_64' 'aarch64')
@@ -42,6 +42,7 @@ package() {
   install -Dm755 "src-tauri/target/release/omnikernel-agent" "${pkgdir}/usr/bin/omnikernel-agent"
 
   # Bundled zero-dependency Node 24 sidecar + microkernel daemon + web assets
+  install -Dm755 "src-tauri/target/release/omnikernel-pty-helper" "${pkgdir}/usr/lib/${pkgname}/omnikernel-pty-helper"
   install -Dm755 "src-tauri/target/release/omnikernel-node" "${pkgdir}/usr/lib/${pkgname}/omnikernel-node"
   install -Dm644 "dist/daemon.mjs" "${pkgdir}/usr/lib/${pkgname}/daemon.mjs"
   install -Dm644 "dist/daemon.mjs" "${pkgdir}/usr/share/${pkgname}/dist/daemon.mjs"
@@ -101,6 +102,7 @@ Environment=OMNIKERNEL_HOST=127.0.0.1
 Environment=OMNIKERNEL_PORT=18700
 Environment=OMNIKERNEL_DATA_DIR=%h/.local/share/omnikernel-agent
 Environment=OMNIKERNEL_WEB_DIST_DIR=/usr/lib/omnikernel-agent/web-dist
+Environment=OMNIKERNEL_PTY_HELPER_BIN=/usr/lib/omnikernel-agent/omnikernel-pty-helper
 Restart=on-failure
 RestartSec=2
 

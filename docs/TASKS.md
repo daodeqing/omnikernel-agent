@@ -108,3 +108,10 @@
 - [x] **A2A v1.0 跨实现任务交接桥（Pack 21，默认关闭基因 `a2a_bridge`）**：`src/ecosystem/a2a-bridge.ts` + 懒加载工具 `a2a_dispatch` / `a2a_status` / `a2a_cancel`，仅对接用户显式配置的远端端点（独立凭证、严禁透传主 Bearer Token）；支持共享 `contextId` 并行任务、`input-required` 补充输入、远端拒绝、跨任务 Artifact `403` 归属隔离及断线取消标为 `needs_reconcile`
 - [x] **MCP Apps 工具自带交互视图（Pack 29，默认关闭基因 `mcp_apps`）**：升级 `mcp-client.ts` 与 `routes/sandbox.ts`，仅协商可信 Server 的只读 `ui://` 资源，以无 `allow-same-origin` 严格 CSP + 每次渲染独立 `nonce` + 临时票据挂载隔离 iframe（零主令牌、剥离外链/脚本、禁止 Tauri IPC 与直调工具）；跨实例消息 `403` 拒绝，宿主动作转发强制重走 `SafetyGuard` 审批，不支持隔离时自动回退纯文本渲染
 - [x] **设置中心「集成与通道」与 `EcosystemPanel` 补齐 + 全仓库 13 项终极回归门禁全部通过**（`scripts/verify-wave7.mjs` + `verify-phase1~3` + `verify-wave1~6` + `verify:ui`）
+
+### Wave 8 · 对话检索、临时侧问与重复调用保护
+
+- [x] 两种模式共用当前分支搜索和提问目录，保留原有全局快捷键与分支树。
+- [x] 实现只读临时侧问、可信技能按轮加载和本机发送键偏好。覆盖费用、消息隔离、技能变更失效与输入法合成事件。
+- [x] 连续第三次同参工具调用前申请一次性审批，拒绝时终止本轮，原危险操作检查继续生效。
+- [x] 增加 `verify-wave8.mjs` 和桌面包校验脚本，更新 CI 及发布矩阵。详见[选型和验收方法](./WAVE8_SELECTION.md)。

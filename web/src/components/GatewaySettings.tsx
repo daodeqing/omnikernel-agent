@@ -40,6 +40,8 @@ import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
 export interface GatewaySettingsProps {
+  modifiedEnter: boolean;
+  onSaveModifiedEnter: (enabled: boolean) => void;
   open: boolean;
   settings: AppSettings;
   genes?: GeneDefinition[];
@@ -106,6 +108,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   onDiscoverGateways,
   onTogglePlayground,
   onSaveAll,
+  modifiedEnter,
+  onSaveModifiedEnter,
   onClose,
 }) => {
   const { locale, setLocale, t } = useI18n();
@@ -123,6 +127,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [piiRedaction, setPiiRedaction] = useState<boolean>(settings.piiRedaction);
   const [themeMode, setThemeMode] = useState<ThemeMode>(settings.themeMode);
   const [allowLanRemote, setAllowLanRemote] = useState<boolean>(settings.allowLanRemote);
+  const [draftModifiedEnter, setDraftModifiedEnter] = useState(modifiedEnter);
+  useEffect(() => { if (open) setDraftModifiedEnter(modifiedEnter); }, [open, modifiedEnter]);
   const [selectedLocale, setSelectedLocale] = useState<AppLocale>(locale);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -498,6 +504,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
           allowLanRemote,
         },
       });
+      onSaveModifiedEnter(draftModifiedEnter);
       onClose();
     } catch (err) {
       setProbeError(err instanceof Error ? err.message : String(err));
@@ -1562,6 +1569,15 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     </select>
                   </label>
                 </div>
+
+                <label className="flex items-center gap-3 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer">
+                  <input type="checkbox" data-testid="settings-modified-enter" checked={draftModifiedEnter}
+                    onChange={(e) => setDraftModifiedEnter(e.target.checked)} className="accent-[var(--accent)]" />
+                  <span>
+                    <span className="block font-medium">{locale === 'en' ? 'Send with Ctrl/⌘+Enter' : '用 Ctrl/⌘+Enter 发送'}</span>
+                    <span className="text-[var(--fg-muted)]">{locale === 'en' ? 'Enter inserts a new line. Tab still queues while running. This device only.' : '开启后 Enter 换行，运行中仍可用 Tab 排队。仅在本机生效。'}</span>
+                  </span>
+                </label>
 
                 {/* Plain-language Permission Preset Guide */}
                 <div

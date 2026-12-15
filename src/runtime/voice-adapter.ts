@@ -58,7 +58,7 @@ function detectWhisperBinary(configured?: string): string | null {
   const checker = process.platform === 'win32' ? 'where' : 'which';
   for (const name of candidates) {
     try {
-      const res = spawnSync(checker, [name], { encoding: 'utf8', timeout: 1500 });
+      const res = spawnSync(checker, [name], { encoding: 'utf8', timeout: 1500, windowsHide: true });
       if (res.status === 0 && res.stdout.trim()) {
         return res.stdout.trim().split(/\r?\n/)[0].trim();
       }
@@ -276,7 +276,10 @@ export class VoiceInputAdapter {
         args.push('-f', tmpWav, '-l', language.split('-')[0] || 'auto', '--no-timestamps');
 
         const text = await new Promise<string>((resolve, reject) => {
-          const child = spawn(bin, args, {
+          // Windows cannot launch a shebang based local Node adapter directly.
+          const nodeAdapter = process.platform === 'win32' && bin.toLowerCase().endsWith('.mjs');
+          const child = spawn(nodeAdapter ? process.execPath : bin, nodeAdapter ? [bin, ...args] : args, {
+            windowsHide: true,
             cwd: os.tmpdir(),
             stdio: ['ignore', 'pipe', 'pipe'],
           });

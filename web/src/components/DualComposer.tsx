@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type {
   AttachmentInput,
+  SkillIndexEntry,
   DocumentRecord,
   PermissionMode,
   QueuedMessage,
@@ -30,7 +31,16 @@ import type {
 import { api, ApiError } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
-export interface DualComposerProps {
+import type { SideQuestion } from '../hooks/useSessionStream';
+
+export interface ComposerPreferences {
+  modifiedEnter: boolean;
+  skills: SkillIndexEntry[];
+  sideQuestion: SideQuestion | null;
+  dismissSideQuestion: () => void;
+}
+
+export interface DualComposerProps extends ComposerPreferences {
   sessionId?: string;
   spaceId?: string;
   compact?: boolean;
@@ -114,6 +124,10 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   sessionId,
   spaceId,
   compact = false,
+  modifiedEnter,
+  skills,
+  sideQuestion,
+  dismissSideQuestion,
   value,
   onChange,
   attachments,
@@ -292,6 +306,15 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     );
   };
 
+  const sideMode = /^\s*\/btw(?:\s|$)/i.test(value);
+  const skillMode = /^\s*\/skill:/i.test(value);
+  const keyLabel = modifiedEnter ? (/Mac/.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter') : 'Enter';
+  const sendLabel = sideMode ? (locale === 'en' ? 'Ask aside' : '侧问') : (isRunning ? t.composer.steer : t.composer.send);
+  const slashList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    slashList.current?.children[slashIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [slashIdx]);
+
   const slashCommands = useMemo<SlashCommandItem[]>(
     () => [
       {
@@ -310,6 +333,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
             : '/honest 严格求真模式别名 (/strict)',
         fillText: '/strict ',
       },
+      { command: '/btw', desc: locale === 'en' ? 'Temporary question · no tools · billed normally' : '临时侧问 · 不用工具 · 正常计费', fillText: '/btw ' },
+      { command: '/skill:', desc: locale === 'en' ? 'Select a trusted skill for this turn' : '选择本轮使用的可信技能' },
       { command: '/grill-me', desc: locale === 'en' ? 'Start decision interview (/grill-me)' : '发起决策访谈澄清范围 (/grill-me)', fillText: '/grill-me ' },
       { command: '/research', desc: locale === 'en' ? 'Plan cited research (/research)' : '发起有来源受控研究 (/research)', fillText: '/research ' },
       { command: '/swarm', desc: locale === 'en' ? 'Run read-only parallel subagents (/swarm)' : '启动只读并行协作子代理 (/swarm)', fillText: '/swarm ' },
@@ -339,13 +364,22 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       return [];
     }
     const q = trimmed.toLowerCase();
+    if (q.startsWith('/skill:')) {
+      const prefix = q.slice(7);
+      return skills.filter((skill) => skill.trustStatus === 'trusted' &&
+        (skill.name.startsWith(prefix) || skill.skillKey.startsWith(prefix))).map((skill) => {
+        const ambiguous = skills.some((other) => other.name === skill.name && other.skillKey !== skill.skillKey);
+        const command = '/skill:' + (ambiguous ? skill.skillKey : skill.name);
+        return { command, desc: skill.description, fillText: command + ' ' };
+      });
+    }
     return slashCommands.filter((item) => item.command.startsWith(q));
-  }, [value, slashDismissed, slashCommands]);
+  }, [value, slashDismissed, slashCommands, skills]);
 
   const activeAtMention = useMemo(() => {
-    if (atDismissed || slashSuggestions.length > 0) return null;
+    if (sideMode || atDismissed || slashSuggestions.length > 0) return null;
     return extractAtMention(value, cursorPos);
-  }, [value, cursorPos, atDismissed, slashSuggestions.length]);
+  }, [value, cursorPos, atDismissed, slashSuggestions.length, sideMode]);
 
   useEffect(() => {
     if (!sessionId || !activeAtMention) {
@@ -381,7 +415,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   const applySlashCommand = (item: SlashCommandItem) => {
     const next = item.fillText ?? item.command;
     onChange(next);
-    setSlashDismissed(true);
+    setSlashDismissed(next !== '/skill:');
+    setSlashIdx(0);
     window.setTimeout(() => textareaRef.current?.focus(), 0);
   };
 
@@ -410,7 +445,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   );
   const canSend =
     (value.trim().length > 0 || attachments.some((a) => a.uploadStage !== 'error')) &&
-    !hasUploadingAttachment &&
+    (sideMode ? !(sideQuestion && !sideQuestion.answer && !sideQuestion.error) : !hasUploadingAttachment) &&
     !disabled;
 
   const patchAttachmentById = (
@@ -526,7 +561,14 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === 'Enter' && (e.shiftKey || (modifiedEnter && !e.ctrlKey && !e.metaKey))) return;
+    if (e.key === 'Escape' && sideQuestion && !slashSuggestions.length && !activeAtMention) {
+      e.preventDefault();
+      e.stopPropagation();
+      dismissSideQuestion();
+      return;
+    }
 
     if (atResults.length > 0 && activeAtMention) {
       if (e.key === 'ArrowDown') {
@@ -586,7 +628,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       }
     }
 
-    if (e.key === 'Tab' && !e.shiftKey && isRunning) {
+    if (e.key === 'Tab' && !e.shiftKey && isRunning && !sideMode && !skillMode) {
       e.preventDefault();
       if (canSend) onSend('queue');
       return;
@@ -722,28 +764,49 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         </div>
       )}
 
+      {sideQuestion && (
+        <section data-testid="side-question" aria-live="polite" className="mb-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs">
+          <div className="flex items-center gap-2">
+            <strong className="text-[var(--accent)] shrink-0">{locale === 'en' ? 'Aside' : '临时侧问'}</strong>
+            <span className="truncate flex-1" title={sideQuestion.question}>{sideQuestion.question}</span>
+            <button type="button" onClick={dismissSideQuestion} aria-label={t.common.close} className="p-1 rounded hover:bg-[var(--bg-hover)]"><X size={14} /></button>
+          </div>
+          <div className="mt-1 overflow-y-auto max-h-[20vh] whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed" tabIndex={0}>
+            {sideQuestion.answer?.text || sideQuestion.error || (locale === 'en' ? 'Waiting for an answer…' : '正在回答…')}
+          </div>
+          <div className="mt-1 text-[11px] text-[var(--fg-muted)] [overflow-wrap:anywhere]">
+            {sideQuestion.answer && <>{sideQuestion.answer.model} · {sideQuestion.answer.promptTokens + sideQuestion.answer.completionTokens} tokens · ${sideQuestion.answer.estimatedUsd.toFixed(6)} · </>}
+            {locale === 'en' ? 'Not saved to chat' : '不写入对话'}
+          </div>
+        </section>
+      )}
+      {sideMode && <p className="mb-1.5 text-[11px] text-[var(--fg-muted)]">
+        {locale === 'en' ? 'Text only · recent branch context · billed normally · no chat history' : '仅参考本分支近期文字 · 不使用附件和工具 · 正常计费 · 不写入对话'}
+      </p>}
+
       {/* Slash Command Auto-Complete */}
       {slashSuggestions.length > 0 && (
         <div
           role="listbox"
+          ref={slashList}
           aria-label={t.composer.slashListLabel}
-          className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-lg)] overflow-hidden"
+          className="mb-2 max-h-[28vh] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-lg)]"
         >
           {slashSuggestions.map((item, idx) => (
             <button
               key={item.command}
+              role="option"
+              aria-selected={idx === slashIdx}
               type="button"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                applySlashCommand(item);
-              }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => applySlashCommand(item)}
               className={`w-full px-3.5 py-2 flex items-center justify-between text-xs text-left cursor-pointer transition-colors ${
                 idx === slashIdx
                   ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                   : 'hover:bg-[var(--bg-hover)] text-[var(--fg-primary)]'
               }`}
             >
-              <span className="omni-mono font-semibold">{item.command}</span>
+              <span className="omni-mono font-semibold truncate shrink-0 max-w-[70%]" title={item.command}>{item.command}</span>
               <span className="text-[var(--fg-muted)] truncate ml-3">{item.desc}</span>
             </button>
           ))}
@@ -848,7 +911,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         <div className="mb-2 px-3 py-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5 min-w-0 text-[var(--accent)]">
             <Zap className="w-3.5 h-3.5 shrink-0 animate-pulse" strokeWidth={1.5} />
-            <span className="truncate">{t.composer.runningHint}</span>
+            <span className="truncate">{t.composer.runningHint.replace('Enter', keyLabel)}</span>
           </div>
           <button
             type="button"
@@ -882,6 +945,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       >
         <textarea
           ref={textareaRef}
+          data-testid="message-composer"
+          aria-keyshortcuts={modifiedEnter ? 'Control+Enter Meta+Enter' : 'Enter'}
           value={value}
           onChange={(e) => {
             setSlashDismissed(false);
@@ -900,7 +965,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           }}
           rows={compact ? 2 : 3}
           disabled={disabled}
-          placeholder={isRunning ? t.composer.placeholderRunning : t.composer.placeholderIdle}
+          placeholder={isRunning ? t.composer.placeholderRunning.replace('Enter', keyLabel) : modifiedEnter
+            ? (locale === 'en' ? `Ask anything · ${keyLabel} to send · / for commands` : `输入问题，${keyLabel} 发送，/ 查看命令`) : t.composer.placeholderIdle}
           className={`w-full ${
             compact ? 'px-3 pt-2 pb-1.5 text-[13px]' : 'px-4 pt-3 pb-2 text-[14px]'
           } bg-transparent text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none resize-none leading-relaxed`}
@@ -946,19 +1012,19 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               type="button"
               disabled={!canSend}
               onClick={() => onSend(isRunning ? 'inject' : 'normal')}
-              aria-label={isRunning ? t.composer.steer : t.composer.send}
+              aria-label={sendLabel} title={`${sendLabel} · ${keyLabel}`}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap transition-opacity"
             >
               <ArrowUp className="w-3 h-3" strokeWidth={1.8} />
-              <span>{isRunning ? t.composer.steer : t.composer.send}</span>
+              <span>{sendLabel}</span>
             </button>
           </div>
         ) : (
           <div
             data-testid="composer-toolbar"
-            className="flex items-center justify-between gap-1 px-2.5 py-1.5 border-t border-[var(--border-subtle)] text-[11px] flex-nowrap overflow-x-auto max-[560px]:flex-wrap"
+            className="omni-composer-toolbar flex items-center justify-between gap-1 px-2.5 py-1.5 border-t border-[var(--border-subtle)] text-[11px] flex-wrap"
           >
-            <div className="flex items-center gap-1 min-w-0 shrink-0">
+            <div className="flex flex-wrap items-center gap-1 min-w-0">
               <button
                 type="button"
                 onClick={cyclePermission}
@@ -979,7 +1045,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 value={modelId}
                 onChange={(e) => onChangeModel(e.target.value)}
                 aria-label={t.composer.modelSelectLabel}
-                className="max-w-[126px] min-w-[80px] px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)] shrink-0"
+                className="omni-model-choice max-w-[126px] min-w-[80px] px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)] shrink-0"
               >
                 {modelList.length === 0 ? (
                   <option value="">{t.composer.noModelOption}</option>
@@ -1003,7 +1069,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 }`}
               >
                 <EyeOff className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-[680px]:hidden">{t.composer.privacyMask}</span>
+                <span className="omni-composer-detail">{t.composer.privacyMask}</span>
               </button>
 
               {onToggleStrictHonesty && (
@@ -1028,7 +1094,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                   }`}
                 >
                   <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                  <span className="max-[960px]:hidden">
+                  <span className="omni-composer-detail">
                     {locale === 'en' ? 'Honest' : '求真反馈'}
                   </span>
                 </button>
@@ -1041,7 +1107,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 <Paperclip className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-[680px]:hidden">{t.composer.attach}</span>
+                <span className="omni-composer-detail">{t.composer.attach}</span>
               </button>
 
               {voiceInputEnabled && (
@@ -1097,7 +1163,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-1 shrink-0 ml-auto">
+            <div className="flex flex-wrap items-center gap-1 ml-auto">
               <button
                 type="button"
                 onClick={onForkLatest}
@@ -1105,7 +1171,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 <GitFork className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-[620px]:hidden">{t.composer.branch}</span>
+                <span className="omni-composer-action">{t.composer.branch}</span>
               </button>
 
               <button
@@ -1115,7 +1181,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 <Split className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-[620px]:hidden">{t.composer.handoff}</span>
+                <span className="omni-composer-action">{t.composer.handoff}</span>
               </button>
 
               <button
@@ -1126,10 +1192,10 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 <ListChecks className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-[620px]:hidden">{t.composer.plan}</span>
+                <span className="omni-composer-action">{t.composer.plan}</span>
               </button>
 
-              {isRunning && (
+              {isRunning && !sideMode && !skillMode && (
                 <button
                   type="button"
                   disabled={!canSend}
@@ -1146,11 +1212,11 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 type="button"
                 disabled={!canSend}
                 onClick={() => onSend(isRunning ? 'inject' : 'normal')}
-                aria-label={isRunning ? t.composer.steer : t.composer.send}
+                aria-label={sendLabel} title={`${sendLabel} · ${keyLabel}`}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 whitespace-nowrap shrink-0 cursor-pointer transition-opacity"
               >
                 <ArrowUp className="w-3.5 h-3.5 shrink-0" strokeWidth={1.8} />
-                <span>{isRunning ? t.composer.steer : t.composer.send}</span>
+                <span>{sendLabel}</span>
               </button>
             </div>
           </div>

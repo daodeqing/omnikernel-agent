@@ -22,9 +22,10 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -461,9 +462,9 @@ async function waitForSessionIdle(baseUrl, token, sessionId, timeoutMs = 15_000)
 }
 
 async function main() {
-  const { createDaemonServer } = await import(path.join(ROOT_DIR, 'dist', 'daemon.mjs'));
+  const { createDaemonServer } = await import(pathToFileURL(path.join(ROOT_DIR, 'dist', 'daemon.mjs')).href);
 
-  const tmpRoot = fs.mkdtempSync('/tmp/omnikernel-w2-');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'omnikernel-w2-'));
   const dataDir = path.join(tmpRoot, 'data');
   const workspaceDir = path.join(tmpRoot, 'workspace');
   const fixturesDir = path.join(tmpRoot, 'fixtures');
@@ -1194,8 +1195,8 @@ if (fmt === 'pdf') {
       token,
       body: {
         mode: 'local_cli',
-        cliCommand: fixtureParserPath,
-        cliArgs: [],
+        cliCommand: process.execPath,
+        cliArgs: [fixtureParserPath],
         pinnedVersion: 'fixture-v1',
         pinnedSha256: 'f'.repeat(64),
         conversionMode: 'local',
@@ -1211,8 +1212,8 @@ if (fmt === 'pdf') {
       token,
       body: {
         mode: 'local_cli',
-        cliCommand: fixtureParserPath,
-        cliArgs: [],
+        cliCommand: process.execPath,
+        cliArgs: [fixtureParserPath],
         pinnedVersion: 'fixture-v1',
         pinnedSha256: parserSha,
         conversionMode: 'local',
@@ -1431,8 +1432,10 @@ if (fmt === 'pdf') {
     logStep(9, 9, 'Real Chromium UI E2E (upload -> citation jump -> reload -> 600–1440px & themes)');
     const { chromium } = await import('playwright-core');
     const chromePath =
-      ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) =>
-        fs.existsSync(p),
+      [process.env.CHROME_PATH, process.env.CHROMIUM_PATH, '/usr/bin/google-chrome', '/usr/bin/chromium',
+        '/usr/bin/chromium-browser', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].find((p) =>
+        p && fs.existsSync(p),
       ) || undefined;
     browser = await chromium.launch({
       headless: true,

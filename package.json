@@ -1,6 +1,6 @@
 {
   "name": "omnikernel-agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "private": true,
   "engines": {
@@ -21,6 +21,7 @@
     "start": "node dist/daemon.mjs",
     "launch": "node scripts/launcher.mjs",
     "verify": "node scripts/verify-phase1.mjs",
+    "verify:waves": "node scripts/verify-wave1.mjs && node scripts/verify-wave2.mjs && node scripts/verify-wave3.mjs && node scripts/verify-wave4.mjs && node scripts/verify-wave5.mjs && node scripts/verify-wave6.mjs && node scripts/verify-wave7.mjs && node scripts/verify-wave8.mjs",
     "verify:ui": "node scripts/verify-ui-e2e.mjs",
     "verify:standalone": "node scripts/verify-standalone-app.mjs",
     "verify:all": "node scripts/verify-phase1.mjs && node scripts/verify-phase2.mjs && node scripts/verify-phase3.mjs",

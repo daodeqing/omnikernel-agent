@@ -72,7 +72,7 @@ function canonicalizeValue(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => canonicalizeValue(item));
   }
-  const sorted: Record<string, unknown> = {};
+  const sorted: Record<string, unknown> = Object.create(null);
   for (const key of Object.keys(value as Record<string, unknown>).sort()) {
     sorted[key] = canonicalizeValue((value as Record<string, unknown>)[key]);
   }
@@ -1368,6 +1368,42 @@ export class SafetyGuard {
       action: toolName,
       riskLevel: 'controlled',
     };
+  }
+
+  /** This decision only permits a retry. The tool must still pass its own policy. */
+  async confirmRepeatedCall(input: {
+    sessionId: string;
+    spaceId: string;
+    actorId: string;
+    runId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    count: number;
+    signal: AbortSignal;
+    locale: 'en' | 'zh-CN';
+  }): Promise<boolean> {
+    const { sessionId, spaceId, actorId, runId, toolName, args, count, signal } = input;
+    if (signal.aborted) return false;
+    const binding = { actorId, spaceId, runId, action: 'repeat_tool', target: toolName };
+    const reason = input.locale === 'en'
+      ? `Identical call #${count} to ${toolName}. Allow this retry once? Reject to stop this turn. Other safety checks still apply.`
+      : `${toolName} 已连续第 ${count} 次请求相同参数。是否再试一次？拒绝将停止本轮，批准后仍须通过原有安全检查。`;
+    const { approval, decisionPromise } = this.requestApproval(sessionId, toolName, args, reason, binding);
+    const cancel = () => {
+      if (this.pendingDecisions.has(approval.id)) this.decideApproval(approval.id, 'rejected', 'Retry cancelled or expired');
+    };
+    const timer = setTimeout(cancel, Math.max(1, (approval.expires_at ?? Date.now()) - Date.now()));
+    timer.unref();
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      if (signal.aborted) cancel();
+      const decision = await decisionPromise;
+      return decision.approved && !signal.aborted &&
+        this.verifyAndConsumeApproval(approval.id, { ...binding, sessionId, args }).valid;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+    }
   }
 
   requestApproval(

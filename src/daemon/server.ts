@@ -273,6 +273,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   });
   const agentLoop = new AgentLoop({
     config,
+    safetyGuard,
     db,
     sessionTree,
     toolRegistry,

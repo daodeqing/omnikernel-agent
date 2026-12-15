@@ -17,6 +17,7 @@ import { AutomationDrawer, type AutoTab } from './components/AutomationDrawer';
 import { ChatMessageList } from './components/ChatMessageList';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { DualComposer } from './components/DualComposer';
+import { ConversationSearch, SearchButton } from './components/ConversationSearch';
 import { EcosystemPanel } from './components/EcosystemPanel';
 import { GatewaySettings } from './components/GatewaySettings';
 import { GeneMatrixDrawer } from './components/GeneMatrixDrawer';
@@ -60,6 +61,21 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const [visualRailOpen, setVisualRailOpen] = useState(true);
   const [tokenInput, setTokenInput] = useState('');
   const [strictHonesty, setStrictHonesty] = useState(false);
+  const [modifiedEnter, setModifiedEnter] = useState(() => {
+    try { return localStorage.getItem('omnikernel.sendKey') === 'modified-enter'; }
+    catch { return false; }
+  });
+  const [findSignal, setFindSignal] = useState(0);
+  const openFind = useCallback(() => {
+    if (uiMode === 'visual') setVisualRailOpen(true);
+    setFindSignal((previous) => previous + 1);
+  }, [uiMode]);
+  const closeFind = useCallback(() => {
+    setFindSignal(0);
+    document.querySelector<HTMLTextAreaElement>('[data-testid="message-composer"]')?.focus({ preventScroll: true });
+  }, []);
+  const find = { focusSignal: findSignal, onOpen: openFind, onClose: closeFind };
+  useEffect(() => { setFindSignal(0); }, [boot.activeSessionId, uiMode]);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -99,6 +115,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   });
 
   useEffect(() => {
+    if (findSignal > 0) return;
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [stream.ancestryChain.length, stream.sessionLive.text]);
 
@@ -242,6 +259,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       else if (rightDrawerOpen) setRightDrawerOpen(false);
     },
     onTogglePalette: () => setPaletteOpen((v) => !v),
+    onFind: openFind,
+    onCloseFind: findSignal ? closeFind : undefined,
     onToggleUiMode: handleToggleUiMode,
     onForkLatest: stream.handleForkLatest,
     onOpenHandoff: () => void handleOpenHandoff(),
@@ -285,6 +304,13 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
             setArenaOpen(false);
             setLeftDrawerOpen(false);
           }),
+      },
+      {
+        id: 'find-in-branch',
+        group: t.palette.groupView,
+        label: locale === 'en' ? 'Find in this branch' : '搜索当前分支',
+        shortcut: 'Ctrl+F',
+        run: openFind,
       },
       {
         id: 'toggle-mode',
@@ -444,6 +470,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     t,
     locale,
     boot,
+    openFind,
     uiMode,
     rightInspectorOpen,
     arenaOpen,
@@ -501,6 +528,13 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         </form>
       </div>
     );
+
+  const composerPreferences = {
+    modifiedEnter,
+    skills: boot.genes.find((g) => g.id === 'skills_registry')?.enabled ? stream.skillsList : [],
+    sideQuestion: stream.sideQuestion,
+    dismissSideQuestion: stream.dismissSideQuestion,
+  };
 
   if (isMobileRoute) {
     return (
@@ -795,7 +829,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           sessionId={boot.activeSessionId}
           spaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
           visualRailOpen={visualRailOpen}
-          onCloseRail={() => setVisualRailOpen(false)}
+          find={find}
+          composerPreferences={composerPreferences}
+          onCloseRail={() => { setFindSignal(0); setVisualRailOpen(false); }}
           sessionApprovals={sessionApprovals}
           onDecideApproval={async (id, decision, note) => {
             await api.decideApproval(id, decision, note);
@@ -1000,11 +1036,13 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                       </span>
                     )}
                   </div>
-                  <span className="text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
-                    {turnCount} {t.chat.turnsUnit}
-                  </span>
+                  <div className="flex items-center gap-2 text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
+                    <SearchButton onOpen={openFind} />
+                    <span>{turnCount} {t.chat.turnsUnit}</span>
+                  </div>
                 </div>
 
+                {findSignal > 0 && <ConversationSearch {...find} messages={stream.ancestryChain} live={stream.sessionLive.text} />}
                 <ChatMessageList
                   ancestryChain={stream.ancestryChain}
                   plans={stream.plans}
@@ -1047,6 +1085,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                 />
 
                 <DualComposer
+                  {...composerPreferences}
                   sessionId={boot.activeSessionId}
                   spaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
                   value={stream.composerText}
@@ -1125,6 +1164,12 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       />
 
       <GatewaySettings
+        modifiedEnter={modifiedEnter}
+        onSaveModifiedEnter={(enabled) => {
+          setModifiedEnter(enabled);
+          try { localStorage.setItem('omnikernel.sendKey', enabled ? 'modified-enter' : 'enter'); }
+          catch { boot.setErrorBanner(locale === 'en' ? 'Send key changed for this window only.' : '本机存储不可用，发送按键仅在当前窗口生效。'); }
+        }}
         open={settingsOpen}
         settings={boot.settings}
         genes={boot.genes}

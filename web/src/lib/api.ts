@@ -267,6 +267,15 @@ export function buildAuthorizedUrl(path: string): string {
   return `${resolved}${sep}token=${encodeURIComponent(token)}`;
 }
 
+export interface SideAnswer {
+  text: string;
+  model: string;
+  gatewayId: string;
+  promptTokens: number;
+  completionTokens: number;
+  estimatedUsd: number;
+}
+
 async function requestJson<T>(
   path: string,
   options: RequestInit = {},
@@ -523,6 +532,13 @@ export const api = {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/files/write`, {
       method: 'POST',
       body: JSON.stringify({ path: filePath, content }),
+    });
+  },
+
+  askSideQuestion(sessionId: string, content: string, locale: AppLocale, signal: AbortSignal):
+    Promise<{ sideAnswer: SideAnswer; budget: BootstrapPayload['budget'] }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/send`, {
+      method: 'POST', signal, body: JSON.stringify({ content, locale }),
     });
   },
 

@@ -1,6 +1,6 @@
 [package]
 name = "omnikernel-agent"
-version = "0.2.0"
+version = "0.3.0"
 description = "Zero-bloat, local-first, dual-mode Microkernel AI Agent Client"
 authors = ["OmniKernel Contributors"]
 edition = "2021"

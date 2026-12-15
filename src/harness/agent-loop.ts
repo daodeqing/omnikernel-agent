@@ -12,6 +12,7 @@ import {
   RoleRequestError,
   type RoleRequestService,
 } from '../providers/role-request-service.js';
+import { computeArgsHash, type SafetyGuard } from '../runtime/safety-guard.js';
 import type { PiiRedactor } from '../runtime/pii-redactor.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type { ObjectStore } from '../storage/object-store.js';
@@ -75,6 +76,7 @@ interface SendMessageInput {
   attachments?: AttachmentInput[];
   attachmentIds?: string[];
   actorId?: string;
+  explicitSkill?: { key: string; hash: string; body: string };
 }
 
 interface SendMessageResponse {
@@ -129,6 +131,7 @@ export class AgentLoop {
   private readonly toolRegistry: ToolRegistry;
   private readonly gatewayPool: GatewayPool;
   private readonly roleRequestService: RoleRequestService;
+  private readonly safetyGuard: SafetyGuard;
   private readonly piiRedactor: PiiRedactor;
   private readonly orchestrator: Orchestrator;
   private readonly geneCatalog?: GeneCatalog;
@@ -157,6 +160,7 @@ export class AgentLoop {
     toolRegistry: ToolRegistry;
     gatewayPool: GatewayPool;
     roleRequestService: RoleRequestService;
+    safetyGuard: SafetyGuard;
     piiRedactor: PiiRedactor;
     orchestrator: Orchestrator;
     geneCatalog?: GeneCatalog;
@@ -172,6 +176,7 @@ export class AgentLoop {
     this.toolRegistry = deps.toolRegistry;
     this.gatewayPool = deps.gatewayPool;
     this.roleRequestService = deps.roleRequestService;
+    this.safetyGuard = deps.safetyGuard;
     this.piiRedactor = deps.piiRedactor;
     this.orchestrator = deps.orchestrator;
     this.geneCatalog = deps.geneCatalog;
@@ -416,6 +421,7 @@ export class AgentLoop {
       sessionId: input.sessionId,
       role: 'user',
       content: storedContent,
+      ...(input.explicitSkill ? { branchLabel: `skill:${input.explicitSkill.key} · ${input.explicitSkill.hash.slice(0, 12)}` } : {}),
     });
 
     for (const doc of resolvedDocAttachments) {
@@ -454,7 +460,7 @@ export class AgentLoop {
       modelOverride: input.modelOverride ?? null,
     });
 
-    void this.executeTurn(input, runState);
+    void this.executeTurn(input, runState, userMessage.id);
 
     return {
       accepted: true,
@@ -482,6 +488,7 @@ export class AgentLoop {
     sessionId: string,
     systemPrompt: string,
     shouldRedact: boolean,
+    skillContext?: { messageId: string; instructions: string },
   ): ChatMessagePayload[] {
     const chain = this.sessionTree.getAncestryChain(sessionId);
     const messages: ChatMessagePayload[] = [
@@ -492,7 +499,9 @@ export class AgentLoop {
     ];
 
     for (const msg of chain) {
-      const safeText = shouldRedact ? this.piiRedactor.redact(msg.content).redacted : msg.content;
+      const text = skillContext && msg.id === skillContext.messageId
+        ? `${msg.content}\n\n${skillContext.instructions}` : msg.content;
+      const safeText = shouldRedact ? this.piiRedactor.redact(text).redacted : text;
 
       if (msg.role === 'user') {
         messages.push({ role: 'user', content: safeText });
@@ -563,7 +572,9 @@ export class AgentLoop {
     return val;
   }
 
-  private async executeTurn(input: SendMessageInput, runState: ActiveRunState): Promise<void> {
+  private async executeTurn(input: SendMessageInput, runState: ActiveRunState, userMessageId: string): Promise<void> {
+    let lastCall = '';
+    let consecutive = 0;
     const { sessionId, runId, abortController } = runState;
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
@@ -597,6 +608,11 @@ export class AgentLoop {
         }
       }
 
+      const skillContext = input.explicitSkill ? {
+        messageId: userMessageId,
+        instructions: `[User-selected skill ${input.explicitSkill.key}, this turn only. No permission grants or automatic script execution.]\n${input.explicitSkill.body}`,
+      } : undefined;
+
       for (let step = 0; step < MAX_AGENT_STEPS; step += 1) {
         if (abortController.signal.aborted) {
           throw new DOMException('Aborted', 'AbortError');
@@ -619,6 +635,7 @@ export class AgentLoop {
         // Drain any Enter mid-turn steering messages before the model step
         if (runState.steeringBuffer.length > 0) {
           const drained = runState.steeringBuffer.splice(0, runState.steeringBuffer.length);
+          if (drained.some((item) => !/^(?:hook|ext)_/.test(item.id))) lastCall = '';
           for (const steer of drained) {
             steer.status = 'dispatched';
             this.sessionTree.appendMessage({
@@ -656,7 +673,7 @@ export class AgentLoop {
           space?.memory_bank_md,
           { strictHonesty: effectiveStrictHonesty },
         );
-        const messages = this.buildChatHistory(sessionId, systemPrompt, shouldRedact);
+        const messages = this.buildChatHistory(sessionId, systemPrompt, shouldRedact, skillContext);
         if (step === 0 && attachments.length > 0) {
           const textAttachBlocks = attachments
             .filter((a) => typeof a.textContent === 'string' && a.textContent.length > 0)
@@ -740,7 +757,7 @@ export class AgentLoop {
           routing.chat.modelId?.trim() ||
           undefined;
 
-        const savedSettings = this.db.getSetting<Partial<AppSettings>>('app_settings', {});
+        const savedSettings = this.db.getSetting<Partial<AppSettings>>('settings', {});
         const activeLocale: AppLocale = savedSettings.locale === 'en' ? 'en' : 'zh-CN';
         const compacted = compactChatMessages(messages);
 
@@ -850,7 +867,7 @@ export class AgentLoop {
             cachedTokens: resp.cachedTokens,
           });
 
-          for (const tc of restoredCalls) {
+          for (const [index, tc] of restoredCalls.entries()) {
             if (abortController.signal.aborted) {
               throw new DOMException('Aborted', 'AbortError');
             }
@@ -916,6 +933,28 @@ export class AgentLoop {
                 error: hookBlockedReason,
               };
             } else {
+              // Compare the final arguments after PII restoration and all rewrites.
+              const fingerprint = computeArgsHash({ name: effectiveCall.name, args: effectiveCall.arguments });
+              consecutive = fingerprint === lastCall ? consecutive + 1 : 1;
+              lastCall = fingerprint;
+              if (consecutive >= 3) {
+                const approved = await this.safetyGuard.confirmRepeatedCall({
+                  sessionId, spaceId: session.space_id, runId, actorId: input.actorId ?? 'local-master',
+                  toolName: effectiveCall.name, args: effectiveCall.arguments, count: consecutive,
+                  signal: abortController.signal, locale: activeLocale,
+                });
+                if (!approved || abortController.signal.aborted) {
+                  // Close every outstanding call to keep the next provider request valid.
+                  for (const pending of restoredCalls.slice(index)) {
+                    this.sessionTree.appendMessage({
+                      sessionId, role: 'tool', toolCallId: pending.id,
+                      content: activeLocale === 'en' ? 'Retry stopped. Tool not executed.' : '已停止重复调用，工具未执行。',
+                    });
+                  }
+                  throw new DOMException('Retry stopped', 'AbortError');
+                }
+                this.db.updateSession(sessionId, { status: 'running' });
+              }
               this.emitEvent(sessionId, 'tool.started', {
                 runId,
                 toolCallId: effectiveCall.id,
@@ -931,7 +970,7 @@ export class AgentLoop {
                 invocationSource: 'model',
                 requireActivation: true,
                 workspaceDir,
-                permissionMode: session.permission_mode,
+                permissionMode: this.db.getSession(sessionId)?.permission_mode ?? 'readonly',
                 messageId: assistantMsg.id,
                 emitOutput: (chunk: string) => {
                   this.emitEvent(sessionId, 'tool.output', {

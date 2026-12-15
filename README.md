@@ -15,7 +15,7 @@
 4. **Sovereign Multi-Model Routing (`8317` CLIProxyAPI Native)**: First-class support for local OpenAI-compatible multi-account gateways (`http://127.0.0.1:8317/v1`) and any BYOK provider with automatic HTTP 429 failover, ChatWise-style pre-routing (vision/reasoning helper), Msty-style 2–4 model Split Arena + Monitor Judge, and reversible local PII/secret redaction.
 5. **Dual-Track Native Delivery (Windows + Omarchy Linux + macOS, Zero Electron Bloat, Zero Telemetry)**:
    - **Track A (Instant Cross-Platform)**: Lightweight Node.js v24 authenticated Daemon (`node:sqlite`, resumable WS streams) + 20ms React/Vite UI (IndexedDB local-first + block-memoized Markdown) + frameless Chrome/Edge `--app` desktop launcher (with native `--ozone-platform=wayland` on **Omarchy / Hyprland**, live `~/.config/omarchy/current/theme/colors.toml` theme sync, Walker `.desktop` & `systemd --user` integration) + LAN QR Mobile Approval Companion.
-   - **Track B (Native `.exe` / Linux `.AppImage` via CI)**: GitHub Actions automated **Tauri v2** native desktop compilation (Windows `.exe`/NSIS, Linux/Omarchy `.AppImage`/`.deb` + Arch `PKGBUILD`, macOS `.dmg`).
+   - **Track B (Native `.exe` / Linux `.AppImage` via CI)**: GitHub Actions automated **Tauri v2** native desktop compilation (Windows NSIS, MSI and portable ZIP, Linux/Omarchy AppImage, DEB, Arch package and portable TAR.GZ).
 
 ---
 
@@ -35,11 +35,11 @@ This repository is pre-configured for autonomous end-to-end coding, testing, and
 | [`docs/CLOUD_PROMPT.md`](./docs/CLOUD_PROMPT.md) | Copy-paste launch prompts to start Antigravity Cloud immediately |
 | [`docs/references/2026-ai-client-panorama-report.docx`](./docs/references/2026-ai-client-panorama-report.docx) | Original 29-page 2026 AI Client Panorama Research Report |
 | [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) | Cross-platform CI (`ubuntu-latest` + `windows-latest`) on Node.js 24 |
-| [`.github/workflows/release-desktop.yml`](./.github/workflows/release-desktop.yml) | Automated Tauri v2 native desktop installer compiler (Windows `.exe` / Linux / macOS) |
+| [`.github/workflows/release-desktop.yml`](./.github/workflows/release-desktop.yml) | Automated Tauri v2 native desktop installer compiler (Windows and Linux/Omarchy) |
 
 ---
 
-## Implemented Capabilities Overview (Phase 1–3 + Incremental Waves 1–7)
+## Implemented Capabilities Overview (Phase 1–3 + Incremental Waves 1–8)
 
 All optional capability packs keep **0 cold-start Schema Tokens** (lazy `ToolSearch` registration). Optional integrations that touch external networks, desktop input, audio devices, or third-party protocols ship **disabled by default (`enabled: false`, zero idle egress, zero telemetry)** until explicitly enabled by the user.
 
@@ -54,6 +54,7 @@ All optional capability packs keep **0 cold-start Schema Tokens** (lazy `ToolSea
 | **Wave 5** | Reconnectable PTY terminal (zero Node C++ native addons; Rust `portable-pty` helper / controlled process bridge, Takeover clears queued agent input, password masking), Freefall-style **LivePilot** desktop sidecar (`live_pilot`), pluggable offline **Voice Input** (`voice_input`) | `live_pilot` & `voice_input` **default OFF**; double-`Esc` kill switch; voice inserts into draft only (never auto-sends) |
 | **Wave 6** | `/honest` (`/strict`) truthfulness & blocker-first mode + `[STRICT_HONESTY_SIGNAL]`, **Repo Symbol Map** (`repo_map` reusing LSP with honest degraded fallback), **Local Model Residency & Idle TTL** (`local_model_lifecycle`, strict client-ownership eviction), Unified Settings Center | `/honest` **default OFF** (`0` cold-start token tax); `repo_map` & `local_model_lifecycle` lazy |
 | **Wave 7** | **IM External Task Entry** (`im_bridge`: Telegram long-polling / Discord / Webhook, single-use pairing, allowlist, crash-safe atomic cursor, inbox drafts), **A2A v1.0 Remote Bridge** (`a2a_bridge`: shared `contextId`, cross-task artifact isolation, `needs_reconcile` cancel), **MCP Apps** (`mcp_apps`: read-only `ui://` sandboxed iframe with strict CSP + per-render `nonce` + plain-text fallback) | `im_bridge`, `a2a_bridge`, `mcp_apps` **all default OFF (0 idle egress)**; IM receives `403` on approvals; master Bearer token never sent to A2A endpoints or MCP App sandboxes |
+| **Wave 8** | Current-branch search and question history (Ctrl/⌘+F), `/btw` temporary text questions, `/skill:name` trusted skills, optional Ctrl/⌘+Enter and repeated-call approval | [Selection and verification](./docs/WAVE8_SELECTION.md). Side questions use the configured model and budget. Only the current turn receives the selected skill. |
 
 ---
 
@@ -63,7 +64,9 @@ All optional capability packs keep **0 cold-start Schema Tokens** (lazy `ToolSea
 npm ci && npm --prefix web ci
 npm run typecheck
 npm run build
-# Full regression gate (13 suites):
+# Desktop sidecars require stable Rust. Set CHROME_PATH to a Chromium executable.
+npm run prepare:sidecar
+node scripts/verify-sidecars.mjs
 node scripts/verify-phase1.mjs
 node scripts/verify-phase2.mjs
 node scripts/verify-phase3.mjs
@@ -74,6 +77,7 @@ node scripts/verify-wave4.mjs
 node scripts/verify-wave5.mjs
 node scripts/verify-wave6.mjs
 node scripts/verify-wave7.mjs
+node scripts/verify-wave8.mjs
 npm run verify:ui
 ```
 
@@ -84,7 +88,7 @@ npm run verify:ui
 1. Open this repository (`daodeqing/omnikernel-agent`) in **Antigravity Cloud**.
 2. Copy the Phase 1 launch prompt from [`docs/CLOUD_PROMPT.md`](./docs/CLOUD_PROMPT.md) and send it.
 3. The Cloud Agent will automatically read `AGENTS.md`, `docs/ARCHITECTURE_SPECS.md`, and `docs/TASKS.md`, implement Phase 1 end-to-end, run the full automated verification suite (`verify-phase1.mjs`), and push green CI commits.
-4. Once `src-tauri/` is added (Track B), trigger the **Build & Release Desktop (Tauri v2)** workflow in GitHub Actions to download the compiled Windows `.exe` installer directly from Artifacts / Releases.
+4. Run `gh workflow run release-desktop.yml --ref <branch>` for desktop packages. Each platform artifact includes a SHA-256 manifest. A branch build does not publish a tag.
 
 ---
 

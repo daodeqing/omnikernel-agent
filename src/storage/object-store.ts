@@ -572,7 +572,7 @@ export class ObjectStore {
       const bucket = spaceStorageBucket(upload.space_id);
       const bucketDir = path.join(this.blobsDir, bucket);
       fs.mkdirSync(bucketDir, { recursive: true });
-      const relPath = path.join('blobs', bucket, `${blobId}.bin`);
+      const relPath = path.posix.join('blobs', bucket, `${blobId}.bin`);
       const finalBlobPath = path.join(this.objectsRoot, relPath);
       fs.renameSync(partPath, finalBlobPath);
 
@@ -670,7 +670,7 @@ export class ObjectStore {
     const bucket = spaceStorageBucket(input.spaceId);
     const bucketDir = path.join(this.blobsDir, bucket);
     fs.mkdirSync(bucketDir, { recursive: true });
-    const relPath = path.join('blobs', bucket, `${blobId}.bin`);
+    const relPath = path.posix.join('blobs', bucket, `${blobId}.bin`);
     fs.writeFileSync(path.join(this.objectsRoot, relPath), capped);
 
     this.db.createBlob({

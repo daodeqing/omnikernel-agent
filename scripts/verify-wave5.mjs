@@ -161,6 +161,9 @@ async function runVerification() {
     const ptyCaps = await apiJson(baseUrl, '/api/pty/capabilities', { token });
     assert.equal(ptyCaps.status, 200);
     assert.equal(ptyCaps.json.nodeNativeAddonsUsed, false);
+    if (process.env.OMNIKERNEL_EXPECT_RUST_PTY === '1') {
+      assert.equal(ptyCaps.json.preferredBackend, 'rust_portable_pty');
+    }
 
     const createPty = await apiJson(baseUrl, '/api/pty/sessions', {
       token,
@@ -173,11 +176,12 @@ async function runVerification() {
     assert.equal(createPty.json.pty.historyOnly, false);
 
     // Send UTF-8 Chinese output via human input
+    const windows = process.platform === 'win32';
     const zhMarker = '你好_微内核_PTY_2026';
     const sendZh = await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/input`, {
       token,
       method: 'POST',
-      body: { source: 'human', data: `echo "${zhMarker}"\n` },
+      body: { source: 'human', data: windows ? `node -p "String.fromCodePoint(${Array.from(zhMarker, (ch) => ch.codePointAt(0)).join(',')})"\n` : `echo "${zhMarker}"\n` },
     });
     assert.equal(sendZh.status, 200);
     const zhOut = await waitForPtyText(baseUrl, token, ptyId, (txt) => txt.includes(zhMarker));
@@ -197,7 +201,7 @@ async function runVerification() {
       await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/input`, {
         token,
         method: 'POST',
-        body: { source: 'human', data: 'stty size\n' },
+        body: { source: 'human', data: windows ? `node -p "process.stdout.rows+' '+process.stdout.columns"\n` : 'stty size\n' },
       });
       await waitForPtyText(baseUrl, token, ptyId, (txt) => /34\s+118/.test(txt));
     }
@@ -207,7 +211,7 @@ async function runVerification() {
     await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/input`, {
       token,
       method: 'POST',
-      body: { source: 'human', data: 'sleep 15 && echo "SLEEP_""FINISHED_15S"\n' },
+      body: { source: 'human', data: windows ? `node -e "setTimeout(()=>console.log('SLEEP_'+'FINISHED_15S'),15000)"\n` : 'sleep 15 && echo "SLEEP_""FINISHED_15S"\n' },
     });
     await sleep(250);
     const sigRes = await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/signal`, {
@@ -220,8 +224,12 @@ async function runVerification() {
     await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/input`, {
       token,
       method: 'POST',
-      body: { source: 'human', data: 'echo "AFTER_""CTRL_C_OK"\n' },
+      body: { source: 'human', data: windows ? `node -p "'AFTER_'+'CTRL_C_OK'"\n` : 'echo "AFTER_""CTRL_C_OK"\n' },
     });
+    // ConPTY sends the command prompt in a separate frame after Node exits.
+    if (windows) {
+      await waitForPtyText(baseUrl, token, ptyId, (txt) => /AFTER_CTRL_C_OK[\s\S]*>/.test(txt));
+    }
     const afterSig = await waitForPtyText(baseUrl, token, ptyId, (txt) =>
       txt.includes('AFTER_CTRL_C_OK'),
     );
@@ -310,7 +318,9 @@ async function runVerification() {
     await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/input`, {
       token,
       method: 'POST',
-      body: { source: 'human', data: 'printf "Password: " && stty -echo && read pw && stty echo && printf "\\nAUTH_DONE\\n"\n' },
+      body: { source: 'human', data: windows
+        ? `node -e "process.stdin.setRawMode(true);process.stdout.write('Pass'+'word: ');process.stdin.on('data',b=>{if(b.includes(13)){console.log('AUTH_'+'DONE');process.exit()}})"\n`
+        : 'printf "Password: " && stty -echo && read pw && stty echo && printf "\\nAUTH_DONE\\n"\n' },
     });
     await waitForPtyText(baseUrl, token, ptyId, (txt) => /Password:\s*/.test(txt));
     const pwSend = await apiJson(baseUrl, `/api/pty/sessions/${ptyId}/input`, {

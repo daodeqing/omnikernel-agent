@@ -175,13 +175,13 @@ export const TopBar: React.FC<TopBarProps> = ({
       style={{ maxWidth: '100vw' }}
     >
       {/* Left: Drawer Button + Brand + Workspace Dropdown */}
-      <div className="flex items-center gap-2 min-w-0 shrink-0">
+      <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"
           onClick={onToggleLeftDrawer}
           title={t.topbar.toggleLeftDrawer}
           aria-label={t.topbar.toggleLeftDrawer}
-          className="inline-flex min-[1440px]:hidden items-center justify-center w-8 h-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer relative transition-colors"
+          className="inline-flex min-[1440px]:hidden shrink-0 items-center justify-center w-8 h-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer relative transition-colors"
         >
           <LayoutPanelLeft className="w-4 h-4" strokeWidth={1.5} />
           {pendingApprovalsCount > 0 && (
@@ -191,22 +191,22 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </button>
 
-        <div className="flex items-center gap-2 px-1 py-1">
+        <div className="hidden min-[760px]:flex items-center gap-2 px-1 py-1">
           <span
             aria-hidden="true"
             className="w-2 h-2 rounded-full bg-[var(--accent)] inline-block shrink-0"
           />
-          <span className="font-semibold text-[13px] tracking-tight hidden min-[860px]:inline">
+          <span className="font-semibold text-[13px] tracking-tight hidden min-[1024px]:inline">
             OmniKernel
           </span>
         </div>
 
-        <div className="relative" ref={spaceMenuRef}>
+        <div className="relative min-w-0" ref={spaceMenuRef}>
           <button
             type="button"
             onClick={() => setSpaceMenuOpen((v) => !v)}
             aria-label={t.topbar.switchWorkspace}
-            className="inline-flex items-center gap-1 min-[760px]:gap-1.5 px-2 min-[760px]:px-2.5 py-1 rounded-[var(--radius-md)] text-xs bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] max-w-[96px] min-[760px]:max-w-[140px] min-[960px]:max-w-[190px] cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1 min-[760px]:gap-1.5 px-2 min-[760px]:px-2.5 py-1 rounded-[var(--radius-md)] text-xs bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] max-w-[min(100%,96px)] min-[760px]:max-w-[min(100%,140px)] min-[960px]:max-w-[min(100%,190px)] cursor-pointer transition-colors"
           >
             <span className="truncate font-medium text-[var(--fg-primary)]">
               {localizeDefaultName(activeSpace?.name ?? 'Default Workspace', locale)}
@@ -327,7 +327,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
             }`}
           >
-            <TerminalSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <TerminalSquare className="hidden min-[680px]:block w-3.5 h-3.5" strokeWidth={1.5} />
             <span>{t.topbar.modeCode}</span>
           </button>
           <button
@@ -341,7 +341,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
             }`}
           >
-            <LayoutPanelTop className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <LayoutPanelTop className="hidden min-[680px]:block w-3.5 h-3.5" strokeWidth={1.5} />
             <span>{t.topbar.modeCanvas}</span>
           </button>
         </div>
@@ -690,7 +690,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           />
           <Settings className="w-3.5 h-3.5 text-[var(--fg-muted)]" strokeWidth={1.5} />
-          <span className="hidden min-[740px]:inline text-[11px] text-[var(--fg-muted)] max-w-[110px] truncate">
+          <span className="hidden min-[960px]:inline text-[11px] text-[var(--fg-muted)] max-w-[110px] truncate">
             {connectionStatusText}
           </span>
         </button>

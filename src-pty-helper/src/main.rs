@@ -173,6 +173,13 @@ fn main() {
                     cmd.cwd(dir);
                 }
                 cmd.env("TERM", "xterm-256color");
+                for key in [
+                    "OMNIKERNEL_PTY_HANDSHAKE",
+                    "OMNIKERNEL_DAEMON_TOKEN",
+                    "OMNIKERNEL_DEFAULT_API_KEY",
+                ] {
+                    cmd.env_remove(key);
+                }
 
                 let mut child = match pair.slave.spawn_command(cmd) {
                     Ok(c) => c,

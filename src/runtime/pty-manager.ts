@@ -230,6 +230,8 @@ interface ActivePtyProcess {
   drainingAgentQueue: boolean;
   recentSecrets: Array<{ value: string; expiresAt: number }>;
   tailText: string;
+  decoder: TextDecoder;
+  cursorProbe?: string;
 }
 
 export class PtyError extends Error {
@@ -284,14 +286,19 @@ function hasDisallowedRawControlBytes(text: string): boolean {
 
 function detectRustHelperBinary(): string | null {
   const envBin = process.env.OMNIKERNEL_PTY_HELPER_BIN?.trim();
-  if (envBin && fs.existsSync(envBin)) {
+  if (envBin && path.isAbsolute(envBin) && fs.statSync(envBin, { throwIfNoEntry: false })?.isFile()) {
     return envBin;
   }
   const exe = process.platform === 'win32' ? '.exe' : '';
-  const candidates = [
-    path.resolve(process.cwd(), 'src-pty-helper', 'target', 'release', `omnikernel-pty-helper${exe}`),
-    path.resolve(process.cwd(), 'src-tauri', 'binaries', `omnikernel-pty-helper${exe}`),
-  ];
+  // Resolve relative to our code, never the project opened by the user.
+  const here = import.meta.dirname;
+  const binary = `omnikernel-pty-helper${exe}`;
+  const candidates = [path.join(here, binary)];
+  const developmentRoot = path.basename(here) === 'dist' ? path.dirname(here)
+    : path.basename(here) === 'runtime' ? path.resolve(here, '../..') : undefined;
+  if (developmentRoot && fs.existsSync(path.join(developmentRoot, 'src-pty-helper', 'Cargo.toml'))) {
+    candidates.push(path.join(developmentRoot, 'src-pty-helper', 'target', 'release', binary));
+  }
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
@@ -426,6 +433,10 @@ export class PtyManager {
     const rows = clampRows(input.rows);
     const now = Date.now();
     const handshakeToken = crypto.randomBytes(32).toString('hex');
+    const childEnv = { ...process.env };
+    for (const key of Object.keys(childEnv)) {
+      if (/^OMNIKERNEL_(?:PTY_HANDSHAKE|DAEMON_TOKEN|DEFAULT_API_KEY)$/i.test(key)) delete childEnv[key];
+    }
 
     let backend: PtyBackendKind;
     let child: ChildProcess;
@@ -434,22 +445,26 @@ export class PtyManager {
       backend = 'rust_portable_pty';
       child = spawn(this.rustHelperPath, [], {
         cwd,
-        env: { ...process.env, OMNIKERNEL_PTY_HANDSHAKE: handshakeToken },
+        windowsHide: true,
+        env: { ...childEnv, OMNIKERNEL_PTY_HANDSHAKE: handshakeToken },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } else if (this.pythonPtyAvailable) {
       backend = 'python_pty_helper';
       child = spawn('python3', ['-u', '-c', PYTHON_PTY_HELPER_SCRIPT], {
         cwd,
-        env: { ...process.env, OMNIKERNEL_PTY_HANDSHAKE: handshakeToken },
+        windowsHide: true,
+        env: { ...childEnv, OMNIKERNEL_PTY_HANDSHAKE: handshakeToken },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } else {
       backend = 'controlled_pipe';
-      const args = process.platform === 'win32' ? ['-NoLogo', '-NoProfile'] : [];
+      const args = process.platform === 'win32' && /^(?:powershell|pwsh)(?:\.exe)?$/i.test(path.basename(shell))
+        ? ['-NoLogo', '-NoProfile'] : [];
       child = spawn(shell, args, {
         cwd,
-        env: { ...process.env, TERM: 'xterm-256color' },
+        windowsHide: true,
+        env: { ...childEnv, TERM: 'xterm-256color' },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     }
@@ -487,6 +502,9 @@ export class PtyManager {
       drainingAgentQueue: false,
       recentSecrets: [],
       tailText: '',
+      decoder: new TextDecoder(),
+      // portable-pty requests an initial cursor position on ConPTY before it accepts input.
+      cursorProbe: process.platform === 'win32' && backend === 'rust_portable_pty' ? '' : undefined,
     };
     this.active.set(ptyId, proc);
 
@@ -561,6 +579,7 @@ export class PtyManager {
     }
     const type = String(frame.type || '');
     if (type === 'ready') {
+      if (proc.cursorProbe !== undefined) return;
       proc.ready = true;
       proc.readyResolve?.();
       return;
@@ -605,7 +624,23 @@ export class PtyManager {
     const rec = this.db.getPtySession(ptyId);
     if (!proc || !rec) return;
 
-    const rawText = buf.toString('utf8');
+    let rawText = proc.decoder.decode(buf, { stream: true });
+    if (proc.cursorProbe !== undefined) {
+      rawText = proc.cursorProbe + rawText;
+      const request = '\x1b[6n';
+      if (rawText.length < request.length && request.startsWith(rawText)) {
+        proc.cursorProbe = rawText;
+        return;
+      }
+      proc.cursorProbe = undefined;
+      if (rawText.startsWith(request)) {
+        this.writeRawBytesToPty(proc, Buffer.from('\x1b[1;1R'));
+        rawText = rawText.slice(request.length);
+      }
+      proc.ready = true;
+      proc.readyResolve?.();
+    }
+    if (!rawText) return;
     const scrubbed = this.scrubRecentSecrets(proc, rawText);
     proc.tailText = (proc.tailText + scrubbed.text).slice(-512);
 
@@ -822,7 +857,9 @@ export class PtyManager {
       }
     }
 
-    this.writeRawBytesToPty(proc, Buffer.from(data, 'utf8'));
+    const input = process.platform === 'win32' && proc.backend === 'rust_portable_pty'
+      ? data.replace(/\r?\n/g, '\r') : data;
+    this.writeRawBytesToPty(proc, Buffer.from(input, 'utf8'));
 
     const storedText = isSensitive ? '••••••••\n' : data;
     const chunk = this.db.appendPtyChunk({
@@ -1049,7 +1086,7 @@ export class PtyManager {
       }
     }
 
-    const lineToSend = `${trimmed}\n`;
+    const lineToSend = trimmed + (process.platform === 'win32' && proc.backend === 'rust_portable_pty' ? '\r' : '\n');
     this.writeRawBytesToPty(proc, Buffer.from(lineToSend, 'utf8'));
     const chunk = this.db.appendPtyChunk({
       ptyId: input.ptyId,

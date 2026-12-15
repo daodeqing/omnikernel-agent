@@ -7,10 +7,16 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     name: Build & Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      OMNIKERNEL_EXPECT_RUST_PTY: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +25,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Check blueprint integrity
         shell: bash
@@ -36,13 +44,25 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Setup Python for tooling and fallback checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust for the PTY helper
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Install root & web dependencies
         shell: bash
         run: |
-          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-          if [ -f web/package.json ]; then
-            npm --prefix web ci --no-audit --no-fund || npm --prefix web install --no-audit --no-fund
-          fi
+          npm ci --no-audit --no-fund
+          npm --prefix web ci --no-audit --no-fund
+
+      - name: Install pinned Chromium for browser regressions
+        shell: bash
+        run: |
+          node node_modules/playwright-core/cli.js install chromium --no-shell
+          node --input-type=module -e "import { chromium } from 'playwright-core'; import fs from 'node:fs'; fs.appendFileSync(process.env.GITHUB_ENV, 'CHROME_PATH=' + chromium.executablePath() + '\n')"
 
       - name: Validate shell & launcher scripts
         shell: bash
@@ -50,6 +70,8 @@ jobs:
           bash -n scripts/install-omarchy.sh
           bash -n packaging/omarchy/omnikernel-wayland.sh
           bash -n packaging/arch/PKGBUILD
+          bash -n scripts/package-omarchy.sh
+          python -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/package-desktop.py').read_text(encoding='utf-8'))"
           node --check scripts/launcher.mjs
           node --check scripts/prepare-sidecar.mjs
           node --check scripts/verify-standalone-app.mjs
@@ -62,6 +84,12 @@ jobs:
         shell: bash
         run: npm run build
 
+      - name: Stage Node and locked Rust PTY helper, then boot isolated payload
+        shell: bash
+        run: |
+          npm run prepare:sidecar
+          node scripts/verify-sidecars.mjs
+
       - name: Run Phase 1 Automated Verification Suite
         shell: bash
         run: node scripts/verify-phase1.mjs
@@ -73,3 +101,11 @@ jobs:
       - name: Run Phase 3 Automated Verification Suite
         shell: bash
         run: node scripts/verify-phase3.mjs
+
+      - name: Run Wave 1–8 end-to-end regressions
+        shell: bash
+        run: npm run verify:waves
+
+      - name: Verify real Chromium UI
+        shell: bash
+        run: npm run verify:ui

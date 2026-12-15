@@ -711,6 +711,13 @@ export class SkillRegistry {
       throw new Error('SKILL.md symlink escapes skill directory');
     }
     const raw = fs.readFileSync(realSkillMd, 'utf8');
+    // Bind the exact bytes returned to the trusted scan, even if the file
+    // was replaced between scan() and readFileSync().
+    const readHash = sha256Hex(JSON.stringify({
+      skillMd: sha256Hex(raw),
+      scripts: target.scripts.map((s) => `${s.relPath}:${s.sha256}`),
+    }));
+    if (readHash !== target.contentHash) throw new Error('Skill changed while reading. Re-trust required.');
     const parsed = parseFrontmatter(raw);
     if (!parsed.ok) {
       throw new Error(parsed.reason);
