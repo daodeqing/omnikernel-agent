@@ -653,6 +653,9 @@ const KNOWN_SAFE_BUILTIN_LAZY_TOOLS = new Set([
   'acp_dispatch',
   'lsp_diagnose',
   'rag_search',
+  'document_find',
+  'document_read',
+  'result_read',
 ]);
 
 const MUTATING_MCP_TOOL_RE =

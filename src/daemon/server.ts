@@ -4,6 +4,7 @@ import os from 'node:os';
 import { WebSocket, WebSocketServer } from 'ws';
 import { type AppConfig, ensureDaemonToken, loadConfig } from '../config.js';
 import { AcpManager } from '../ecosystem/acp-adapter.js';
+import { DocumentService } from '../ecosystem/document-parser.js';
 import { LocalRagEngine } from '../ecosystem/local-rag.js';
 import { LspManager } from '../ecosystem/lsp-manager.js';
 import { McpClientManager } from '../ecosystem/mcp-client.js';
@@ -24,6 +25,7 @@ import { SafetyGuard } from '../runtime/safety-guard.js';
 import { ScriptSandbox } from '../runtime/script-sandbox.js';
 import { WorktreeManager } from '../runtime/worktree-manager.js';
 import { OmniDatabase } from '../storage/database.js';
+import { ObjectStore, ObjectStoreError } from '../storage/object-store.js';
 import { SessionTree } from '../storage/session-tree.js';
 import type {
   AppSettings,
@@ -34,6 +36,7 @@ import type {
   StreamEvent,
   StreamEventType,
 } from '../types.js';
+import { handleAttachmentRoutes } from './routes/attachments.js';
 import { handleAutomationRoutes } from './routes/automation.js';
 import {
   createPairingToken,
@@ -296,6 +299,31 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   const ragEngine = new LocalRagEngine(config.dataDir);
   const mcpClient = new McpClientManager({ db, toolRegistry, safetyGuard });
 
+  const parsePositiveEnvInt = (name: string): number | undefined => {
+    const raw = process.env[name]?.trim();
+    if (!raw) return undefined;
+    const n = Number(raw);
+    return Number.isInteger(n) && n > 0 ? n : undefined;
+  };
+  const spaceQuotaBytes = parsePositiveEnvInt('OMNIKERNEL_SPACE_QUOTA_BYTES');
+  const maxFileBytes = parsePositiveEnvInt('OMNIKERNEL_MAX_FILE_BYTES');
+  const chunkSizeBytes = parsePositiveEnvInt('OMNIKERNEL_UPLOAD_CHUNK_BYTES');
+  const uploadTtlMs = parsePositiveEnvInt('OMNIKERNEL_UPLOAD_TTL_MS');
+
+  const objectStore = new ObjectStore(db, {
+    dataDir: config.dataDir,
+    ...(spaceQuotaBytes !== undefined ? { spaceQuotaBytes } : {}),
+    ...(maxFileBytes !== undefined ? { maxFileBytes } : {}),
+    ...(chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
+    ...(uploadTtlMs !== undefined ? { uploadTtlMs } : {}),
+  });
+  const documentService = new DocumentService({
+    db,
+    objectStore,
+    mcpClient,
+    emitEvent,
+  });
+
   // Automatic silent post-write/edit diagnostics self-correction loop (zero noise when clean)
   coreExecutor.setAutoDiagnose(async (filePath, workspaceDir) => {
     if (!geneCatalog.isEnabled('lsp_ondemand')) {
@@ -323,9 +351,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   toolRegistry.setAcpManager(acpManager);
   toolRegistry.setLspManager(lspManager);
   toolRegistry.setRagEngine(ragEngine);
+  toolRegistry.setDocumentService(documentService);
 
   agentLoop.setHookManager(hookManager);
   agentLoop.setExtensionHooks(extensionManager);
+  agentLoop.setObjectStore(objectStore);
 
   function resolveWorkspaceDir(sessionId?: string): string {
     if (sessionId) {
@@ -515,6 +545,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     getBoundHost: () => boundHost,
     getBoundPort: () => boundPort,
     db,
+    objectStore,
+    documentService,
     sessionTree,
     safetyGuard,
     piiRedactor,
@@ -551,8 +583,18 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (rawOrigin) {
       res.setHeader('Access-Control-Allow-Origin', rawOrigin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, Upload-Offset, Upload-Length, Upload-Sha256, Upload-Chunk-Size, X-Space-Id, X-Session-Id',
+      );
+      res.setHeader(
+        'Access-Control-Allow-Methods',
+        'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
+      );
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'Upload-Offset, Upload-Length, Upload-Chunk-Size, Upload-Status',
+      );
     }
   }
 
@@ -565,6 +607,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   ): Promise<void> {
     const segments = pathname.split('/').filter(Boolean).map(decodeSegment);
 
+    if (await handleAttachmentRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleSessionRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleGatewayRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleAutomationRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
@@ -647,6 +690,17 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
           sendJson(res, 426, { error: 'Upgrade Required' });
         }
       } catch (err) {
+        if (err instanceof ObjectStoreError) {
+          if (typeof err.meta?.expectedOffset === 'number') {
+            res.setHeader('Upload-Offset', String(err.meta.expectedOffset));
+          }
+          sendJson(res, err.status, {
+            error: err.message,
+            code: err.code,
+            ...(err.meta ?? {}),
+          });
+          return;
+        }
         if (err instanceof HttpRequestError) {
           sendJson(res, err.status, { error: err.message });
           return;
@@ -892,8 +946,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       throw new Error('Cannot restart a stopped DaemonServer instance');
     }
 
-    // Recover any interrupted durable runs from a prior crash/restart before accepting new traffic
+    // Recover any interrupted durable runs and prune expired incomplete uploads before accepting traffic
     recipeEngine.recoverInterruptedRuns();
+    objectStore.pruneExpiredUploads();
 
     await new Promise<void>((resolve, reject) => {
       const onError = (err: Error) => {
@@ -984,6 +1039,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       return boundHost;
     },
     db,
+    objectStore,
+    documentService,
     sessionTree,
     safetyGuard,
     piiRedactor,

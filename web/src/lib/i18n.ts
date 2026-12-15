@@ -84,6 +84,10 @@ const CAPABILITY_TRANSLATIONS: Record<AppLocale, Record<string, CapabilityCopy>>
       name: '本地文档分块检索',
       description: '按需索引项目文档并提供可溯源的代码或段落引用，闲置时零内存占用。',
     },
+    document_intelligence: {
+      name: '大文件与原文定位',
+      description: '支持大文件流式分块上传、按范围回查超长输出，以及可核对版本的原文引用定位。',
+    },
   },
   en: {
     tool_search: {
@@ -157,6 +161,10 @@ const CAPABILITY_TRANSLATIONS: Record<AppLocale, Record<string, CapabilityCopy>>
     local_rag: {
       name: 'Local Chunked Docs',
       description: 'On-demand local workspace indexing with cited line snippets and zero idle RAM usage.',
+    },
+    document_intelligence: {
+      name: 'Large Files & Source Citations',
+      description: 'Streaming chunked uploads, range reads for large tool outputs, and version-verified citations.',
     },
   },
 };
@@ -305,6 +313,12 @@ export interface TranslationDictionary {
     slashReloadDesc: string;
     slashClearDesc: string;
     slashHelpDesc: string;
+    uploadUploading: string;
+    uploadParsing: string;
+    uploadReady: string;
+    uploadPartial: string;
+    uploadParserMissing: string;
+    uploadError: string;
   };
   chat: {
     turnsUnit: string;
@@ -341,13 +355,21 @@ export interface TranslationDictionary {
     toolActionSearch: string;
     toolActionShell: string;
     toolActionMcp: string;
+    toolActionDocFind: string;
+    toolActionDocRead: string;
+    toolActionResultRead: string;
     toolActionGeneric: string;
+    citationOpenLabel: string;
+    outputFetchTail: string;
+    outputSearchPlaceholder: string;
+    outputSearchBtn: string;
   };
   inspector: {
     tabFiles: string;
     tabCanvas: string;
     tabDiff: string;
     tabPlan: string;
+    tabSources: string;
     closeInspector: string;
     resizeHandle: string;
     noPlans: string;
@@ -356,6 +378,19 @@ export interface TranslationDictionary {
     generatingPlan: string;
     boundWorktreePrefix: string;
     unbindWorktree: string;
+    sourcesTitle: string;
+    sourcesEmpty: string;
+    documentsTitle: string;
+    documentsEmpty: string;
+    citationCurrent: string;
+    citationHistorical: string;
+    citationRemoved: string;
+    citationRemovedNotice: string;
+    citationExcerptLabel: string;
+    citationFullRangeLabel: string;
+    citationParserMeta: string;
+    citationOcrBadge: string;
+    deleteDocumentBtn: string;
   };
   files: {
     rootLabel: string;
@@ -659,6 +694,7 @@ export interface TranslationDictionary {
     switchCanvas: string;
     openInspector: string;
     closeInspector: string;
+    openSources: string;
     forkCurrent: string;
     openHandoff: string;
     openArena: string;
@@ -796,6 +832,12 @@ const ZH_DICT: TranslationDictionary = {
     slashReloadDesc: '重新加载工作区本地扩展脚本',
     slashClearDesc: '从起点开始新分支（保留历史分支）',
     slashHelpDesc: '查看全部可用快捷命令说明',
+    uploadUploading: '上传中',
+    uploadParsing: '解析中',
+    uploadReady: '可引用',
+    uploadPartial: '部分可读',
+    uploadParserMissing: '待配解析器',
+    uploadError: '上传失败',
   },
   chat: {
     turnsUnit: '轮对话',
@@ -832,13 +874,21 @@ const ZH_DICT: TranslationDictionary = {
     toolActionSearch: '检索按需工具',
     toolActionShell: '运行终端命令',
     toolActionMcp: '调用外部工具',
+    toolActionDocFind: '检索上传文档',
+    toolActionDocRead: '读取文档范围',
+    toolActionResultRead: '回查完整输出',
     toolActionGeneric: '执行工具操作',
+    citationOpenLabel: '查看原文',
+    outputFetchTail: '查看末尾 40 行',
+    outputSearchPlaceholder: '搜索完整输出...',
+    outputSearchBtn: '搜索',
   },
   inspector: {
     tabFiles: '文件',
     tabCanvas: '画布',
     tabDiff: '变更',
     tabPlan: '方案',
+    tabSources: '原文',
     closeInspector: '关闭检视面板',
     resizeHandle: '拖拽调整右侧面板宽度',
     noPlans: '暂无执行方案。在上方输入目标，或点击输入框底部「先出方案」生成。',
@@ -847,6 +897,19 @@ const ZH_DICT: TranslationDictionary = {
     generatingPlan: '生成中...',
     boundWorktreePrefix: '隔离工作区：',
     unbindWorktree: '切回主目录',
+    sourcesTitle: '原文引用定位',
+    sourcesEmpty: '点击对话中的引用芯片即可在此定位原文页码、行号或工作表范围。',
+    documentsTitle: '当前空间文档',
+    documentsEmpty: '暂未上传文档。通过输入框附件或拖拽上传大文件后即可检索与引用。',
+    citationCurrent: '当前版本',
+    citationHistorical: '历史版本',
+    citationRemoved: '来源已移除',
+    citationRemovedNotice: '原文档已被删除，此处仅保留历史摘录与不可变版本元数据。',
+    citationExcerptLabel: '引用摘录',
+    citationFullRangeLabel: '原文范围内容',
+    citationParserMeta: '解析版本',
+    citationOcrBadge: 'OCR 识别',
+    deleteDocumentBtn: '删除文档',
   },
   files: {
     rootLabel: '工作区根目录',
@@ -1148,8 +1211,9 @@ const ZH_DICT: TranslationDictionary = {
     groupSessions: '历史会话',
     switchCode: '切换到编码对话模式',
     switchCanvas: '切换到预览画布模式',
-    openInspector: '打开右侧检视面板 (文件 / 画布 / Diff / 方案)',
+    openInspector: '打开右侧检视面板 (文件 / 画布 / 变更 / 方案 / 原文)',
     closeInspector: '收起右侧检视面板',
+    openSources: '打开原文引用与上传文档',
     forkCurrent: '从当前位置新建对话分支',
     openHandoff: '打开会话交接新开弹窗',
     openArena: '打开多模型并发盲测',
@@ -1287,6 +1351,12 @@ const EN_DICT: TranslationDictionary = {
     slashReloadDesc: 'Hot-reload workspace local extensions',
     slashClearDesc: 'Start fresh from root (keeps earlier branches intact)',
     slashHelpDesc: 'Show available slash commands',
+    uploadUploading: 'Uploading',
+    uploadParsing: 'Parsing',
+    uploadReady: 'Ready to cite',
+    uploadPartial: 'Partial text',
+    uploadParserMissing: 'Parser needed',
+    uploadError: 'Upload failed',
   },
   chat: {
     turnsUnit: 'turns',
@@ -1323,13 +1393,21 @@ const EN_DICT: TranslationDictionary = {
     toolActionSearch: 'Load on-demand tools',
     toolActionShell: 'Run command',
     toolActionMcp: 'Run external tool',
+    toolActionDocFind: 'Search documents',
+    toolActionDocRead: 'Read document range',
+    toolActionResultRead: 'Inspect full output',
     toolActionGeneric: 'Run tool',
+    citationOpenLabel: 'View source',
+    outputFetchTail: 'Fetch last 40 lines',
+    outputSearchPlaceholder: 'Search full output...',
+    outputSearchBtn: 'Search',
   },
   inspector: {
     tabFiles: 'Files',
     tabCanvas: 'Canvas',
     tabDiff: 'Changes',
     tabPlan: 'Plan',
+    tabSources: 'Sources',
     closeInspector: 'Close Inspector',
     resizeHandle: 'Resize inspector panel',
     noPlans: 'No plans yet. Enter a goal above or click Plan in the composer.',
@@ -1338,6 +1416,19 @@ const EN_DICT: TranslationDictionary = {
     generatingPlan: 'Planning...',
     boundWorktreePrefix: 'Worktree: ',
     unbindWorktree: 'Detach',
+    sourcesTitle: 'Citation Source View',
+    sourcesEmpty: 'Click any citation chip in chat to jump to its exact page, line range, or sheet location.',
+    documentsTitle: 'Space Documents',
+    documentsEmpty: 'No uploaded documents yet. Attach or drop large files in the composer to search and cite.',
+    citationCurrent: 'Current',
+    citationHistorical: 'Historical Version',
+    citationRemoved: 'Source Removed',
+    citationRemovedNotice: 'The underlying document was deleted. Only the archived excerpt and immutable version metadata remain.',
+    citationExcerptLabel: 'Cited Excerpt',
+    citationFullRangeLabel: 'Original Range Content',
+    citationParserMeta: 'Parser Version',
+    citationOcrBadge: 'OCR',
+    deleteDocumentBtn: 'Delete document',
   },
   files: {
     rootLabel: 'Workspace root',
@@ -1639,8 +1730,9 @@ const EN_DICT: TranslationDictionary = {
     groupSessions: 'Chats',
     switchCode: 'Switch to Code Mode',
     switchCanvas: 'Switch to Canvas Mode',
-    openInspector: 'Open Inspector (Files / Canvas / Diff / Plan)',
+    openInspector: 'Open Inspector (Files / Canvas / Changes / Plan / Sources)',
     closeInspector: 'Close Inspector',
+    openSources: 'Open Citation Sources & Documents',
     forkCurrent: 'Branch from current node',
     openHandoff: 'Open Session Handoff',
     openArena: 'Open Multi-Model Arena',

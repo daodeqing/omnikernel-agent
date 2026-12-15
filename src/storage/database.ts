@@ -7,21 +7,33 @@ import type {
   ApprovalStatus,
   ArtifactCategory,
   ArtifactRecord,
+  BlobRecord,
   CheckpointRecord,
+  CitationRecord,
   CostHoldRecord,
   CostHoldStatus,
+  DocumentChunkRecord,
+  DocumentLocatorType,
+  DocumentParserMode,
+  DocumentRecord,
+  DocumentStatus,
+  DocumentVersionRecord,
   DurableRunEventRecord,
   DurableRunRecord,
   DurableRunStatus,
   DurableRunStepRecord,
   DurableStepStatus,
+  MessageAttachmentRecord,
   PermissionMode,
   SessionInboxItem,
   SessionRecord,
   SessionStatus,
   SideEffectClass,
   SpaceRecord,
+  ToolOutputObjectRecord,
   UiMode,
+  UploadSessionRecord,
+  UploadStatus,
   UsageLedgerRecord,
 } from '../types.js';
 
@@ -606,6 +618,157 @@ export class OmniDatabase {
           updated_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_cost_holds_day_status ON cost_holds(billing_day, status);
+      `);
+    });
+
+    // Migration 3 (Wave 2): Streaming uploads, blobs, versioned documents, chunks, attachments, citations & large tool outputs
+    runMigration(3, 'wave2_uploads_documents_citations_tool_outputs', () => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS upload_sessions (
+          upload_id TEXT PRIMARY KEY,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          session_id TEXT,
+          actor_id TEXT NOT NULL DEFAULT 'local-master',
+          filename TEXT NOT NULL,
+          mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+          expected_size INTEGER NOT NULL,
+          received_bytes INTEGER NOT NULL DEFAULT 0,
+          chunk_size INTEGER NOT NULL DEFAULT 4194304,
+          expected_sha256 TEXT,
+          status TEXT NOT NULL DEFAULT 'uploading',
+          blob_id TEXT,
+          document_id TEXT,
+          version_id TEXT,
+          error_message TEXT,
+          expires_at INTEGER NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_upload_sessions_space_status ON upload_sessions(space_id, status);
+
+        CREATE TABLE IF NOT EXISTS blobs (
+          blob_id TEXT PRIMARY KEY,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          sha256 TEXT NOT NULL,
+          byte_size INTEGER NOT NULL,
+          mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+          detected_format TEXT NOT NULL DEFAULT 'unknown',
+          storage_rel_path TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'attachment',
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_blobs_space_sha ON blobs(space_id, sha256);
+
+        CREATE TABLE IF NOT EXISTS documents (
+          document_id TEXT PRIMARY KEY,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          session_id TEXT,
+          display_name TEXT NOT NULL,
+          mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+          detected_format TEXT NOT NULL DEFAULT 'unknown',
+          active_version_id TEXT,
+          status TEXT NOT NULL DEFAULT 'uploading',
+          status_detail TEXT,
+          byte_size INTEGER NOT NULL DEFAULT 0,
+          deleted_at INTEGER,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_documents_space_status ON documents(space_id, status, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS document_versions (
+          version_id TEXT PRIMARY KEY,
+          document_id TEXT NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          blob_id TEXT NOT NULL,
+          version_number INTEGER NOT NULL DEFAULT 1,
+          parser_name TEXT NOT NULL DEFAULT 'none',
+          parser_version TEXT NOT NULL DEFAULT '0',
+          parser_mode TEXT NOT NULL DEFAULT 'none',
+          status TEXT NOT NULL DEFAULT 'parsing',
+          status_detail TEXT,
+          page_count INTEGER,
+          char_count INTEGER NOT NULL DEFAULT 0,
+          chunk_count INTEGER NOT NULL DEFAULT 0,
+          warnings_json TEXT,
+          created_at INTEGER NOT NULL,
+          UNIQUE(document_id, version_number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_doc_versions_doc ON document_versions(document_id, version_number DESC);
+
+        CREATE TABLE IF NOT EXISTS document_chunks (
+          chunk_id TEXT PRIMARY KEY,
+          version_id TEXT NOT NULL REFERENCES document_versions(version_id) ON DELETE CASCADE,
+          document_id TEXT NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          chunk_index INTEGER NOT NULL,
+          locator_type TEXT NOT NULL,
+          locator_label TEXT NOT NULL,
+          page_number INTEGER,
+          heading TEXT,
+          slide_number INTEGER,
+          sheet_name TEXT,
+          cell_range TEXT,
+          start_line INTEGER,
+          end_line INTEGER,
+          start_offset INTEGER NOT NULL DEFAULT 0,
+          end_offset INTEGER NOT NULL DEFAULT 0,
+          excerpt_hash TEXT NOT NULL,
+          content TEXT NOT NULL,
+          ocr_used INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_doc_chunks_version_idx ON document_chunks(version_id, chunk_index ASC);
+        CREATE INDEX IF NOT EXISTS idx_doc_chunks_space_doc ON document_chunks(space_id, document_id, version_id);
+
+        CREATE TABLE IF NOT EXISTS message_attachments (
+          id TEXT PRIMARY KEY,
+          message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          document_id TEXT NOT NULL,
+          version_id TEXT,
+          display_name TEXT NOT NULL,
+          mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+          byte_size INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_msg_attach_session ON message_attachments(session_id, created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_msg_attach_msg ON message_attachments(message_id);
+
+        CREATE TABLE IF NOT EXISTS citations (
+          citation_id TEXT PRIMARY KEY,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          session_id TEXT,
+          message_id TEXT,
+          document_id TEXT NOT NULL,
+          version_id TEXT NOT NULL,
+          chunk_id TEXT,
+          locator_type TEXT NOT NULL,
+          locator_label TEXT NOT NULL,
+          excerpt TEXT NOT NULL,
+          excerpt_hash TEXT NOT NULL,
+          parser_version TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_citations_session ON citations(session_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_citations_doc ON citations(document_id, version_id);
+
+        CREATE TABLE IF NOT EXISTS tool_output_objects (
+          output_id TEXT PRIMARY KEY,
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          session_id TEXT NOT NULL,
+          tool_call_id TEXT NOT NULL,
+          tool_name TEXT NOT NULL,
+          blob_id TEXT NOT NULL,
+          byte_size INTEGER NOT NULL,
+          line_count INTEGER NOT NULL DEFAULT 0,
+          sha256 TEXT NOT NULL,
+          preview_head TEXT NOT NULL,
+          preview_tail TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tool_outputs_session ON tool_output_objects(session_id, created_at DESC);
       `);
     });
   }
@@ -1952,6 +2115,730 @@ export class OmniDatabase {
       .prepare('SELECT * FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
       .all(runId, afterSeq, clampedLimit) as SqlRow[];
     return rows.map(mapDurableRunEventRow);
+  }
+
+  // --- Wave 2: Uploads, Blobs, Documents, Versions, Chunks, Attachments, Citations & Tool Outputs ---
+
+  createUploadSession(input: {
+    uploadId: string;
+    spaceId: string;
+    sessionId?: string | null;
+    actorId: string;
+    filename: string;
+    mimeType: string;
+    expectedSize: number;
+    chunkSize: number;
+    expectedSha256?: string | null;
+    expiresAt: number;
+  }): UploadSessionRecord {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO upload_sessions (
+           upload_id, space_id, session_id, actor_id, filename, mime_type,
+           expected_size, received_bytes, chunk_size, expected_sha256, status,
+           expires_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'uploading', ?, ?, ?)`,
+      )
+      .run(
+        input.uploadId,
+        input.spaceId,
+        input.sessionId ?? null,
+        input.actorId,
+        input.filename,
+        input.mimeType,
+        input.expectedSize,
+        input.chunkSize,
+        input.expectedSha256 ?? null,
+        input.expiresAt,
+        now,
+        now,
+      );
+    return this.getUploadSession(input.uploadId)!;
+  }
+
+  getUploadSession(uploadId: string): UploadSessionRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM upload_sessions WHERE upload_id = ?')
+      .get(uploadId) as SqlRow | undefined;
+    if (!row) return undefined;
+    return {
+      upload_id: asString(row.upload_id),
+      space_id: asString(row.space_id),
+      session_id: asNullableString(row.session_id),
+      actor_id: asString(row.actor_id, 'local-master'),
+      filename: asString(row.filename),
+      mime_type: asString(row.mime_type, 'application/octet-stream'),
+      expected_size: asNumber(row.expected_size, 0),
+      received_bytes: asNumber(row.received_bytes, 0),
+      chunk_size: asNumber(row.chunk_size, 4 * 1024 * 1024),
+      expected_sha256: asNullableString(row.expected_sha256),
+      status: asString(row.status, 'uploading') as UploadStatus,
+      blob_id: asNullableString(row.blob_id),
+      document_id: asNullableString(row.document_id),
+      version_id: asNullableString(row.version_id),
+      error_message: asNullableString(row.error_message),
+      expires_at: asNumber(row.expires_at, 0),
+      created_at: asNumber(row.created_at, 0),
+      updated_at: asNumber(row.updated_at, 0),
+    };
+  }
+
+  updateUploadSession(
+    uploadId: string,
+    patch: Partial<{
+      receivedBytes: number;
+      status: UploadStatus;
+      blobId: string | null;
+      documentId: string | null;
+      versionId: string | null;
+      errorMessage: string | null;
+    }>,
+  ): UploadSessionRecord | undefined {
+    const existing = this.getUploadSession(uploadId);
+    if (!existing) return undefined;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE upload_sessions SET
+           received_bytes = ?, status = ?, blob_id = ?, document_id = ?,
+           version_id = ?, error_message = ?, updated_at = ?
+         WHERE upload_id = ?`,
+      )
+      .run(
+        patch.receivedBytes ?? existing.received_bytes,
+        patch.status ?? existing.status,
+        patch.blobId !== undefined ? patch.blobId : existing.blob_id,
+        patch.documentId !== undefined ? patch.documentId : existing.document_id,
+        patch.versionId !== undefined ? patch.versionId : existing.version_id,
+        patch.errorMessage !== undefined ? patch.errorMessage : existing.error_message,
+        now,
+        uploadId,
+      );
+    return this.getUploadSession(uploadId);
+  }
+
+  listExpiredUploads(now = Date.now()): UploadSessionRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM upload_sessions WHERE status = 'uploading' AND expires_at <= ?`)
+      .all(now) as SqlRow[];
+    return rows.map((r) => this.getUploadSession(asString(r.upload_id))!).filter(Boolean);
+  }
+
+  countActiveUploadsForSpace(spaceId: string, now = Date.now()): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM upload_sessions
+         WHERE space_id = ? AND status = 'uploading' AND expires_at > ?`,
+      )
+      .get(spaceId, now) as SqlRow | undefined;
+    return row ? asNumber(row.cnt, 0) : 0;
+  }
+
+  getSpaceStorageUsageBytes(spaceId: string, now = Date.now()): number {
+    const blobRow = this.db
+      .prepare('SELECT COALESCE(SUM(byte_size), 0) AS total FROM blobs WHERE space_id = ?')
+      .get(spaceId) as SqlRow | undefined;
+    const uploadRow = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(expected_size), 0) AS total FROM upload_sessions
+         WHERE space_id = ? AND status = 'uploading' AND expires_at > ?`,
+      )
+      .get(spaceId, now) as SqlRow | undefined;
+    return asNumber(blobRow?.total, 0) + asNumber(uploadRow?.total, 0);
+  }
+
+  createBlob(input: {
+    blobId: string;
+    spaceId: string;
+    sha256: string;
+    byteSize: number;
+    mimeType: string;
+    detectedFormat: string;
+    storageRelPath: string;
+    kind: 'attachment' | 'tool_output';
+  }): BlobRecord {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO blobs (blob_id, space_id, sha256, byte_size, mime_type, detected_format, storage_rel_path, kind, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.blobId,
+        input.spaceId,
+        input.sha256,
+        input.byteSize,
+        input.mimeType,
+        input.detectedFormat,
+        input.storageRelPath,
+        input.kind,
+        now,
+      );
+    return this.getBlob(input.blobId)!;
+  }
+
+  getBlob(blobId: string): BlobRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM blobs WHERE blob_id = ?').get(blobId) as SqlRow | undefined;
+    if (!row) return undefined;
+    return {
+      blob_id: asString(row.blob_id),
+      space_id: asString(row.space_id),
+      sha256: asString(row.sha256),
+      byte_size: asNumber(row.byte_size, 0),
+      mime_type: asString(row.mime_type, 'application/octet-stream'),
+      detected_format: asString(row.detected_format, 'unknown'),
+      storage_rel_path: asString(row.storage_rel_path),
+      kind: asString(row.kind, 'attachment') as 'attachment' | 'tool_output',
+      created_at: asNumber(row.created_at, 0),
+    };
+  }
+
+  deleteBlobRecord(blobId: string): void {
+    this.db.prepare('DELETE FROM blobs WHERE blob_id = ?').run(blobId);
+  }
+
+  createDocument(input: {
+    documentId: string;
+    spaceId: string;
+    sessionId?: string | null;
+    displayName: string;
+    mimeType: string;
+    detectedFormat: string;
+    status: DocumentStatus;
+    statusDetail?: string | null;
+    byteSize: number;
+  }): DocumentRecord {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO documents (
+           document_id, space_id, session_id, display_name, mime_type, detected_format,
+           active_version_id, status, status_detail, byte_size, deleted_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?, ?)`,
+      )
+      .run(
+        input.documentId,
+        input.spaceId,
+        input.sessionId ?? null,
+        input.displayName,
+        input.mimeType,
+        input.detectedFormat,
+        input.status,
+        input.statusDetail ?? null,
+        input.byteSize,
+        now,
+        now,
+      );
+    return this.getDocument(input.documentId)!;
+  }
+
+  getDocument(documentId: string): DocumentRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM documents WHERE document_id = ?')
+      .get(documentId) as SqlRow | undefined;
+    if (!row) return undefined;
+    return {
+      document_id: asString(row.document_id),
+      space_id: asString(row.space_id),
+      session_id: asNullableString(row.session_id),
+      display_name: asString(row.display_name),
+      mime_type: asString(row.mime_type, 'application/octet-stream'),
+      detected_format: asString(row.detected_format, 'unknown'),
+      active_version_id: asNullableString(row.active_version_id),
+      status: asString(row.status, 'uploading') as DocumentStatus,
+      status_detail: asNullableString(row.status_detail),
+      byte_size: asNumber(row.byte_size, 0),
+      deleted_at: asNullableNumber(row.deleted_at),
+      created_at: asNumber(row.created_at, 0),
+      updated_at: asNumber(row.updated_at, 0),
+    };
+  }
+
+  listDocuments(spaceId: string, includeDeleted = false): DocumentRecord[] {
+    const rows = (
+      includeDeleted
+        ? this.db
+            .prepare('SELECT * FROM documents WHERE space_id = ? ORDER BY updated_at DESC')
+            .all(spaceId)
+        : this.db
+            .prepare(
+              `SELECT * FROM documents WHERE space_id = ? AND status != 'deleted' AND deleted_at IS NULL ORDER BY updated_at DESC`,
+            )
+            .all(spaceId)
+    ) as SqlRow[];
+    return rows.map((r) => this.getDocument(asString(r.document_id))!).filter(Boolean);
+  }
+
+  updateDocument(
+    documentId: string,
+    patch: Partial<{
+      activeVersionId: string | null;
+      status: DocumentStatus;
+      statusDetail: string | null;
+      detectedFormat: string;
+      deletedAt: number | null;
+    }>,
+  ): DocumentRecord | undefined {
+    const existing = this.getDocument(documentId);
+    if (!existing) return undefined;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE documents SET
+           active_version_id = ?, status = ?, status_detail = ?,
+           detected_format = ?, deleted_at = ?, updated_at = ?
+         WHERE document_id = ?`,
+      )
+      .run(
+        patch.activeVersionId !== undefined ? patch.activeVersionId : existing.active_version_id,
+        patch.status ?? existing.status,
+        patch.statusDetail !== undefined ? patch.statusDetail : existing.status_detail,
+        patch.detectedFormat ?? existing.detected_format,
+        patch.deletedAt !== undefined ? patch.deletedAt : existing.deleted_at,
+        now,
+        documentId,
+      );
+    return this.getDocument(documentId);
+  }
+
+  createDocumentVersion(input: {
+    versionId: string;
+    documentId: string;
+    spaceId: string;
+    blobId: string;
+    parserName: string;
+    parserVersion: string;
+    parserMode: DocumentParserMode;
+    status: DocumentStatus;
+    statusDetail?: string | null;
+    pageCount?: number | null;
+    charCount?: number;
+    chunkCount?: number;
+    warnings?: string[];
+  }): DocumentVersionRecord {
+    const now = Date.now();
+    const maxRow = this.db
+      .prepare('SELECT COALESCE(MAX(version_number), 0) AS max_v FROM document_versions WHERE document_id = ?')
+      .get(input.documentId) as SqlRow | undefined;
+    const nextVersionNumber = asNumber(maxRow?.max_v, 0) + 1;
+    this.db
+      .prepare(
+        `INSERT INTO document_versions (
+           version_id, document_id, space_id, blob_id, version_number,
+           parser_name, parser_version, parser_mode, status, status_detail,
+           page_count, char_count, chunk_count, warnings_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.versionId,
+        input.documentId,
+        input.spaceId,
+        input.blobId,
+        nextVersionNumber,
+        input.parserName,
+        input.parserVersion,
+        input.parserMode,
+        input.status,
+        input.statusDetail ?? null,
+        input.pageCount ?? null,
+        input.charCount ?? 0,
+        input.chunkCount ?? 0,
+        input.warnings && input.warnings.length > 0 ? JSON.stringify(input.warnings) : null,
+        now,
+      );
+    return this.getDocumentVersion(input.versionId)!;
+  }
+
+  getDocumentVersion(versionId: string): DocumentVersionRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM document_versions WHERE version_id = ?')
+      .get(versionId) as SqlRow | undefined;
+    if (!row) return undefined;
+    return {
+      version_id: asString(row.version_id),
+      document_id: asString(row.document_id),
+      space_id: asString(row.space_id),
+      blob_id: asString(row.blob_id),
+      version_number: asNumber(row.version_number, 1),
+      parser_name: asString(row.parser_name, 'none'),
+      parser_version: asString(row.parser_version, '0'),
+      parser_mode: asString(row.parser_mode, 'none') as DocumentParserMode,
+      status: asString(row.status, 'parsing') as DocumentStatus,
+      status_detail: asNullableString(row.status_detail),
+      page_count: asNullableNumber(row.page_count),
+      char_count: asNumber(row.char_count, 0),
+      chunk_count: asNumber(row.chunk_count, 0),
+      warnings_json: asNullableString(row.warnings_json),
+      created_at: asNumber(row.created_at, 0),
+    };
+  }
+
+  listDocumentVersions(documentId: string): DocumentVersionRecord[] {
+    const rows = this.db
+      .prepare('SELECT version_id FROM document_versions WHERE document_id = ? ORDER BY version_number DESC')
+      .all(documentId) as SqlRow[];
+    return rows.map((r) => this.getDocumentVersion(asString(r.version_id))!).filter(Boolean);
+  }
+
+  finalizeDocumentVersionAtomically(input: {
+    documentId: string;
+    versionId: string;
+    status: DocumentStatus;
+    statusDetail?: string | null;
+    pageCount?: number | null;
+    charCount: number;
+    chunkCount: number;
+    warnings?: string[];
+  }): { document: DocumentRecord; version: DocumentVersionRecord } {
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `UPDATE document_versions SET
+             status = ?, status_detail = ?, page_count = ?, char_count = ?,
+             chunk_count = ?, warnings_json = ?
+           WHERE version_id = ?`,
+        )
+        .run(
+          input.status,
+          input.statusDetail ?? null,
+          input.pageCount ?? null,
+          input.charCount,
+          input.chunkCount,
+          input.warnings && input.warnings.length > 0 ? JSON.stringify(input.warnings) : null,
+          input.versionId,
+        );
+      this.db
+        .prepare(
+          `UPDATE documents SET
+             active_version_id = ?, status = ?, status_detail = ?, updated_at = ?
+           WHERE document_id = ?`,
+        )
+        .run(
+          input.versionId,
+          input.status,
+          input.statusDetail ?? null,
+          now,
+          input.documentId,
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+    return {
+      document: this.getDocument(input.documentId)!,
+      version: this.getDocumentVersion(input.versionId)!,
+    };
+  }
+
+  insertDocumentChunksBatch(chunks: Array<{
+    chunkId: string;
+    versionId: string;
+    documentId: string;
+    spaceId: string;
+    chunkIndex: number;
+    locatorType: DocumentLocatorType;
+    locatorLabel: string;
+    pageNumber?: number | null;
+    heading?: string | null;
+    slideNumber?: number | null;
+    sheetName?: string | null;
+    cellRange?: string | null;
+    startLine?: number | null;
+    endLine?: number | null;
+    startOffset: number;
+    endOffset: number;
+    excerptHash: string;
+    content: string;
+    ocrUsed?: boolean;
+  }>): void {
+    if (chunks.length === 0) return;
+    const now = Date.now();
+    const stmt = this.db.prepare(
+      `INSERT INTO document_chunks (
+         chunk_id, version_id, document_id, space_id, chunk_index,
+         locator_type, locator_label, page_number, heading, slide_number,
+         sheet_name, cell_range, start_line, end_line, start_offset, end_offset,
+         excerpt_hash, content, ocr_used, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const c of chunks) {
+        stmt.run(
+          c.chunkId,
+          c.versionId,
+          c.documentId,
+          c.spaceId,
+          c.chunkIndex,
+          c.locatorType,
+          c.locatorLabel,
+          c.pageNumber ?? null,
+          c.heading ?? null,
+          c.slideNumber ?? null,
+          c.sheetName ?? null,
+          c.cellRange ?? null,
+          c.startLine ?? null,
+          c.endLine ?? null,
+          c.startOffset,
+          c.endOffset,
+          c.excerptHash,
+          c.content,
+          c.ocrUsed ? 1 : 0,
+          now,
+        );
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
+  private mapChunkRow(row: SqlRow): DocumentChunkRecord {
+    return {
+      chunk_id: asString(row.chunk_id),
+      version_id: asString(row.version_id),
+      document_id: asString(row.document_id),
+      space_id: asString(row.space_id),
+      chunk_index: asNumber(row.chunk_index, 0),
+      locator_type: asString(row.locator_type, 'excerpt') as DocumentLocatorType,
+      locator_label: asString(row.locator_label),
+      page_number: asNullableNumber(row.page_number),
+      heading: asNullableString(row.heading),
+      slide_number: asNullableNumber(row.slide_number),
+      sheet_name: asNullableString(row.sheet_name),
+      cell_range: asNullableString(row.cell_range),
+      start_line: asNullableNumber(row.start_line),
+      end_line: asNullableNumber(row.end_line),
+      start_offset: asNumber(row.start_offset, 0),
+      end_offset: asNumber(row.end_offset, 0),
+      excerpt_hash: asString(row.excerpt_hash),
+      content: asString(row.content),
+      ocr_used: asNumber(row.ocr_used, 0),
+      created_at: asNumber(row.created_at, 0),
+    };
+  }
+
+  getDocumentChunk(chunkId: string): DocumentChunkRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM document_chunks WHERE chunk_id = ?')
+      .get(chunkId) as SqlRow | undefined;
+    return row ? this.mapChunkRow(row) : undefined;
+  }
+
+  listDocumentChunks(versionId: string, limit = 5000): DocumentChunkRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM document_chunks WHERE version_id = ? ORDER BY chunk_index ASC LIMIT ?')
+      .all(versionId, limit) as SqlRow[];
+    return rows.map((r) => this.mapChunkRow(r));
+  }
+
+  deleteChunksForDocument(documentId: string): void {
+    this.db.prepare('DELETE FROM document_chunks WHERE document_id = ?').run(documentId);
+  }
+
+  createMessageAttachment(input: {
+    messageId: string;
+    sessionId: string;
+    spaceId: string;
+    documentId: string;
+    versionId?: string | null;
+    displayName: string;
+    mimeType: string;
+    byteSize: number;
+  }): MessageAttachmentRecord {
+    const id = `ma_${crypto.randomUUID().slice(0, 10)}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO message_attachments (
+           id, message_id, session_id, space_id, document_id, version_id,
+           display_name, mime_type, byte_size, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.messageId,
+        input.sessionId,
+        input.spaceId,
+        input.documentId,
+        input.versionId ?? null,
+        input.displayName,
+        input.mimeType,
+        input.byteSize,
+        now,
+      );
+    return {
+      id,
+      message_id: input.messageId,
+      session_id: input.sessionId,
+      space_id: input.spaceId,
+      document_id: input.documentId,
+      version_id: input.versionId ?? null,
+      display_name: input.displayName,
+      mime_type: input.mimeType,
+      byte_size: input.byteSize,
+      created_at: now,
+    };
+  }
+
+  listSessionAttachments(sessionId: string): MessageAttachmentRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM message_attachments WHERE session_id = ? ORDER BY created_at ASC')
+      .all(sessionId) as SqlRow[];
+    return rows.map((row) => ({
+      id: asString(row.id),
+      message_id: asString(row.message_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      document_id: asString(row.document_id),
+      version_id: asNullableString(row.version_id),
+      display_name: asString(row.display_name),
+      mime_type: asString(row.mime_type, 'application/octet-stream'),
+      byte_size: asNumber(row.byte_size, 0),
+      created_at: asNumber(row.created_at, 0),
+    }));
+  }
+
+  createCitation(input: {
+    citationId?: string;
+    spaceId: string;
+    sessionId?: string | null;
+    messageId?: string | null;
+    documentId: string;
+    versionId: string;
+    chunkId?: string | null;
+    locatorType: DocumentLocatorType;
+    locatorLabel: string;
+    excerpt: string;
+    excerptHash: string;
+    parserVersion: string;
+  }): CitationRecord {
+    const citationId = input.citationId?.trim() || `cite_${crypto.randomUUID().slice(0, 10)}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO citations (
+           citation_id, space_id, session_id, message_id, document_id, version_id,
+           chunk_id, locator_type, locator_label, excerpt, excerpt_hash, parser_version, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        citationId,
+        input.spaceId,
+        input.sessionId ?? null,
+        input.messageId ?? null,
+        input.documentId,
+        input.versionId,
+        input.chunkId ?? null,
+        input.locatorType,
+        input.locatorLabel,
+        input.excerpt.slice(0, 2000),
+        input.excerptHash,
+        input.parserVersion,
+        now,
+      );
+    return this.getCitation(citationId)!;
+  }
+
+  getCitation(citationId: string): CitationRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM citations WHERE citation_id = ?')
+      .get(citationId) as SqlRow | undefined;
+    if (!row) return undefined;
+    return {
+      citation_id: asString(row.citation_id),
+      space_id: asString(row.space_id),
+      session_id: asNullableString(row.session_id),
+      message_id: asNullableString(row.message_id),
+      document_id: asString(row.document_id),
+      version_id: asString(row.version_id),
+      chunk_id: asNullableString(row.chunk_id),
+      locator_type: asString(row.locator_type, 'excerpt') as DocumentLocatorType,
+      locator_label: asString(row.locator_label),
+      excerpt: asString(row.excerpt),
+      excerpt_hash: asString(row.excerpt_hash),
+      parser_version: asString(row.parser_version),
+      created_at: asNumber(row.created_at, 0),
+    };
+  }
+
+  listSessionCitations(sessionId: string, limit = 100): CitationRecord[] {
+    const rows = this.db
+      .prepare('SELECT citation_id FROM citations WHERE session_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(sessionId, limit) as SqlRow[];
+    return rows.map((r) => this.getCitation(asString(r.citation_id))!).filter(Boolean);
+  }
+
+  createToolOutputObject(input: {
+    outputId: string;
+    spaceId: string;
+    sessionId: string;
+    toolCallId: string;
+    toolName: string;
+    blobId: string;
+    byteSize: number;
+    lineCount: number;
+    sha256: string;
+    previewHead: string;
+    previewTail: string;
+  }): ToolOutputObjectRecord {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO tool_output_objects (
+           output_id, space_id, session_id, tool_call_id, tool_name,
+           blob_id, byte_size, line_count, sha256, preview_head, preview_tail, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.outputId,
+        input.spaceId,
+        input.sessionId,
+        input.toolCallId,
+        input.toolName,
+        input.blobId,
+        input.byteSize,
+        input.lineCount,
+        input.sha256,
+        input.previewHead,
+        input.previewTail,
+        now,
+      );
+    return this.getToolOutputObject(input.outputId)!;
+  }
+
+  getToolOutputObject(outputId: string): ToolOutputObjectRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM tool_output_objects WHERE output_id = ?')
+      .get(outputId) as SqlRow | undefined;
+    if (!row) return undefined;
+    return {
+      output_id: asString(row.output_id),
+      space_id: asString(row.space_id),
+      session_id: asString(row.session_id),
+      tool_call_id: asString(row.tool_call_id),
+      tool_name: asString(row.tool_name),
+      blob_id: asString(row.blob_id),
+      byte_size: asNumber(row.byte_size, 0),
+      line_count: asNumber(row.line_count, 0),
+      sha256: asString(row.sha256),
+      preview_head: asString(row.preview_head),
+      preview_tail: asString(row.preview_tail),
+      created_at: asNumber(row.created_at, 0),
+    };
   }
 
   // --- KV Settings ---

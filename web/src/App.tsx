@@ -62,7 +62,11 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
   const handleAutoOpenInspector = useCallback((tab?: InspectorTab) => {
     if (tab) setRightTab(tab);
-    setRightInspectorOpen(true);
+    if (typeof window !== 'undefined' && window.innerWidth < 960) {
+      setRightDrawerOpen(true);
+    } else {
+      setRightInspectorOpen(true);
+    }
   }, []);
 
   const stream = useSessionStream({
@@ -254,6 +258,12 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         label: rightInspectorOpen ? t.palette.closeInspector : t.palette.openInspector,
         shortcut: 'Alt+3',
         run: handleToggleRightInspector,
+      },
+      {
+        id: 'open-sources',
+        group: t.palette.groupView,
+        label: t.palette.openSources,
+        run: () => handleAutoOpenInspector('sources'),
       },
       {
         id: 'fork-latest',
@@ -575,6 +585,11 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     onUnbindWorktree: handleUnbindWorktree,
     onCiteFile: handleCiteFile,
     filesRefreshSignal: stream.filesRefreshSignal,
+    spaceDocuments: stream.spaceDocuments,
+    activeCitation: stream.activeCitation,
+    citationLoading: stream.citationLoading,
+    onDeleteDocument: stream.handleDeleteDocument,
+    onRefreshDocuments: () => stream.refreshDocuments(boot.activeSpace?.id ?? boot.activeSpaceId),
   };
 
   return (
@@ -626,6 +641,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       {uiMode === 'visual' ? (
         <VisualCanvasView
           sessionId={boot.activeSessionId}
+          spaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
           visualRailOpen={visualRailOpen}
           onCloseRail={() => setVisualRailOpen(false)}
           sessionApprovals={sessionApprovals}
@@ -830,6 +846,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   ancestryChain={stream.ancestryChain}
                   plans={stream.plans}
                   sessionApprovals={sessionApprovals}
+                  sessionCitations={stream.sessionCitations}
+                  activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
+                  activeSessionId={boot.activeSessionId}
                   sessionLive={stream.sessionLive}
                   isRunning={stream.isRunning}
                   bootstrapReady={boot.bootstrapReady}
@@ -845,6 +864,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                     setRightTab('plan');
                     setRightInspectorOpen(true);
                   }}
+                  onOpenCitation={(cid) => void stream.handleOpenCitation(cid)}
                   onDismissError={() => boot.setErrorBanner(null)}
                   onRetryLast={stream.handleRetryLast}
                   onDismissOnboarding={() => boot.setOnboardingDismissed(true)}
@@ -865,10 +885,14 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
                 <DualComposer
                   sessionId={boot.activeSessionId}
+                  spaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
                   value={stream.composerText}
                   onChange={stream.handleComposerChange}
                   attachments={stream.composerAttachments}
                   onChangeAttachments={stream.setComposerAttachments}
+                  onDocumentUploaded={() =>
+                    void stream.refreshDocuments(boot.activeSpace?.id ?? boot.activeSpaceId)
+                  }
                   isRunning={stream.isRunning}
                   permissionMode={activePermissionMode}
                   onChangePermissionMode={onChangePermission}

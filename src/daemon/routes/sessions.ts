@@ -573,11 +573,15 @@ export async function handleSessionRoutes(
     if (method === 'GET' && segments.length === 4 && segments[3] === 'tree') {
       const tree = ctx.sessionTree.getSessionTree(sessionId);
       const checkpoints = ctx.db.listCheckpoints(sessionId);
+      const attachments = ctx.db.listSessionAttachments(sessionId);
+      const citations = ctx.db.listSessionCitations(sessionId);
       sendJson(res, 200, {
         sessionId: tree.sessionId,
         activeLeafId: tree.activeLeafId,
         nodes: tree.nodes,
         checkpoints,
+        attachments,
+        citations,
       });
       return true;
     }
@@ -629,7 +633,24 @@ export async function handleSessionRoutes(
             (a) => a && typeof a.name === 'string' && typeof a.mimeType === 'string',
           )
         : undefined;
-      if (!content.trim() && (!attachments || attachments.length === 0)) {
+      const rawAttachmentIds = Array.isArray(body.attachmentIds)
+        ? body.attachmentIds
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim())
+        : [];
+      const attachmentIds = Array.from(
+        new Set([
+          ...rawAttachmentIds,
+          ...(attachments ?? [])
+            .map((a) => (typeof a.documentId === 'string' ? a.documentId.trim() : ''))
+            .filter(Boolean),
+        ]),
+      );
+      if (
+        !content.trim() &&
+        (!attachments || attachments.length === 0) &&
+        attachmentIds.length === 0
+      ) {
         throw new HttpRequestError(400, 'content or attachments is required');
       }
 
@@ -638,11 +659,16 @@ export async function handleSessionRoutes(
         ? body.locale
         : (settings.locale ?? 'zh-CN');
 
+      const attachedLabels =
+        attachments && attachments.length > 0
+          ? attachments.map((a) => a.name)
+          : attachmentIds.map((docId) => ctx.db.getDocument(docId)?.display_name || docId);
+
       const effectiveContent = content.trim()
         ? content
         : activeLocale === 'en'
-          ? `Please analyze the attached file(s): ${attachments!.map((a) => a.name).join(', ')}`
-          : `请结合附件进行分析：${attachments!.map((a) => a.name).join('、')}`;
+          ? `Please analyze the attached file(s): ${attachedLabels.join(', ')}`
+          : `请结合附件进行分析：${attachedLabels.join('、')}`;
       const trimmedContent = effectiveContent.trim();
 
       if (trimmedContent === '/reload' || trimmedContent.startsWith('/reload ')) {
@@ -877,15 +903,18 @@ export async function handleSessionRoutes(
         piiRedaction,
         actorId: principal.actorId,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       });
 
       if (!result.accepted) {
         const status =
           result.error === 'DAILY_BUDGET_EXCEEDED'
             ? 402
-            : result.error?.includes('not found')
-              ? 404
-              : 400;
+            : result.error?.startsWith('Forbidden:')
+              ? 403
+              : result.error?.includes('not found')
+                ? 404
+                : 400;
         sendJson(res, status, result);
         return true;
       }

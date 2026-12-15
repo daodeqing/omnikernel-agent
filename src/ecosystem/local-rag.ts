@@ -711,3 +711,76 @@ export class LocalRagEngine {
     return this.getStatus();
   }
 }
+
+/**
+ * Reusable local BM25 + CJK bigram + trigram reranker shared by Wave 2 document search.
+ * Purely local (zero outbound embedding calls) and does not raise workspace scanner limits.
+ */
+export function scoreDocumentCandidates<T extends { text: string }>(
+  queryText: string,
+  candidates: T[],
+  topK = 8,
+): Array<{ item: T; score: number }> {
+  const q = queryText.trim();
+  if (!q || candidates.length === 0) return [];
+
+  const qTokens = tokenizeText(q);
+  const qTrigrams = buildTrigrams(q);
+  const qLower = q.toLowerCase();
+  const n = candidates.length;
+
+  const parsed = candidates.map((item) => {
+    const tokens = tokenizeText(item.text);
+    const tf = new Map<string, number>();
+    for (const tok of tokens) {
+      tf.set(tok, (tf.get(tok) ?? 0) + 1);
+    }
+    return {
+      item,
+      tf,
+      len: Math.max(1, tokens.length),
+      lower: item.text.toLowerCase(),
+      trigrams: buildTrigrams(item.text.slice(0, 4000)),
+    };
+  });
+
+  const df = new Map<string, number>();
+  let totalLen = 0;
+  for (const doc of parsed) {
+    totalLen += doc.len;
+    for (const term of doc.tf.keys()) {
+      df.set(term, (df.get(term) ?? 0) + 1);
+    }
+  }
+  const avgLen = Math.max(1, totalLen / n);
+  const k1 = 1.5;
+  const b = 0.75;
+
+  const scored: Array<{ item: T; score: number }> = [];
+  for (const doc of parsed) {
+    let bm25 = 0;
+    for (const qt of qTokens) {
+      const freq = doc.tf.get(qt) ?? 0;
+      if (freq === 0) continue;
+      const docFreq = df.get(qt) ?? 0;
+      const idf = Math.log(1 + (n - docFreq + 0.5) / (docFreq + 0.5));
+      bm25 += idf * ((freq * (k1 + 1)) / (freq + k1 * (1 - b + b * (doc.len / avgLen))));
+    }
+
+    let triOverlap = 0;
+    if (qTrigrams.size > 0) {
+      for (const tg of qTrigrams) {
+        if (doc.trigrams.has(tg)) triOverlap += 1;
+      }
+    }
+    const triScore = qTrigrams.size > 0 ? triOverlap / qTrigrams.size : 0;
+    const exactBonus = doc.lower.includes(qLower) ? 4.0 : 0;
+    const total = bm25 + triScore * 2.0 + exactBonus;
+    if (total > 0) {
+      scored.push({ item: doc.item, score: Number(total.toFixed(4)) });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, Math.max(1, Math.min(50, topK)));
+}

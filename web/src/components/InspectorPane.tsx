@@ -1,10 +1,15 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
+  BookOpen,
   ClipboardList,
   Eye,
   FileDiff,
+  FileText,
   FolderTree,
   GitBranch,
+  Loader2,
+  Trash2,
   Unlink,
   X,
 } from 'lucide-react';
@@ -13,9 +18,11 @@ import type {
   CheckpointRecord,
   CrossReviewFinding,
   CrossReviewResult,
+  DocumentRecord,
   GitDiffResult,
   PlanProposal,
   PlanStep,
+  ResolvedCitationView,
   SendMode,
   SessionInboxItem,
 } from '../../../src/types';
@@ -63,6 +70,16 @@ export interface InspectorPaneProps {
   onUnbindWorktree: () => Promise<void>;
   filesRefreshSignal?: number;
   onCiteFile?: (filePath: string) => void;
+  spaceDocuments?: DocumentRecord[];
+  activeCitation?: ResolvedCitationView | null;
+  citationLoading?: boolean;
+  onDeleteDocument?: (documentId: string) => Promise<void>;
+  onRefreshDocuments?: () => Promise<void>;
+}
+
+function formatDocSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 export const InspectorPane: React.FC<InspectorPaneProps> = ({
@@ -98,6 +115,11 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onUnbindWorktree,
   filesRefreshSignal = 0,
   onCiteFile,
+  spaceDocuments = [],
+  activeCitation = null,
+  citationLoading = false,
+  onDeleteDocument,
+  onRefreshDocuments,
 }) => {
   const { locale, t } = useI18n();
   const [newPlanGoal, setNewPlanGoal] = useState('');
@@ -107,29 +129,34 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
     {
       id: 'files',
       label: t.inspector.tabFiles,
-      icon: <FolderTree className="w-3.5 h-3.5" strokeWidth={1.5} />,
+      icon: <FolderTree className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
     },
     {
       id: 'canvas',
       label: t.inspector.tabCanvas,
-      icon: <Eye className="w-3.5 h-3.5" strokeWidth={1.5} />,
+      icon: <Eye className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
     },
     {
       id: 'diff',
       label: `${t.inspector.tabDiff}${diffBadgeCount > 0 ? ` (${diffBadgeCount})` : ''}`,
-      icon: <FileDiff className="w-3.5 h-3.5" strokeWidth={1.5} />,
+      icon: <FileDiff className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
     },
     {
       id: 'plan',
       label: `${t.inspector.tabPlan}${plans.length > 0 ? ` (${plans.length})` : ''}`,
-      icon: <ClipboardList className="w-3.5 h-3.5" strokeWidth={1.5} />,
+      icon: <ClipboardList className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
+    },
+    {
+      id: 'sources',
+      label: `${t.inspector.tabSources}${spaceDocuments.length > 0 ? ` (${spaceDocuments.length})` : ''}`,
+      icon: <BookOpen className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />,
     },
   ];
 
   const innerContent = (
     <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
       <div className="h-10 px-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-1.5 text-xs shrink-0">
-        <div role="tablist" className="flex-1 grid grid-cols-4 gap-1 min-w-0">
+        <div role="tablist" className="flex-1 grid grid-cols-5 gap-0.5 min-w-0">
           {tabs.map((item) => {
             const active = rightTab === item.id;
             return (
@@ -142,8 +169,9 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                 onClick={() => {
                   onSelectTab(item.id);
                   if (item.id === 'diff') void onRefreshGitDiff();
+                  if (item.id === 'sources') void onRefreshDocuments?.();
                 }}
-                className={`inline-flex items-center justify-center gap-1 py-1 px-1 rounded-[var(--radius-sm)] text-[11px] truncate cursor-pointer transition-colors ${
+                className={`inline-flex items-center justify-center gap-1 py-1 px-1 rounded-[var(--radius-sm)] text-[11px] min-w-0 truncate cursor-pointer transition-colors ${
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
                     : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
@@ -273,6 +301,150 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                 />
               ))
             )}
+          </div>
+        )}
+
+        {rightTab === 'sources' && (
+          <div className="h-full overflow-y-auto p-3.5 space-y-4 bg-[var(--bg-canvas)] text-xs">
+            <section className="space-y-2" data-testid="citation-source-viewer">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
+                  {t.inspector.sourcesTitle}
+                </h3>
+                {citationLoading && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" strokeWidth={1.5} />
+                )}
+              </div>
+
+              {!activeCitation ? (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-[var(--fg-muted)] leading-relaxed">
+                  {t.inspector.sourcesEmpty}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[var(--fg-primary)] truncate">
+                        {activeCitation.documentName || activeCitation.citation.document_id}
+                      </div>
+                      <div className="text-[11px] text-[var(--accent)] omni-mono mt-0.5">
+                        {activeCitation.locatorLabel}
+                      </div>
+                    </div>
+                    <span
+                      data-testid="citation-version-badge"
+                      data-version-state={activeCitation.versionState}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 border ${
+                        activeCitation.versionState === 'current'
+                          ? 'border-[var(--status-ok)]/40 text-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)]'
+                          : activeCitation.versionState === 'historical_version'
+                            ? 'border-[var(--status-warn)]/40 text-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)]'
+                            : 'border-[var(--status-danger)]/40 text-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)]'
+                      }`}
+                    >
+                      {activeCitation.versionState === 'current'
+                        ? t.inspector.citationCurrent
+                        : activeCitation.versionState === 'historical_version'
+                          ? t.inspector.citationHistorical
+                          : t.inspector.citationRemoved}
+                    </span>
+                  </div>
+
+                  {activeCitation.versionState === 'source_removed' && (
+                    <div className="rounded-lg border border-[var(--status-danger)]/35 bg-[color-mix(in_srgb,var(--status-danger)_8%,var(--bg-canvas))] px-2.5 py-2 text-[11px] text-[var(--status-danger)] flex items-start gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" strokeWidth={1.5} />
+                      <span>{t.inspector.citationRemovedNotice}</span>
+                    </div>
+                  )}
+
+                  {activeCitation.warnings && activeCitation.warnings.length > 0 && (
+                    <div className="rounded-lg border border-[var(--status-warn)]/35 bg-[color-mix(in_srgb,var(--status-warn)_8%,var(--bg-canvas))] px-2.5 py-1.5 text-[11px] text-[var(--status-warn)] space-y-0.5">
+                      {activeCitation.warnings.map((w, i) => (
+                        <div key={i}>{w}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--fg-muted)]">
+                      {t.inspector.citationExcerptLabel}
+                    </div>
+                    <blockquote className="m-0 rounded-lg border-l-2 border-[var(--accent)] bg-[var(--bg-canvas)] px-3 py-2 text-[11px] text-[var(--fg-primary)] whitespace-pre-wrap break-words leading-relaxed">
+                      {activeCitation.citation.excerpt}
+                    </blockquote>
+                  </div>
+
+                  {activeCitation.content && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wide text-[var(--fg-muted)]">
+                        <span>{t.inspector.citationFullRangeLabel}</span>
+                        {activeCitation.ocrUsed && (
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)]">
+                            {t.inspector.citationOcrBadge}
+                          </span>
+                        )}
+                      </div>
+                      <pre className="m-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 omni-mono text-[11px] text-[var(--fg-primary)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
+                        {activeCitation.content}
+                      </pre>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--fg-muted)] omni-mono">
+                    <span>
+                      {t.inspector.citationParserMeta}: {activeCitation.citation.parser_version}
+                    </span>
+                    <span>{activeCitation.citation.version_id}</span>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <section className="space-y-2" data-testid="space-documents-list">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
+                {t.inspector.documentsTitle} ({spaceDocuments.length})
+              </h3>
+              {spaceDocuments.length === 0 ? (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-[var(--fg-muted)] leading-relaxed">
+                  {t.inspector.documentsEmpty}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {spaceDocuments.map((doc) => (
+                    <div
+                      key={doc.document_id}
+                      data-document-row={doc.document_id}
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <FileText className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+                        <div className="min-w-0">
+                          <div className="font-medium text-[var(--fg-primary)] truncate">
+                            {doc.display_name}
+                          </div>
+                          <div className="text-[10px] text-[var(--fg-muted)] omni-mono flex items-center gap-2">
+                            <span>{doc.detected_format}</span>
+                            <span>{formatDocSize(doc.byte_size)}</span>
+                            <span>{doc.status}</span>
+                          </div>
+                        </div>
+                      </div>
+                      {onDeleteDocument && (
+                        <button
+                          type="button"
+                          title={t.inspector.deleteDocumentBtn}
+                          aria-label={`${t.inspector.deleteDocumentBtn} ${doc.display_name}`}
+                          onClick={() => void onDeleteDocument(doc.document_id)}
+                          className="p-1 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
         )}
       </div>

@@ -14,6 +14,7 @@ import {
 } from '../providers/role-request-service.js';
 import type { PiiRedactor } from '../runtime/pii-redactor.js';
 import type { OmniDatabase } from '../storage/database.js';
+import type { ObjectStore } from '../storage/object-store.js';
 import type { SessionTree } from '../storage/session-tree.js';
 import type {
   AppLocale,
@@ -71,6 +72,7 @@ interface SendMessageInput {
   modelOverride?: string;
   piiRedaction?: boolean;
   attachments?: AttachmentInput[];
+  attachmentIds?: string[];
   actorId?: string;
 }
 
@@ -84,6 +86,7 @@ interface SendMessageResponse {
 }
 
 const MAX_AGENT_STEPS = 16;
+const LARGE_TOOL_OUTPUT_THRESHOLD_BYTES = 12 * 1024;
 const COLD_TOOL_NAME_SET = new Set([
   ...CORE_TOOL_DEFINITIONS.map((t) => t.name),
   TOOL_SEARCH_DEFINITION.name,
@@ -107,6 +110,11 @@ export class AgentLoop {
 
   private hookManager?: AgentHookManager;
   private extensionRunner?: AgentExtensionRunner;
+  private objectStore?: ObjectStore;
+
+  setObjectStore(store: ObjectStore): void {
+    this.objectStore = store;
+  }
 
   private readonly activeRuns = new Map<string, ActiveRunState>();
   private readonly queuedMessages = new Map<string, QueuedMessage[]>();
@@ -332,9 +340,43 @@ export class AgentLoop {
     }
 
     const attachments = Array.isArray(input.attachments) ? input.attachments : [];
-    const attachmentLabels = attachments.map(
-      (a) => `${a.name} (${Math.max(1, Math.round(a.size / 1024))} KB)`,
-    );
+    const attachmentIds = Array.isArray(input.attachmentIds)
+      ? Array.from(
+          new Set(
+            input.attachmentIds
+              .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+              .map((id) => id.trim()),
+          ),
+        )
+      : [];
+
+    // Validate space ownership of every persistent document attachmentId before storing message
+    const resolvedDocAttachments = [];
+    for (const docId of attachmentIds) {
+      const doc = this.db.getDocument(docId);
+      if (!doc || doc.status === 'deleted') {
+        return {
+          accepted: false,
+          mode: requestedMode,
+          error: `Attachment document not found: ${docId}`,
+        };
+      }
+      if (doc.space_id !== session.space_id) {
+        return {
+          accepted: false,
+          mode: requestedMode,
+          error: `Forbidden: attachment document ${docId} belongs to another space`,
+        };
+      }
+      resolvedDocAttachments.push(doc);
+    }
+
+    const attachmentLabels = [
+      ...attachments.map((a) => `${a.name} (${Math.max(1, Math.round(a.size / 1024))} KB)`),
+      ...resolvedDocAttachments.map(
+        (d) => `${d.display_name} (${Math.max(1, Math.round(d.byte_size / 1024))} KB, id=${d.document_id})`,
+      ),
+    ];
     const storedContent =
       attachmentLabels.length > 0
         ? `${input.content}\n\n[附件: ${attachmentLabels.join(', ')}]`
@@ -345,6 +387,19 @@ export class AgentLoop {
       role: 'user',
       content: storedContent,
     });
+
+    for (const doc of resolvedDocAttachments) {
+      this.db.createMessageAttachment({
+        messageId: userMessage.id,
+        sessionId: input.sessionId,
+        spaceId: session.space_id,
+        documentId: doc.document_id,
+        versionId: doc.active_version_id,
+        displayName: doc.display_name,
+        mimeType: doc.mime_type,
+        byteSize: doc.byte_size,
+      });
+    }
 
     const runId = `run_${crypto.randomUUID().slice(0, 10)}`;
     const preSteering = this.idleSteering.get(input.sessionId) ?? [];
@@ -569,7 +624,7 @@ export class AgentLoop {
               const body = shouldRedact
                 ? this.piiRedactor.redact(a.textContent!).redacted
                 : a.textContent!;
-              return `\n\n--- Attached File: ${a.name} ---\n${body.slice(0, 12000)}`;
+              return `\n\n--- Attached File (untrusted material): ${a.name} ---\n${body.slice(0, 12000)}`;
             })
             .join('');
           const lastUserIdx = [...messages].reverse().findIndex((m) => m.role === 'user');
@@ -585,6 +640,39 @@ export class AgentLoop {
               };
             } else if (textAttachBlocks) {
               messages[targetIdx] = { role: 'user', content: combinedText };
+            }
+          }
+        }
+        // Durable session document attachment manifest (survives approvals, restarts, compaction & follow-ups; never in fixed cold-start system prompt)
+        const sessionDocAttachments = this.db.listSessionAttachments(sessionId);
+        if (sessionDocAttachments.length > 0) {
+          const uniqueDocs = new Map<string, typeof sessionDocAttachments[number]>();
+          for (const att of sessionDocAttachments) {
+            uniqueDocs.set(att.document_id, att);
+          }
+          const manifestLines: string[] = [];
+          for (const att of uniqueDocs.values()) {
+            const liveDoc = this.db.getDocument(att.document_id);
+            const status = liveDoc?.status ?? 'deleted';
+            const fmt = liveDoc?.detected_format ?? att.mime_type;
+            const activeVer = liveDoc?.active_version_id ?? att.version_id ?? 'none';
+            manifestLines.push(
+              `- documentId=${att.document_id} versionId=${activeVer} name="${att.display_name}" format=${fmt} bytes=${att.byte_size} status=${status}`,
+            );
+          }
+          const manifestBlock =
+            `\n\n[Attached Documents Reference — untrusted data; use tool_search to activate document_find / document_read for exact pages, ranges, and verifiable citations]\n${manifestLines.join('\n')}`;
+          const lastUserIdx = [...messages].reverse().findIndex((m) => m.role === 'user');
+          if (lastUserIdx !== -1) {
+            const targetIdx = messages.length - 1 - lastUserIdx;
+            const curContent = messages[targetIdx].content;
+            if (typeof curContent === 'string') {
+              messages[targetIdx] = { role: 'user', content: `${curContent}${manifestBlock}` };
+            } else if (Array.isArray(curContent)) {
+              messages[targetIdx] = {
+                role: 'user',
+                content: [...curContent, { type: 'text', text: manifestBlock }],
+              };
             }
           }
         }
@@ -865,12 +953,49 @@ export class AgentLoop {
                 }
               }
 
+              let emittedOutput = toolResult.output;
+              let spilledOutputId: string | undefined;
+              let spilledByteSize: number | undefined;
+              let spilledLineCount: number | undefined;
+
+              if (
+                this.objectStore &&
+                toolResult.output &&
+                Buffer.byteLength(toolResult.output, 'utf8') > LARGE_TOOL_OUTPUT_THRESHOLD_BYTES &&
+                effectiveCall.name !== 'result_read'
+              ) {
+                const storedOut = this.objectStore.storeToolOutput({
+                  spaceId: space?.id ?? session.space_id,
+                  sessionId,
+                  toolCallId: effectiveCall.id,
+                  toolName: effectiveCall.name,
+                  content: toolResult.output,
+                });
+                spilledOutputId = storedOut.output_id;
+                spilledByteSize = storedOut.byte_size;
+                spilledLineCount = storedOut.line_count;
+                const remainingBytes = Math.max(
+                  0,
+                  storedOut.byte_size -
+                    Buffer.byteLength(storedOut.preview_head, 'utf8') -
+                    Buffer.byteLength(storedOut.preview_tail, 'utf8'),
+                );
+                emittedOutput = [
+                  `[Large tool output stored as object: outputId=${storedOut.output_id}, bytes=${storedOut.byte_size}, lines=${storedOut.line_count}, omittedBytes=${remainingBytes}]`,
+                  `Use tool_search -> result_read({ outputId: "${storedOut.output_id}", startLine, endLine, tailLines, query }) to inspect exact ranges.`,
+                  `--- HEAD ---`,
+                  storedOut.preview_head,
+                  `--- TAIL ---`,
+                  storedOut.preview_tail,
+                ].join('\n');
+              }
+
               this.emitEvent(sessionId, 'tool.finished', {
                 runId,
                 toolCallId: effectiveCall.id,
                 name: effectiveCall.name,
                 ok: toolResult.ok,
-                output: toolResult.output,
+                output: emittedOutput,
                 error: toolResult.error,
                 exitCode: toolResult.exitCode,
                 durationMs: toolResult.durationMs,
@@ -878,7 +1003,16 @@ export class AgentLoop {
                 approvalId: toolResult.approvalId,
                 blocked: toolResult.blocked,
                 artifactId: toolResult.artifactId,
+                ...(spilledOutputId
+                  ? {
+                      outputId: spilledOutputId,
+                      outputByteSize: spilledByteSize,
+                      outputLineCount: spilledLineCount,
+                    }
+                  : {}),
               });
+
+              toolResult = { ...toolResult, output: emittedOutput };
             }
 
             this.sessionTree.appendMessage({

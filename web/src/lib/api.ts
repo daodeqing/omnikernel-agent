@@ -10,8 +10,12 @@ import type {
   AttachmentInput,
   BootstrapPayload,
   CheckpointRecord,
+  CitationRecord,
   ColdStartBreakdown,
   CrossReviewResult,
+  DocumentParserConfig,
+  DocumentRecord,
+  DocumentVersionRecord,
   DurableRunDetail,
   DurableRunEventRecord,
   DurableRunRecord,
@@ -27,6 +31,7 @@ import type {
   LspStatus,
   McpServerRecord,
   McpTransport,
+  MessageAttachmentRecord,
   MessageRecord,
   ModelRole,
   ModelRoutingConfig,
@@ -39,12 +44,14 @@ import type {
   RagStatus,
   RecipeRunResult,
   RecipeSummary,
+  ResolvedCitationView,
   ScriptRunResult,
   SendMode,
   SessionInboxItem,
   SessionRecord,
   SpaceRecord,
   UiMode,
+  UploadSessionRecord,
   WorkspaceFileContent,
   WorkspaceFileEntry,
   WorktreeInfo,
@@ -371,6 +378,8 @@ export const api = {
     activeLeafId: string | null;
     nodes: MessageRecord[];
     checkpoints: CheckpointRecord[];
+    attachments?: MessageAttachmentRecord[];
+    citations?: CitationRecord[];
   }> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/tree`);
   },
@@ -478,6 +487,7 @@ export const api = {
       modelOverride?: string;
       piiRedaction?: boolean;
       attachments?: AttachmentInput[];
+      attachmentIds?: string[];
       locale?: AppLocale;
     },
   ): Promise<{
@@ -1186,6 +1196,234 @@ export const api = {
   removeMcpServer(serverId: string): Promise<{ removed: boolean }> {
     return requestJson(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
       method: 'DELETE',
+    });
+  },
+
+  async uploadFileResumable(
+    file: File,
+    opts: {
+      spaceId?: string;
+      sessionId?: string;
+      onProgress?: (state: {
+        stage: 'uploading' | 'parsing' | 'ready';
+        progress: number;
+        uploadId?: string;
+      }) => void;
+      signal?: AbortSignal;
+    } = {},
+  ): Promise<{
+    upload: UploadSessionRecord;
+    document: DocumentRecord;
+    version: DocumentVersionRecord;
+  }> {
+    const token = getAuthToken();
+    const createRes = await requestJson<{ upload: UploadSessionRecord }>('/api/uploads', {
+      method: 'POST',
+      body: JSON.stringify({
+        spaceId: opts.spaceId,
+        sessionId: opts.sessionId,
+        filename: file.name || 'attachment.bin',
+        mimeType: file.type || 'application/octet-stream',
+        expectedSize: file.size,
+      }),
+      signal: opts.signal,
+    });
+
+    const upload = createRes.upload;
+    const chunkSize = upload.chunk_size || 4 * 1024 * 1024;
+    let offset = upload.received_bytes || 0;
+    opts.onProgress?.({ stage: 'uploading', progress: 0, uploadId: upload.upload_id });
+
+    try {
+      while (offset < file.size) {
+        if (opts.signal?.aborted) {
+          throw new DOMException('Upload aborted', 'AbortError');
+        }
+        const nextEnd = Math.min(file.size, offset + chunkSize);
+        const slice = file.slice(offset, nextEnd);
+        const headers = new Headers({
+          'Content-Type': 'application/octet-stream',
+          'Upload-Offset': String(offset),
+        });
+        if (token) headers.set('Authorization', `Bearer ${token}`);
+        if (opts.spaceId) headers.set('X-Space-Id', opts.spaceId);
+
+        const patchRes = await fetch(
+          resolveDaemonUrl(`/api/uploads/${encodeURIComponent(upload.upload_id)}`),
+          {
+            method: 'PATCH',
+            headers,
+            body: slice,
+            signal: opts.signal,
+          },
+        );
+
+        if (patchRes.status === 409) {
+          const headHeaders = new Headers();
+          if (token) headHeaders.set('Authorization', `Bearer ${token}`);
+          if (opts.spaceId) headHeaders.set('X-Space-Id', opts.spaceId);
+          const headRes = await fetch(
+            resolveDaemonUrl(`/api/uploads/${encodeURIComponent(upload.upload_id)}`),
+            { method: 'HEAD', headers: headHeaders, signal: opts.signal },
+          );
+          const serverOffset = Number(headRes.headers.get('Upload-Offset') ?? '');
+          if (Number.isInteger(serverOffset) && serverOffset >= 0 && serverOffset !== offset) {
+            offset = serverOffset;
+            continue;
+          }
+          const errData = (await patchRes.json().catch(() => ({}))) as Record<string, unknown>;
+          throw new ApiError(409, String(errData.error || 'Upload offset conflict'), 'OFFSET_MISMATCH');
+        }
+
+        if (!patchRes.ok) {
+          const errData = (await patchRes.json().catch(() => ({}))) as Record<string, unknown>;
+          throw new ApiError(
+            patchRes.status,
+            String(errData.error || `Upload chunk failed (${patchRes.status})`),
+            typeof errData.code === 'string' ? errData.code : undefined,
+          );
+        }
+
+        const headerOffset = Number(patchRes.headers.get('Upload-Offset') ?? nextEnd);
+        offset = Number.isInteger(headerOffset) ? headerOffset : nextEnd;
+        const pct = file.size > 0 ? Math.min(99, Math.round((offset / file.size) * 100)) : 99;
+        opts.onProgress?.({ stage: 'uploading', progress: pct, uploadId: upload.upload_id });
+      }
+
+      opts.onProgress?.({ stage: 'parsing', progress: 100, uploadId: upload.upload_id });
+      const completeRes = await requestJson<{
+        upload: UploadSessionRecord;
+        document: DocumentRecord;
+        version: DocumentVersionRecord;
+      }>(`/api/uploads/${encodeURIComponent(upload.upload_id)}/complete`, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(opts.spaceId ? { spaceId: opts.spaceId } : {}),
+        }),
+        signal: opts.signal,
+      });
+
+      opts.onProgress?.({ stage: 'ready', progress: 100, uploadId: upload.upload_id });
+      return completeRes;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        void requestJson(`/api/uploads/${encodeURIComponent(upload.upload_id)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
+      throw err;
+    }
+  },
+
+  cancelUpload(uploadId: string, spaceId?: string): Promise<{ ok: boolean }> {
+    const q = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : '';
+    return requestJson(`/api/uploads/${encodeURIComponent(uploadId)}${q}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listDocuments(input: {
+    spaceId?: string;
+    sessionId?: string;
+    includeDeleted?: boolean;
+  } = {}): Promise<{
+    spaceId: string;
+    documents: DocumentRecord[];
+    quota: { usedBytes: number; quotaBytes: number; maxFileBytes: number; chunkSizeBytes: number };
+  }> {
+    const params = new URLSearchParams();
+    if (input.spaceId) params.set('spaceId', input.spaceId);
+    if (input.sessionId) params.set('sessionId', input.sessionId);
+    if (input.includeDeleted) params.set('includeDeleted', '1');
+    const q = params.toString();
+    return requestJson(`/api/documents${q ? `?${q}` : ''}`);
+  },
+
+  getDocument(
+    documentId: string,
+    spaceId?: string,
+  ): Promise<{ document: DocumentRecord; versions: DocumentVersionRecord[]; chunksCount: number }> {
+    const q = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : '';
+    return requestJson(`/api/documents/${encodeURIComponent(documentId)}${q}`);
+  },
+
+  deleteDocument(
+    documentId: string,
+    spaceId?: string,
+  ): Promise<{ deleted: boolean; document: DocumentRecord }> {
+    const q = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : '';
+    return requestJson(`/api/documents/${encodeURIComponent(documentId)}${q}`, {
+      method: 'DELETE',
+    });
+  },
+
+  reparseDocument(
+    documentId: string,
+    spaceId?: string,
+  ): Promise<{ document: DocumentRecord; version: DocumentVersionRecord }> {
+    return requestJson(`/api/documents/${encodeURIComponent(documentId)}/reparse`, {
+      method: 'POST',
+      body: JSON.stringify({ ...(spaceId ? { spaceId } : {}) }),
+    });
+  },
+
+  getCitation(citationId: string, spaceId?: string): Promise<ResolvedCitationView> {
+    const q = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : '';
+    return requestJson(`/api/citations/${encodeURIComponent(citationId)}${q}`);
+  },
+
+  listSessionCitations(sessionId: string): Promise<{ citations: CitationRecord[] }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/citations`);
+  },
+
+  readToolOutput(
+    outputId: string,
+    opts: {
+      spaceId?: string;
+      sessionId?: string;
+      startLine?: number;
+      endLine?: number;
+      tailLines?: number;
+      startByte?: number;
+      query?: string;
+      maxBytes?: number;
+    } = {},
+  ): Promise<{
+    outputId: string;
+    toolName: string;
+    byteSize: number;
+    lineCount: number;
+    text: string;
+    startLine?: number;
+    endLine?: number;
+    truncated: boolean;
+    matches?: Array<{ line: number; text: string; byteOffset: number }>;
+  }> {
+    const params = new URLSearchParams();
+    if (opts.spaceId) params.set('spaceId', opts.spaceId);
+    if (opts.sessionId) params.set('sessionId', opts.sessionId);
+    if (opts.startLine !== undefined) params.set('startLine', String(opts.startLine));
+    if (opts.endLine !== undefined) params.set('endLine', String(opts.endLine));
+    if (opts.tailLines !== undefined) params.set('tailLines', String(opts.tailLines));
+    if (opts.startByte !== undefined) params.set('startByte', String(opts.startByte));
+    if (opts.query) params.set('query', opts.query);
+    if (opts.maxBytes !== undefined) params.set('maxBytes', String(opts.maxBytes));
+    const q = params.toString();
+    return requestJson(
+      `/api/tool-outputs/${encodeURIComponent(outputId)}/read${q ? `?${q}` : ''}`,
+    );
+  },
+
+  getDocumentParserConfig(): Promise<{ config: DocumentParserConfig }> {
+    return requestJson('/api/documents/parser-config');
+  },
+
+  saveDocumentParserConfig(
+    patch: Partial<DocumentParserConfig>,
+  ): Promise<{ config: DocumentParserConfig }> {
+    return requestJson('/api/documents/parser-config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
     });
   },
 };

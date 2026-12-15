@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowUp,
+  Check,
   Clock,
   EyeOff,
   FileCode2,
   GitFork,
   Image as ImageIcon,
   ListChecks,
+  Loader2,
   Paperclip,
   Shield,
   Split,
@@ -16,20 +19,23 @@ import {
 } from 'lucide-react';
 import type {
   AttachmentInput,
+  DocumentRecord,
   PermissionMode,
   QueuedMessage,
   SendMode,
 } from '../../../src/types';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
 export interface DualComposerProps {
   sessionId?: string;
+  spaceId?: string;
   compact?: boolean;
   value: string;
   onChange: (next: string) => void;
   attachments: AttachmentInput[];
   onChangeAttachments: (next: AttachmentInput[]) => void;
+  onDocumentUploaded?: (doc: DocumentRecord) => void;
   isRunning: boolean;
   permissionMode: PermissionMode;
   onChangePermissionMode: (next: PermissionMode) => void;
@@ -72,38 +78,41 @@ function extractAtMention(text: string, cursorPos: number | null): AtMentionMatc
   return { start, end: pos, query };
 }
 
-async function readFileAsAttachment(file: File): Promise<AttachmentInput> {
-  const mimeType = file.type || 'application/octet-stream';
-  if (mimeType.startsWith('image/')) {
-    const dataUrl = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(file);
-    });
-    return {
-      name: file.name || 'image.png',
-      mimeType,
-      size: file.size,
-      dataUrl: dataUrl || undefined,
-    };
+function formatByteSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
   }
-  const textContent = file.size <= 256 * 1024 ? await file.text().catch(() => '') : '';
+  return `${Math.max(1, Math.round(bytes / 1024))}KB`;
+}
+
+async function readSmallImageInline(file: File): Promise<AttachmentInput> {
+  const mimeType = file.type || 'image/png';
+  const dataUrl = await new Promise<string>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(file);
+  });
   return {
-    name: file.name || 'file.txt',
+    attachmentId: `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name: file.name || 'image.png',
     mimeType,
     size: file.size,
-    textContent: textContent || undefined,
+    dataUrl: dataUrl || undefined,
+    uploadStage: 'ready',
+    uploadProgress: 100,
   };
 }
 
 export const DualComposer: React.FC<DualComposerProps> = ({
   sessionId,
+  spaceId,
   compact = false,
   value,
   onChange,
   attachments,
   onChangeAttachments,
+  onDocumentUploaded,
   isRunning,
   permissionMode,
   onChangePermissionMode,
@@ -124,6 +133,9 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   const { t } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const attachmentsRef = useRef<AttachmentInput[]>(attachments);
+  attachmentsRef.current = attachments;
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
   const [atDismissed, setAtDismissed] = useState(false);
@@ -226,13 +238,124 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     }, 0);
   };
 
-  const canSend = (value.trim().length > 0 || attachments.length > 0) && !disabled;
+  const hasUploadingAttachment = attachments.some(
+    (a) => a.uploadStage === 'uploading' || a.uploadStage === 'parsing',
+  );
+  const canSend =
+    (value.trim().length > 0 || attachments.some((a) => a.uploadStage !== 'error')) &&
+    !hasUploadingAttachment &&
+    !disabled;
+
+  const patchAttachmentById = (
+    localId: string,
+    patch: Partial<AttachmentInput>,
+  ) => {
+    const next = attachmentsRef.current.map((item) =>
+      item.attachmentId === localId ? { ...item, ...patch } : item,
+    );
+    attachmentsRef.current = next;
+    onChangeAttachments(next);
+  };
+
+  const removeAttachmentAt = (idx: number) => {
+    const target = attachmentsRef.current[idx];
+    if (target?.attachmentId) {
+      const ctrl = uploadControllersRef.current.get(target.attachmentId);
+      if (ctrl) {
+        ctrl.abort();
+        uploadControllersRef.current.delete(target.attachmentId);
+      }
+      if (target.uploadId && target.uploadStage === 'uploading') {
+        void api.cancelUpload(target.uploadId, spaceId).catch(() => {});
+      }
+    }
+    const next = attachmentsRef.current.filter((_, i) => i !== idx);
+    attachmentsRef.current = next;
+    onChangeAttachments(next);
+  };
 
   const handleAttachFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList).slice(0, 8);
-    const loaded = await Promise.all(files.map((f) => readFileAsAttachment(f)));
-    onChangeAttachments([...attachments, ...loaded]);
+
+    for (const file of files) {
+      const mimeType = file.type || 'application/octet-stream';
+      // Small images stay inline as dataUrl for instant visual preview
+      if (mimeType.startsWith('image/') && file.size <= 2 * 1024 * 1024) {
+        const imgAtt = await readSmallImageInline(file);
+        const next = [...attachmentsRef.current, imgAtt];
+        attachmentsRef.current = next;
+        onChangeAttachments(next);
+        continue;
+      }
+
+      const localId = `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const pendingAtt: AttachmentInput = {
+        attachmentId: localId,
+        name: file.name || 'file.bin',
+        mimeType,
+        size: file.size,
+        uploadStage: 'uploading',
+        uploadProgress: 0,
+      };
+      const added = [...attachmentsRef.current, pendingAtt];
+      attachmentsRef.current = added;
+      onChangeAttachments(added);
+
+      const ctrl = new AbortController();
+      uploadControllersRef.current.set(localId, ctrl);
+
+      void api
+        .uploadFileResumable(file, {
+          spaceId,
+          sessionId,
+          signal: ctrl.signal,
+          onProgress: (st) => {
+            patchAttachmentById(localId, {
+              uploadId: st.uploadId,
+              uploadStage: st.stage,
+              uploadProgress: st.progress,
+            });
+          },
+        })
+        .then((res) => {
+          uploadControllersRef.current.delete(localId);
+          patchAttachmentById(localId, {
+            uploadId: res.upload.upload_id,
+            documentId: res.document.document_id,
+            versionId: res.version.version_id,
+            status: res.document.status,
+            detectedFormat: res.document.detected_format,
+            uploadStage: 'ready',
+            uploadProgress: 100,
+            errorMessage:
+              res.document.status === 'ready' ? undefined : res.document.status_detail || undefined,
+          });
+          onDocumentUploaded?.(res.document);
+        })
+        .catch(async (err) => {
+          uploadControllersRef.current.delete(localId);
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+          // Graceful fallback if document_intelligence capability is explicitly disabled for small text files
+          if (err instanceof ApiError && err.status === 403 && file.size <= 256 * 1024) {
+            const textContent = await file.text().catch(() => '');
+            if (textContent) {
+              patchAttachmentById(localId, {
+                textContent,
+                uploadStage: 'ready',
+                uploadProgress: 100,
+              });
+              return;
+            }
+          }
+          patchAttachmentById(localId, {
+            uploadStage: 'error',
+            errorMessage: err instanceof Error ? err.message : String(err),
+          });
+        });
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -315,6 +438,77 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     return Array.from(new Set(merged.filter(Boolean)));
   }, [availableModels, modelId]);
 
+  const renderAttachmentStatus = (att: AttachmentInput) => {
+    if (att.uploadStage === 'uploading') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] text-[var(--accent)] tabular-nums">
+          <Loader2 className="w-2.5 h-2.5 animate-spin" strokeWidth={1.75} />
+          <span>
+            {t.composer.uploadUploading} {att.uploadProgress ?? 0}%
+          </span>
+        </span>
+      );
+    }
+    if (att.uploadStage === 'parsing') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] text-[var(--status-warn)]">
+          <Loader2 className="w-2.5 h-2.5 animate-spin" strokeWidth={1.75} />
+          <span>{t.composer.uploadParsing}</span>
+        </span>
+      );
+    }
+    if (att.uploadStage === 'error') {
+      return (
+        <span
+          title={att.errorMessage}
+          className="inline-flex items-center gap-1 text-[10px] text-[var(--status-danger)]"
+        >
+          <AlertCircle className="w-2.5 h-2.5" strokeWidth={1.75} />
+          <span>{t.composer.uploadError}</span>
+        </span>
+      );
+    }
+    if (att.documentId) {
+      if (att.status === 'parser_missing') {
+        return (
+          <span
+            title={att.errorMessage}
+            className="inline-flex items-center gap-1 text-[10px] text-[var(--status-warn)]"
+          >
+            <AlertCircle className="w-2.5 h-2.5" strokeWidth={1.75} />
+            <span>{t.composer.uploadParserMissing}</span>
+          </span>
+        );
+      }
+      if (att.status === 'partial') {
+        return (
+          <span className="inline-flex items-center gap-1 text-[10px] text-[var(--status-warn)]">
+            <Check className="w-2.5 h-2.5" strokeWidth={1.75} />
+            <span>{t.composer.uploadPartial}</span>
+          </span>
+        );
+      }
+      if (att.status === 'encrypted' || att.status === 'corrupted' || att.status === 'unsupported') {
+        return (
+          <span
+            title={att.errorMessage}
+            className="inline-flex items-center gap-1 text-[10px] text-[var(--status-danger)]"
+          >
+            <AlertCircle className="w-2.5 h-2.5" strokeWidth={1.75} />
+            <span>{att.status}</span>
+          </span>
+        );
+      }
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] text-[var(--status-ok)]">
+          <Check className="w-2.5 h-2.5" strokeWidth={1.75} />
+          <span>{t.composer.uploadReady}</span>
+        </span>
+      );
+    }
+    return null;
+  };
+
   return (
     <div
       className={`relative ${compact ? 'px-2.5 py-2' : 'px-4 pt-2.5 pb-3'} border-t border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]`}
@@ -391,10 +585,13 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
       {/* Attachments Strip */}
       {attachments.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-1.5">
+        <div className="mb-2 flex flex-wrap gap-1.5" data-testid="composer-attachments-strip">
           {attachments.map((att, idx) => (
             <span
-              key={`${att.name}-${idx}`}
+              key={att.attachmentId ?? `${att.name}-${idx}`}
+              data-testid="attachment-chip"
+              data-upload-stage={att.uploadStage || 'ready'}
+              data-document-id={att.documentId || ''}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-md)] text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] max-w-full"
             >
               {att.dataUrl ? (
@@ -413,12 +610,13 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               )}
               <span className="truncate max-w-[160px] omni-mono">{att.name}</span>
               <span className="text-[10px] text-[var(--fg-muted)] tabular-nums">
-                {Math.max(1, Math.round(att.size / 1024))}KB
+                {formatByteSize(att.size)}
               </span>
+              {renderAttachmentStatus(att)}
               <button
                 type="button"
                 aria-label={`${t.common.delete} ${att.name}`}
-                onClick={() => onChangeAttachments(attachments.filter((_, i) => i !== idx))}
+                onClick={() => removeAttachmentAt(idx)}
                 className="text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
               >
                 <X className="w-3 h-3" strokeWidth={1.5} />

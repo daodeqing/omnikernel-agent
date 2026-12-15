@@ -305,6 +305,8 @@ export type StreamEventType =
   | 'approval.resolved'
   | 'plan.proposed'
   | 'artifact.updated'
+  | 'document.updated'
+  | 'citation.created'
   | 'metrics.tokens'
   | 'queue.updated'
   | 'theme.omarchy_updated'
@@ -607,6 +609,16 @@ export interface AttachmentInput {
   size: number;
   dataUrl?: string;
   textContent?: string;
+  /** Wave 2 persistent upload/document references */
+  attachmentId?: string;
+  documentId?: string;
+  versionId?: string;
+  uploadId?: string;
+  uploadProgress?: number;
+  uploadStage?: 'uploading' | 'parsing' | 'ready' | 'error';
+  status?: DocumentStatus;
+  detectedFormat?: string;
+  errorMessage?: string;
 }
 
 export interface AppSettings {
@@ -932,3 +944,204 @@ export interface WorkspaceFileContent {
   binary?: boolean;
 }
 
+// --- Wave 2: Streaming Uploads, Versioned Documents, Citations & Large Tool Outputs ---
+
+export type UploadStatus = 'uploading' | 'completed' | 'cancelled' | 'expired';
+
+export type DocumentStatus =
+  | 'uploading'
+  | 'parsing'
+  | 'ready'
+  | 'partial'
+  | 'unsupported'
+  | 'encrypted'
+  | 'corrupted'
+  | 'parser_missing'
+  | 'deleted';
+
+export type DocumentLocatorType =
+  | 'line_range'
+  | 'byte_range'
+  | 'pdf_page'
+  | 'docx_heading'
+  | 'pptx_slide'
+  | 'xlsx_range'
+  | 'excerpt'
+  | 'file';
+
+export type DocumentParserMode =
+  | 'stream_text'
+  | 'local_mcp'
+  | 'local_cli'
+  | 'fixture_adapter'
+  | 'none';
+
+export interface UploadSessionRecord {
+  upload_id: string;
+  space_id: string;
+  session_id: string | null;
+  actor_id: string;
+  filename: string;
+  mime_type: string;
+  expected_size: number;
+  received_bytes: number;
+  chunk_size: number;
+  expected_sha256: string | null;
+  status: UploadStatus;
+  blob_id: string | null;
+  document_id: string | null;
+  version_id: string | null;
+  error_message: string | null;
+  expires_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface BlobRecord {
+  blob_id: string;
+  space_id: string;
+  sha256: string;
+  byte_size: number;
+  mime_type: string;
+  detected_format: string;
+  storage_rel_path: string;
+  kind: 'attachment' | 'tool_output';
+  created_at: number;
+}
+
+export interface DocumentRecord {
+  document_id: string;
+  space_id: string;
+  session_id: string | null;
+  display_name: string;
+  mime_type: string;
+  detected_format: string;
+  active_version_id: string | null;
+  status: DocumentStatus;
+  status_detail: string | null;
+  byte_size: number;
+  deleted_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface DocumentVersionRecord {
+  version_id: string;
+  document_id: string;
+  space_id: string;
+  blob_id: string;
+  version_number: number;
+  parser_name: string;
+  parser_version: string;
+  parser_mode: DocumentParserMode;
+  status: DocumentStatus;
+  status_detail: string | null;
+  page_count: number | null;
+  char_count: number;
+  chunk_count: number;
+  warnings_json: string | null;
+  created_at: number;
+}
+
+export interface DocumentChunkRecord {
+  chunk_id: string;
+  version_id: string;
+  document_id: string;
+  space_id: string;
+  chunk_index: number;
+  locator_type: DocumentLocatorType;
+  locator_label: string;
+  page_number: number | null;
+  heading: string | null;
+  slide_number: number | null;
+  sheet_name: string | null;
+  cell_range: string | null;
+  start_line: number | null;
+  end_line: number | null;
+  start_offset: number;
+  end_offset: number;
+  excerpt_hash: string;
+  content: string;
+  ocr_used: number;
+  created_at: number;
+}
+
+export interface MessageAttachmentRecord {
+  id: string;
+  message_id: string;
+  session_id: string;
+  space_id: string;
+  document_id: string;
+  version_id: string | null;
+  display_name: string;
+  mime_type: string;
+  byte_size: number;
+  created_at: number;
+}
+
+export interface CitationRecord {
+  citation_id: string;
+  space_id: string;
+  session_id: string | null;
+  message_id: string | null;
+  document_id: string;
+  version_id: string;
+  chunk_id: string | null;
+  locator_type: DocumentLocatorType;
+  locator_label: string;
+  excerpt: string;
+  excerpt_hash: string;
+  parser_version: string;
+  created_at: number;
+}
+
+export interface ResolvedCitationView {
+  citation: CitationRecord;
+  documentName: string;
+  detectedFormat: string;
+  versionState: 'current' | 'historical_version' | 'source_removed';
+  activeVersionId: string | null;
+  content: string;
+  locatorLabel: string;
+  locatorType: DocumentLocatorType;
+  pageNumber?: number | null;
+  heading?: string | null;
+  slideNumber?: number | null;
+  sheetName?: string | null;
+  cellRange?: string | null;
+  startLine?: number | null;
+  endLine?: number | null;
+  startOffset?: number;
+  endOffset?: number;
+  ocrUsed?: boolean;
+  warnings?: string[];
+}
+
+export interface ToolOutputObjectRecord {
+  output_id: string;
+  space_id: string;
+  session_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  blob_id: string;
+  byte_size: number;
+  line_count: number;
+  sha256: string;
+  preview_head: string;
+  preview_tail: string;
+  created_at: number;
+}
+
+export interface DocumentParserConfig {
+  mode: 'none' | 'local_mcp' | 'local_cli';
+  mcpServerId?: string;
+  mcpToolName?: string;
+  cliCommand?: string;
+  cliArgs?: string[];
+  pinnedVersion?: string;
+  pinnedSha256?: string;
+  conversionMode: 'local';
+  maxPages?: number;
+  maxUncompressedBytes?: number;
+  timeoutMs?: number;
+}

@@ -221,6 +221,18 @@ const DEFAULT_GENES: GeneDefinition[] = [
     tokenCost: 0,
     tools: ['rag_search'],
   },
+  {
+    id: 'document_intelligence',
+    name: '大文件上传与原文引用',
+    description: '支持流式分块续传、本地解析大文件/PDF/Office 与大体积工具输出按范围回查，提供不可变版本原文定位引用。',
+    sourceClient: 'builtin',
+    category: 'ecosystem',
+    kind: 'tool',
+    enabled: true,
+    lazy: true,
+    tokenCost: 0,
+    tools: ['document_find', 'document_read', 'result_read'],
+  },
 ];
 
 export class GeneCatalog {

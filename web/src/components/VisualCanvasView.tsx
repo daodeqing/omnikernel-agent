@@ -19,6 +19,7 @@ import { VisualSandboxPane } from './VisualSandboxPane';
 
 export interface VisualCanvasViewProps {
   sessionId?: string;
+  spaceId?: string;
   visualRailOpen: boolean;
   onCloseRail: () => void;
   sessionApprovals: ApprovalRecord[];
@@ -77,6 +78,7 @@ function isReadableCanvasMessage(msg: MessageRecord): boolean {
 
 export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
   sessionId,
+  spaceId,
   visualRailOpen,
   onCloseRail,
   sessionApprovals,
@@ -179,6 +181,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
           <div className="border-t border-[var(--border-subtle)]">
             <DualComposer
               sessionId={sessionId}
+              spaceId={spaceId}
               compact
               value={composerText}
               onChange={onComposerChange}

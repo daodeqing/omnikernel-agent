@@ -8,12 +8,15 @@ import type {
   AttachmentInput,
   BootstrapPayload,
   CheckpointRecord,
+  CitationRecord,
   CrossReviewResult,
+  DocumentRecord,
   GitDiffResult,
   MessageRecord,
   OmarchyPalette,
   PlanProposal,
   QueuedMessage,
+  ResolvedCitationView,
   SendMode,
   SessionInboxItem,
   StreamEvent,
@@ -49,7 +52,7 @@ export interface LiveStreamState {
   tools: LiveToolItem[];
 }
 
-export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan';
+export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan' | 'sources';
 
 export function computeAncestryChain(
   nodes: MessageRecord[],
@@ -126,6 +129,10 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const [reviewing, setReviewing] = useState(false);
   const [gitDiff, setGitDiff] = useState<GitDiffResult | null>(null);
   const [gitDiffLoading, setGitDiffLoading] = useState(false);
+  const [spaceDocuments, setSpaceDocuments] = useState<DocumentRecord[]>([]);
+  const [sessionCitations, setSessionCitations] = useState<CitationRecord[]>([]);
+  const [activeCitation, setActiveCitation] = useState<ResolvedCitationView | null>(null);
+  const [citationLoading, setCitationLoading] = useState(false);
   const [liveMap, setLiveMap] = useState<Record<string, LiveStreamState>>({});
   const [arenaLiveCandidates, setArenaLiveCandidates] = useState<
     Record<string, LiveArenaCandidate>
@@ -203,6 +210,60 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     }
   }, []);
 
+  const refreshDocuments = useCallback(async (spaceIdOverride?: string) => {
+    const spId = spaceIdOverride ?? activeSpaceRef.current;
+    if (!spId) return;
+    try {
+      const res = await api.listDocuments({ spaceId: spId });
+      if (activeSpaceRef.current === spId) {
+        setSpaceDocuments(res.documents ?? []);
+      }
+    } catch {
+      // ignore non-fatal list error
+    }
+  }, []);
+
+  const handleOpenCitation = useCallback(
+    async (citationId: string) => {
+      if (!citationId) return;
+      setCitationLoading(true);
+      inspectorClosedByUserRef.current.delete(activeSessionRef.current);
+      onAutoOpenInspectorRef.current('sources');
+      try {
+        const resolved = await api.getCitation(citationId, activeSpaceRef.current || undefined);
+        setActiveCitation(resolved);
+      } catch (err) {
+        callbacksRef.current.onSetError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setCitationLoading(false);
+      }
+    },
+    [],
+  );
+
+  const handleDeleteDocument = useCallback(
+    async (documentId: string) => {
+      const spId = activeSpaceRef.current;
+      if (!spId) return;
+      try {
+        await api.deleteDocument(documentId, spId);
+        await refreshDocuments(spId);
+        setActiveCitation((prev) => {
+          if (prev && prev.citation.document_id === documentId) {
+            void api
+              .getCitation(prev.citation.citation_id, spId)
+              .then((next) => setActiveCitation(next))
+              .catch(() => {});
+          }
+          return prev;
+        });
+      } catch (err) {
+        callbacksRef.current.onSetError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshDocuments],
+  );
+
   const loadSessionDetails = useCallback(
     async (sessionId: string) => {
       if (!sessionId) return;
@@ -232,6 +293,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         setNodes(treeRes.nodes);
         setActiveLeafId(treeRes.activeLeafId);
         setCheckpoints(nextCheckpoints);
+        setSessionCitations(treeRes.citations ?? []);
         setPlans(planRes);
         setArtifacts(artRes);
         setActiveArtifactId((prev) =>
@@ -261,13 +323,14 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           }
         }
         void refreshGitDiff(sessionId);
+        void refreshDocuments();
       } catch (err) {
         if (!(err instanceof ApiAuthError)) {
           callbacksRef.current.onSetError(err instanceof Error ? err.message : String(err));
         }
       }
     },
-    [refreshGitDiff],
+    [refreshGitDiff, refreshDocuments],
   );
 
   // Mount WebSocket + initial cache + bootstrap sync
@@ -566,6 +629,11 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         return;
       }
 
+      if (event.type === 'document.updated' || event.type === 'citation.created') {
+        void refreshDocuments();
+        return;
+      }
+
       if (event.type === 'extension.reloaded' || event.type === 'worktree.updated') {
         setAutomationRefreshSignal((n) => n + 1);
         setFilesRefreshSignal((n) => n + 1);
@@ -625,7 +693,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       unsubEvents();
       ws.disconnect();
     };
-  }, [loadSessionDetails, refreshGitDiff]);
+  }, [loadSessionDetails, refreshGitDiff, refreshDocuments]);
 
   useEffect(() => {
     if (!activeSessionId) return;
@@ -634,6 +702,11 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       wsRef.current?.connect(activeSessionId);
     }
   }, [activeSessionId, loadSessionDetails]);
+
+  useEffect(() => {
+    if (!bootstrapReady || !activeSpaceId) return;
+    void refreshDocuments(activeSpaceId);
+  }, [bootstrapReady, activeSpaceId, refreshDocuments]);
 
   useEffect(() => {
     if (!bootstrapReady || !activeSessionId) return;
@@ -815,13 +888,18 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       }
 
       try {
+        const attachmentIds = outgoingAttachments
+          .map((a) => a.documentId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
+        const lightweightAttachments = outgoingAttachments.filter((a) => !a.documentId);
         const res = await api.sendMessage(activeSessionId, {
           content,
           mode,
           modelOverride: activeSession?.model_id || undefined,
           piiRedaction: settings.piiRedaction,
           locale: localeRef.current,
-          attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
+          attachments: lightweightAttachments.length > 0 ? lightweightAttachments : undefined,
+          attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
         });
         if (!res.accepted && res.error) {
           setLastRetryPayload({ kind: 'chat', text: content });
@@ -879,6 +957,10 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     setReviewing,
     gitDiff,
     gitDiffLoading,
+    spaceDocuments,
+    sessionCitations,
+    activeCitation,
+    citationLoading,
     arenaLiveCandidates,
     setArenaLiveCandidates,
     composerText,
@@ -895,6 +977,9 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     sessionTokens,
     inspectorClosedByUserRef,
     refreshGitDiff,
+    refreshDocuments,
+    handleOpenCitation,
+    handleDeleteDocument,
     loadSessionDetails,
     handleComposerChange,
     handleSend,

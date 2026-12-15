@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AppConfig } from '../../config.js';
 import type { AcpManager } from '../../ecosystem/acp-adapter.js';
+import type { DocumentService } from '../../ecosystem/document-parser.js';
 import type { LocalRagEngine } from '../../ecosystem/local-rag.js';
 import type { LspManager } from '../../ecosystem/lsp-manager.js';
 import type { McpClientManager } from '../../ecosystem/mcp-client.js';
@@ -22,6 +23,7 @@ import type { SafetyGuard } from '../../runtime/safety-guard.js';
 import type { ScriptSandbox } from '../../runtime/script-sandbox.js';
 import type { WorktreeManager } from '../../runtime/worktree-manager.js';
 import type { OmniDatabase } from '../../storage/database.js';
+import type { ObjectStore } from '../../storage/object-store.js';
 import type { SessionTree } from '../../storage/session-tree.js';
 import type {
   AppLocale,
@@ -47,6 +49,7 @@ export const MOBILE_ALLOWED_SCOPES = [
   'read:runs',
   'read:sandbox',
   'read:snapshots',
+  'read:documents',
   'ws:subscribe',
 ] as const;
 
@@ -78,11 +81,25 @@ export function isMobileRouteAllowed(method: string, pathname: string): boolean 
       pathname === '/api/metrics/cold-start' ||
       pathname === '/api/genes' ||
       pathname === '/api/settings' ||
-      pathname === '/api/routing'
+      pathname === '/api/routing' ||
+      pathname === '/api/documents'
     ) {
       return true;
     }
-    if (/^\/api\/sessions\/[^/]+\/(?:tree|artifacts|queue|plans|checkpoints)$/.test(pathname)) {
+    if (
+      /^\/api\/sessions\/[^/]+\/(?:tree|artifacts|queue|plans|checkpoints|citations|attachments)$/.test(
+        pathname,
+      )
+    ) {
+      return true;
+    }
+    if (/^\/api\/documents\/[^/]+(?:\/read)?$/.test(pathname)) {
+      return true;
+    }
+    if (/^\/api\/citations\/[^/]+$/.test(pathname)) {
+      return true;
+    }
+    if (/^\/api\/tool-outputs\/[^/]+\/read$/.test(pathname)) {
       return true;
     }
     if (/^\/api\/runs\/[^/]+(?:\/events)?$/.test(pathname)) {
@@ -142,6 +159,8 @@ export interface DaemonRouteContext {
   getBoundHost: () => string;
   getBoundPort: () => number;
   db: OmniDatabase;
+  objectStore: ObjectStore;
+  documentService: DocumentService;
   sessionTree: SessionTree;
   safetyGuard: SafetyGuard;
   piiRedactor: PiiRedactor;

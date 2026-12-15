@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertCircle,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -11,12 +12,14 @@ import {
   Loader2,
   Radar,
   RotateCcw,
+  Search,
   Sparkles,
   Wrench,
   X,
 } from 'lucide-react';
 import type {
   ApprovalRecord,
+  CitationRecord,
   ColdStartBreakdown,
   MessageRecord,
   PlanProposal,
@@ -25,6 +28,7 @@ import type {
   ToolCall,
 } from '../../../src/types';
 import type { LiveStreamState } from '../hooks/useSessionStream';
+import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { ApprovalBanner } from './ApprovalBanner';
 import { CommandBlock } from './CommandBlock';
@@ -45,7 +49,9 @@ function summarizeToolTarget(tc: { name: string; arguments: Record<string, unkno
   const pathArg = typeof tc.arguments?.path === 'string' ? tc.arguments.path : '';
   const queryArg = typeof tc.arguments?.query === 'string' ? tc.arguments.query : '';
   const titleArg = typeof tc.arguments?.title === 'string' ? tc.arguments.title : '';
-  return pathArg || titleArg || queryArg || '';
+  const docArg = typeof tc.arguments?.documentId === 'string' ? tc.arguments.documentId : '';
+  const outArg = typeof tc.arguments?.outputId === 'string' ? tc.arguments.outputId : '';
+  return pathArg || titleArg || queryArg || docArg || outArg || '';
 }
 
 function isOkToolOutput(rawOutput?: string): boolean {
@@ -56,6 +62,28 @@ function isOkToolOutput(rawOutput?: string): boolean {
   return true;
 }
 
+function extractCitationIds(content: string): string[] {
+  if (!content) return [];
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const re = /(?:\[(?:cite|citation):|#cite:)(cite_[a-zA-Z0-9_-]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(content)) !== null) {
+    const id = match[1];
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      found.push(id);
+    }
+  }
+  return found;
+}
+
+function extractSpilledOutputId(output?: string): string | null {
+  if (!output) return null;
+  const m = /outputId=(out_[a-zA-Z0-9_-]+)/.exec(output);
+  return m ? m[1] : null;
+}
+
 const CollapsibleToolRow: React.FC<{
   title: string;
   target: string;
@@ -63,9 +91,52 @@ const CollapsibleToolRow: React.FC<{
   ok?: boolean;
   argsJson?: string;
   output?: string;
-}> = ({ title, target, running = false, ok = true, argsJson, output }) => {
+  activeSpaceId?: string;
+  activeSessionId?: string;
+}> = ({ title, target, running = false, ok = true, argsJson, output, activeSpaceId, activeSessionId }) => {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [extraOutput, setExtraOutput] = useState<string | null>(null);
+  const [extraLoading, setExtraLoading] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const spilledOutputId = extractSpilledOutputId(output);
+
+  const handleFetchTail = async () => {
+    if (!spilledOutputId || extraLoading) return;
+    setExtraLoading(true);
+    try {
+      const res = await api.readToolOutput(spilledOutputId, {
+        spaceId: activeSpaceId,
+        sessionId: activeSessionId,
+        tailLines: 40,
+      });
+      setExtraOutput(
+        `[lines ${res.startLine ?? 1}-${res.endLine ?? res.lineCount} / ${res.lineCount}]\n${res.text}`,
+      );
+    } catch (err) {
+      setExtraOutput(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExtraLoading(false);
+    }
+  };
+
+  const handleSearchOutput = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!spilledOutputId || !searchQuery.trim() || extraLoading) return;
+    setExtraLoading(true);
+    try {
+      const res = await api.readToolOutput(spilledOutputId, {
+        spaceId: activeSpaceId,
+        sessionId: activeSessionId,
+        query: searchQuery.trim(),
+      });
+      setExtraOutput(res.text || '(no matches)');
+    } catch (err) {
+      setExtraOutput(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExtraLoading(false);
+    }
+  };
 
   return (
     <div className="mt-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs overflow-hidden">
@@ -121,6 +192,42 @@ const CollapsibleToolRow: React.FC<{
               {output}
             </pre>
           )}
+          {spilledOutputId && (
+            <div className="pt-1.5 border-t border-[var(--border-subtle)] space-y-1.5 font-sans">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={extraLoading}
+                  onClick={() => void handleFetchTail()}
+                  className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] hover:border-[var(--accent)] text-[11px] cursor-pointer"
+                >
+                  {t.chat.outputFetchTail}
+                </button>
+                <form onSubmit={(e) => void handleSearchOutput(e)} className="flex items-center gap-1 flex-1 min-w-[160px]">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t.chat.outputSearchPlaceholder}
+                    className="flex-1 min-w-0 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={extraLoading || !searchQuery.trim()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    <Search className="w-3 h-3" strokeWidth={1.5} />
+                    <span>{t.chat.outputSearchBtn}</span>
+                  </button>
+                </form>
+              </div>
+              {extraOutput && (
+                <pre className="whitespace-pre-wrap break-all omni-mono text-[11px] text-[var(--fg-primary)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-sm)] p-2 m-0 max-h-56 overflow-y-auto">
+                  {extraOutput}
+                </pre>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -131,6 +238,9 @@ export interface ChatMessageListProps {
   ancestryChain: MessageRecord[];
   plans: PlanProposal[];
   sessionApprovals: ApprovalRecord[];
+  sessionCitations?: CitationRecord[];
+  activeSpaceId?: string;
+  activeSessionId?: string;
   sessionLive: LiveStreamState;
   isRunning: boolean;
   bootstrapReady: boolean;
@@ -143,6 +253,7 @@ export interface ChatMessageListProps {
   hasRetryAction: boolean;
   inspectorShowingPlan?: boolean;
   onJumpToInspectorPlan?: () => void;
+  onOpenCitation?: (citationId: string) => void;
   onDismissError: () => void;
   onRetryLast: () => Promise<void>;
   onDismissOnboarding: () => void;
@@ -170,6 +281,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   ancestryChain,
   plans,
   sessionApprovals,
+  sessionCitations = [],
+  activeSpaceId,
+  activeSessionId,
   sessionLive,
   isRunning,
   bootstrapReady,
@@ -181,6 +295,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   hasRetryAction,
   inspectorShowingPlan = false,
   onJumpToInspectorPlan,
+  onOpenCitation,
   onDismissError,
   onRetryLast,
   onDismissOnboarding,
@@ -197,6 +312,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 }) => {
   const { locale, t } = useI18n();
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const citationById = React.useMemo(() => {
+    const map = new Map<string, CitationRecord>();
+    for (const c of sessionCitations) {
+      map.set(c.citation_id, c);
+    }
+    return map;
+  }, [sessionCitations]);
 
   const liveHelpMarkdown =
     locale === 'en'
@@ -235,6 +357,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
         return t.chat.toolActionSearch;
       case 'run_shell':
         return t.chat.toolActionShell;
+      case 'document_find':
+        return t.chat.toolActionDocFind;
+      case 'document_read':
+        return t.chat.toolActionDocRead;
+      case 'result_read':
+        return t.chat.toolActionResultRead;
       default:
         if (toolName.startsWith('mcp__')) {
           const parts = toolName.split('__');
@@ -438,6 +566,34 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
         {msg.content && <MemoMarkdown content={msg.content} />}
 
+        {(() => {
+          const citedIds = extractCitationIds(msg.content);
+          if (citedIds.length === 0 || !onOpenCitation) return null;
+          return (
+            <div className="mt-2 flex flex-wrap gap-1.5" data-testid="message-citations-bar">
+              {citedIds.map((cid) => {
+                const rec = citationById.get(cid);
+                return (
+                  <button
+                    key={cid}
+                    type="button"
+                    data-testid={`citation-chip-${cid}`}
+                    data-citation-id={cid}
+                    onClick={() => onOpenCitation(cid)}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90 cursor-pointer transition-opacity"
+                  >
+                    <BookOpen className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                    <span className="truncate max-w-[200px]">
+                      {rec ? rec.locator_label : t.chat.citationOpenLabel}
+                    </span>
+                    <span className="omni-mono text-[10px] opacity-80">{cid.slice(0, 11)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
+
         {toolCalls.map((tc) => {
           const resultMsg = pairedToolResults.get(tc.id);
           if (tc.name === 'run_shell') {
@@ -470,6 +626,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               ok={isOkToolOutput(resultMsg?.content)}
               argsJson={tc.rawArguments || JSON.stringify(tc.arguments, null, 2)}
               output={resultMsg?.content}
+              activeSpaceId={activeSpaceId}
+              activeSessionId={activeSessionId}
             />
           );
         })}
