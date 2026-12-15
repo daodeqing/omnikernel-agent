@@ -127,7 +127,23 @@ jobs:
       - name: Open the extracted portable ZIP in Windows WebView2 and exercise the UI
         if: runner.os == 'Windows'
         timeout-minutes: 5
-        run: node scripts/verify-windows-desktop.mjs
+        shell: pwsh
+        run: |
+          # WebView2 ignores environment-supplied debugging options on elevated hosts.
+          # Launch the whole test, including the real ZIP, as a standard user.
+          $entry = Join-Path $env:GITHUB_WORKSPACE 'scripts\verify-windows-desktop.mjs'
+          $node = (Get-Command node.exe).Source
+          $result = Join-Path $env:RUNNER_TEMP "desktop-smoke-$env:GITHUB_RUN_ID.json"
+          runas.exe /trustlevel:0x20000 /env "`"$node`" `"$entry`" `"$result`""
+          if ($LASTEXITCODE -ne 0) { throw 'Could not start the standard-user test' }
+          $limit = (Get-Date).AddMinutes(4)
+          while (-not (Test-Path -LiteralPath $result)) {
+            if ((Get-Date) -gt $limit) { throw 'No result from the standard-user WebView2 test' }
+            Start-Sleep -Seconds 1
+          }
+          $summary = Get-Content -LiteralPath $result -Encoding UTF8 -Raw | ConvertFrom-Json
+          $summary.steps | ForEach-Object { Write-Host $_ }
+          if (-not $summary.success) { throw $summary.error }
 
       - name: Attach Portable Archive to GitHub Release (tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
