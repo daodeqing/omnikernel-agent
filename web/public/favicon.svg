@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="14" fill="#0d0f14"/>
+  <path
+    d="M32 8L52.78 20V44L32 56L11.22 44V20L32 8Z"
+    stroke="#58a6ff"
+    stroke-width="3"
+    stroke-linejoin="round"
+    fill="#141821"
+  />
+  <path
+    d="M32 17L45 24.5V39.5L32 47L19 39.5V24.5L32 17Z"
+    stroke="#e6edf3"
+    stroke-opacity="0.35"
+    stroke-width="1.75"
+    stroke-linejoin="round"
+  />
+  <circle cx="32" cy="32" r="6" fill="#58a6ff"/>
+  <path
+    d="M32 17V26M32 38V47M19 24.5L26.8 29M37.2 35L45 39.5M45 24.5L37.2 29M26.8 35L19 39.5"
+    stroke="#58a6ff"
+    stroke-width="2"
+    stroke-linecap="round"
+  />
+</svg>

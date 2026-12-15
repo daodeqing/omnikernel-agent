@@ -1,0 +1,184 @@
+/* OmniKernel Agent Design Tokens & Omarchy Live Theme Variables */
+
+:root,
+[data-theme="dark"] {
+  --bg-canvas: #0b0d12;
+  --bg-surface: #12151d;
+  --bg-elevated: #191e29;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --fg-primary: #eceef2;
+  --fg-muted: #8b95a5;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --status-ok: #3fb950;
+  --status-warn: #d29922;
+  --status-danger: #f85149;
+  --status-info: #a371f7;
+
+  /* Syntax highlighting semantic tokens */
+  --syn-keyword: #c084fc;
+  --syn-string: #7ee787;
+  --syn-comment: #6e7681;
+  --syn-number: #f2cc60;
+  --syn-type: #79c0ff;
+  --syn-fn: #d2a8ff;
+  --syn-punct: #9ba5b4;
+
+  /* Derived dynamic tokens (automatically adapt under Omarchy colors.toml sync) */
+  --bg-hover: color-mix(in srgb, var(--fg-primary) 5%, transparent);
+  --border-strong: color-mix(in srgb, var(--fg-primary) 16%, transparent);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.48);
+
+  --font-sans: Inter, "Noto Sans CJK SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "CaskaydiaMono Nerd Font", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --left-pane-width: 236px;
+  --right-pane-width: 420px;
+  --topbar-height: 44px;
+  --mobile-nav-height: 56px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --touch-target: 36px;
+
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg-canvas: #f3f5f9;
+  --bg-surface: #ffffff;
+  --bg-elevated: #e9edf4;
+  --border-subtle: rgba(15, 23, 42, 0.12);
+  --fg-primary: #0f172a;
+  --fg-muted: #475569;
+  --accent: #1d4ed8;
+  --accent-hover: #1e40af;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(29, 78, 216, 0.11);
+  --status-ok: #15803d;
+  --status-warn: #b45309;
+  --status-danger: #b91c1c;
+  --status-info: #6d28d9;
+
+  /* Light theme syntax tokens */
+  --syn-keyword: #7c3aed;
+  --syn-string: #15803d;
+  --syn-comment: #64748b;
+  --syn-number: #b45309;
+  --syn-type: #0369a1;
+  --syn-fn: #4338ca;
+  --syn-punct: #475569;
+
+  --bg-hover: color-mix(in srgb, var(--fg-primary) 5%, transparent);
+  --border-strong: color-mix(in srgb, var(--fg-primary) 22%, transparent);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.09);
+  --shadow-lg: 0 18px 48px rgba(15, 23, 42, 0.14);
+
+  color-scheme: light;
+}
+
+/* Numeric precision for Token Microscope & Cost Ledger */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Responsive Breakpoints (Windows, Laptop, Hyprland Split-Tiling, Mobile) */
+
+/* 1. Desktop Wide (>= 1440px): Default 2-column spacious cockpit, 3-column ONLY when inspector open */
+@media (min-width: 1440px) {
+  :root {
+    --left-pane-width: 236px;
+    --right-pane-width: 420px;
+  }
+
+  .omni-workspace-grid {
+    display: grid;
+    grid-template-columns: var(--left-pane-width) minmax(0, 1fr);
+  }
+
+  .omni-workspace-grid.omni-workspace-grid--inspector-open {
+    grid-template-columns: var(--left-pane-width) minmax(0, 1fr) var(--right-pane-width);
+  }
+}
+
+/* 2. Laptop / Hyprland 2/3 Master (960px - 1439px): Compact 56px left rail + center (+ inspector when open) */
+@media (min-width: 960px) and (max-width: 1439px) {
+  :root {
+    --left-pane-width: 56px;
+    --right-pane-width: 380px;
+  }
+
+  .omni-workspace-grid {
+    display: grid;
+    grid-template-columns: var(--left-pane-width) minmax(0, 1fr);
+  }
+
+  .omni-workspace-grid.omni-workspace-grid--inspector-open {
+    grid-template-columns: var(--left-pane-width) minmax(0, 1fr) var(--right-pane-width);
+  }
+
+  .omni-compact-hide {
+    display: none;
+  }
+}
+
+/* 3. Hyprland Half-Screen / Quarter-Screen Split Tiling (600px - 959px): Zero horizontal overflow */
+@media (min-width: 600px) and (max-width: 959px) {
+  :root {
+    --left-pane-width: 0px;
+    --right-pane-width: 0px;
+  }
+
+  .omni-workspace-grid {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    width: 100%;
+    overflow-x: hidden;
+  }
+
+  .omni-tiling-hide {
+    display: none;
+  }
+
+  .omni-tiling-drawer {
+    position: fixed;
+    top: var(--topbar-height);
+    bottom: 0;
+    z-index: 40;
+    width: min(320px, 88vw);
+    background-color: var(--bg-surface);
+    border-color: var(--border-subtle);
+  }
+}
+
+/* 4. Mobile Companion (< 600px): Single-handed thumb navigation & >= 44px touch targets */
+@media (max-width: 599px) {
+  :root {
+    --left-pane-width: 0px;
+    --right-pane-width: 0px;
+    --touch-target: 44px;
+  }
+
+  .omni-workspace-grid {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    width: 100%;
+    overflow-x: hidden;
+  }
+
+  .omni-mobile-hide {
+    display: none;
+  }
+
+  .omni-touch-target {
+    min-height: var(--touch-target);
+    min-width: var(--touch-target);
+  }
+}

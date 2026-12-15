@@ -34,7 +34,7 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "src-tauri/tauri.conf.json not yet scaffolded (Phase 2 Track B). Skipping native binary compile cleanly."
+            echo "src-tauri/tauri.conf.json not yet scaffolded. Skipping native binary compile cleanly."
           fi
 
       - name: Setup Node.js 24
@@ -57,30 +57,74 @@ jobs:
         if: steps.check_tauri.outputs.ready == 'true' && matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev
 
       - name: Install JS dependencies & build web/daemon bundles
         if: steps.check_tauri.outputs.ready == 'true'
         shell: bash
         run: |
-          npm install
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
           if [ -f web/package.json ]; then
-            npm --prefix web install
+            npm --prefix web ci --no-audit --no-fund || npm --prefix web install --no-audit --no-fund
           fi
           npm run build
+          node scripts/prepare-sidecar.mjs
 
-      - name: Build Tauri v2 Native Installers (.exe / NSIS / AppImage / deb)
-        if: steps.check_tauri.outputs.ready == 'true'
+      - name: Build Tauri v2 Native Installers (workflow_dispatch / dry build)
+        if: steps.check_tauri.outputs.ready == 'true' && !startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: npx @tauri-apps/cli build
+
+      - name: Build & Publish Tauri v2 Release Assets (tag v*)
+        if: steps.check_tauri.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/v')
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         with:
           projectPath: .
           tagName: ${{ github.ref_name }}
           releaseName: 'OmniKernel Agent ${{ github.ref_name }}'
-          releaseBody: 'Automated Windows (.exe/NSIS) and Linux/Omarchy (.AppImage/.deb) native builds.'
+          releaseBody: 'Zero-dependency standalone desktop installers & portable archives (Windows .exe/.msi/.zip and Linux/Omarchy .AppImage/.deb/.tar.gz).'
           releaseDraft: true
           prerelease: false
+
+      - name: Package Zero-Install Portable Archive (Windows zip)
+        if: steps.check_tauri.outputs.ready == 'true' && matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "OmniKernel-Agent-windows-x64"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "src-tauri/target/release/omnikernel-agent.exe" $stage
+          Copy-Item "src-tauri/target/release/omnikernel-node.exe" $stage
+          Copy-Item "dist/daemon.mjs" $stage
+          Copy-Item -Recurse "web/dist" (Join-Path $stage "web-dist")
+          New-Item -ItemType Directory -Force -Path "src-tauri/target/release/bundle" | Out-Null
+          Compress-Archive -Path "$stage/*" -DestinationPath "src-tauri/target/release/bundle/OmniKernel-Agent-windows-x64-portable.zip" -Force
+
+      - name: Package Zero-Install Portable Archive (Linux/Omarchy tar.gz)
+        if: steps.check_tauri.outputs.ready == 'true' && matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          STAGE="${RUNNER_TEMP}/omnikernel-portable"
+          APP_DIR="${STAGE}/OmniKernel-Agent-linux-x64"
+          rm -rf "${STAGE}"
+          mkdir -p "${APP_DIR}" "src-tauri/target/release/bundle"
+          cp "src-tauri/target/release/omnikernel-agent" "${APP_DIR}/"
+          cp "src-tauri/target/release/omnikernel-node" "${APP_DIR}/"
+          cp "dist/daemon.mjs" "${APP_DIR}/"
+          cp -a "web/dist" "${APP_DIR}/web-dist"
+          cat > "${APP_DIR}/OmniKernel.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          exec "${DIR}/omnikernel-agent" "$@"
+          EOF
+          chmod +x "${APP_DIR}/omnikernel-agent" "${APP_DIR}/omnikernel-node" "${APP_DIR}/OmniKernel.sh"
+          tar -czf "src-tauri/target/release/bundle/OmniKernel-Agent-linux-x64-portable.tar.gz" -C "${STAGE}" "OmniKernel-Agent-linux-x64"
 
       - name: Upload compiled desktop artifacts
         if: steps.check_tauri.outputs.ready == 'true'
@@ -92,4 +136,5 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/*portable*
           if-no-files-found: warn

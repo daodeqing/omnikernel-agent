@@ -31,46 +31,45 @@ jobs:
           test -f docs/TASKS.md
           echo "Blueprint & contract files verified."
 
-      - name: Detect application source
-        id: detect
-        shell: bash
-        run: |
-          if [ -f package.json ]; then
-            echo "has_app=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_app=false" >> "$GITHUB_OUTPUT"
-            echo "Blueprint-only commit detected; Node/Vite build will activate automatically once Phase 1 code lands."
-          fi
-
       - name: Setup Node.js 24
-        if: steps.detect.outputs.has_app == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
       - name: Install root & web dependencies
-        if: steps.detect.outputs.has_app == 'true'
         shell: bash
         run: |
-          npm install
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
           if [ -f web/package.json ]; then
-            npm --prefix web install
+            npm --prefix web ci --no-audit --no-fund || npm --prefix web install --no-audit --no-fund
           fi
 
+      - name: Validate shell & launcher scripts
+        shell: bash
+        run: |
+          bash -n scripts/install-omarchy.sh
+          bash -n packaging/omarchy/omnikernel-wayland.sh
+          bash -n packaging/arch/PKGBUILD
+          node --check scripts/launcher.mjs
+          node --check scripts/prepare-sidecar.mjs
+          node --check scripts/verify-standalone-app.mjs
+
       - name: Typecheck
-        if: steps.detect.outputs.has_app == 'true'
         shell: bash
         run: npm run typecheck
 
       - name: Build Daemon & Web UI
-        if: steps.detect.outputs.has_app == 'true'
         shell: bash
         run: npm run build
 
       - name: Run Phase 1 Automated Verification Suite
-        if: steps.detect.outputs.has_app == 'true'
         shell: bash
-        run: |
-          if [ -f scripts/verify-phase1.mjs ]; then
-            node scripts/verify-phase1.mjs
-          fi
+        run: node scripts/verify-phase1.mjs
+
+      - name: Run Phase 2 Automated Verification Suite
+        shell: bash
+        run: node scripts/verify-phase2.mjs
+
+      - name: Run Phase 3 Automated Verification Suite
+        shell: bash
+        run: node scripts/verify-phase3.mjs

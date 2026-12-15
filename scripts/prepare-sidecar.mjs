@@ -1,0 +1,159 @@
+#!/usr/bin/env node
+/**
+ * OmniKernel Agent — Idempotent Tauri v2 Node.js 24 Sidecar Staging Script
+ *
+ * Stages the Node.js (>= 24, with native `node:sqlite`) binary into
+ * `src-tauri/binaries/omnikernel-node-<target_triple>[.exe]` so Tauri bundles
+ * a zero-dependency runtime alongside the native desktop executable.
+ *
+ * Note: `src-tauri/binaries/` is gitignored (~120 MB platform binary) and populated
+ * cleanly before `tauri build` or `cargo build`.
+ */
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const BINARIES_DIR = path.join(REPO_ROOT, 'src-tauri', 'binaries');
+
+function parseArgTarget(argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--target' && argv[i + 1]) {
+      return argv[i + 1].trim();
+    }
+    if (arg.startsWith('--target=')) {
+      return arg.slice('--target='.length).trim();
+    }
+  }
+  return '';
+}
+
+function detectHostTripleFallback() {
+  const { platform, arch } = process;
+  if (platform === 'win32') {
+    return arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
+  }
+  if (platform === 'darwin') {
+    return arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
+  }
+  if (platform === 'linux') {
+    return arch === 'arm64' ? 'aarch64-unknown-linux-gnu' : 'x86_64-unknown-linux-gnu';
+  }
+  throw new Error(`Unsupported platform/arch for Node sidecar: ${platform}/${arch}`);
+}
+
+function resolveTargetTriple() {
+  const cliTarget = parseArgTarget(process.argv.slice(2));
+  if (cliTarget) return cliTarget;
+
+  const envTarget = (
+    process.env.TAURI_ENV_TARGET_TRIPLE ||
+    process.env.CARGO_BUILD_TARGET ||
+    ''
+  ).trim();
+  if (envTarget) return envTarget;
+
+  try {
+    const rustcInfo = execFileSync('rustc', ['-vV'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const hostMatch = rustcInfo.match(/^host:\s*(\S+)/m);
+    if (hostMatch?.[1]) {
+      return hostMatch[1].trim();
+    }
+  } catch {
+    // rustc may not be installed when running pure JS prep
+  }
+
+  return detectHostTripleFallback();
+}
+
+function resolveSourceNodeBinary() {
+  const candidate = (process.env.OMNIKERNEL_NODE_BINARY || process.execPath || '').trim();
+  if (!candidate || !fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+    throw new Error(`Unable to locate source Node.js binary: ${candidate || '(empty)'}`);
+  }
+  return candidate;
+}
+
+function verifyNode24WithSqlite(nodePath) {
+  let version = '';
+  try {
+    version = execFileSync(
+      nodePath,
+      ['-e', "import('node:sqlite').then(() => console.log(process.versions.node))"],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    ).trim();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Source Node binary "${nodePath}" failed Node 24 + native node:sqlite check: ${msg}`,
+    );
+  }
+
+  const major = Number(version.split('.')[0]);
+  if (!Number.isFinite(major) || major < 24) {
+    throw new Error(`Node.js >= 24.0.0 with node:sqlite is required, found v${version} at ${nodePath}`);
+  }
+  return version;
+}
+
+function readNodeVersionTag(binPath) {
+  try {
+    return execFileSync(binPath, ['-v'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function main() {
+  const targetTriple = resolveTargetTriple();
+  const srcNode = resolveSourceNodeBinary();
+  const nodeVersion = verifyNode24WithSqlite(srcNode);
+  const ext = targetTriple.includes('windows') ? '.exe' : '';
+  const destPath = path.join(BINARIES_DIR, `omnikernel-node-${targetTriple}${ext}`);
+
+  const srcStat = fs.statSync(srcNode);
+  if (fs.existsSync(destPath)) {
+    const destStat = fs.statSync(destPath);
+    if (destStat.size === srcStat.size) {
+      const srcVerTag = readNodeVersionTag(srcNode);
+      const dstVerTag = readNodeVersionTag(destPath);
+      if (srcVerTag && dstVerTag && srcVerTag === dstVerTag) {
+        if (process.platform !== 'win32') {
+          fs.chmodSync(destPath, 0o755);
+        }
+        const sizeMb = (destStat.size / (1024 * 1024)).toFixed(1);
+        console.log(
+          `[prepare-sidecar] Up-to-date: v${nodeVersion} (${targetTriple}) -> ${path.relative(REPO_ROOT, destPath)} (${sizeMb} MB)`,
+        );
+        return;
+      }
+    }
+  }
+
+  fs.mkdirSync(BINARIES_DIR, { recursive: true });
+  fs.copyFileSync(srcNode, destPath);
+  if (process.platform !== 'win32') {
+    fs.chmodSync(destPath, 0o755);
+  }
+
+  const sizeMb = (fs.statSync(destPath).size / (1024 * 1024)).toFixed(1);
+  console.log(
+    `[prepare-sidecar] Staged Node v${nodeVersion} (${targetTriple}) -> ${path.relative(REPO_ROOT, destPath)} (${sizeMb} MB)`,
+  );
+}
+
+main();

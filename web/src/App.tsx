@@ -1,0 +1,1197 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { KeyRound, MessageSquare, X } from 'lucide-react';
+import type {
+  AppSettings,
+  HandoffDraft,
+  PermissionMode,
+  PlanStep,
+  UiMode,
+} from '../../src/types';
+import { api, setAuthToken, type MobilePairingInfo } from './lib/api';
+import { I18nProvider, localizeDefaultName, useI18n } from './lib/i18n';
+import { applyThemeState } from './lib/ws-client';
+import { useBootstrap } from './hooks/useBootstrap';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { useSessionStream, type InspectorTab } from './hooks/useSessionStream';
+import { AutomationDrawer, type AutoTab } from './components/AutomationDrawer';
+import { ChatMessageList } from './components/ChatMessageList';
+import { CommandPalette, type PaletteAction } from './components/CommandPalette';
+import { DualComposer } from './components/DualComposer';
+import { EcosystemPanel } from './components/EcosystemPanel';
+import { GatewaySettings } from './components/GatewaySettings';
+import { GeneMatrixDrawer } from './components/GeneMatrixDrawer';
+import { HandoffModal } from './components/HandoffModal';
+import { InboxTreeSidebar } from './components/InboxTreeSidebar';
+import { InspectorPane } from './components/InspectorPane';
+import { MobileCompanion } from './components/MobileCompanion';
+import { MobileQrModal } from './components/MobileQrModal';
+import { SplitArenaView } from './components/SplitArenaView';
+import { TopBar } from './components/TopBar';
+import { VisualCanvasView } from './components/VisualCanvasView';
+
+function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
+  const { locale, t } = useI18n();
+
+  const isMobileRoute = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return window.location.pathname.startsWith('/mobile') || params.get('view') === 'mobile';
+  }, []);
+
+  const [uiMode, setUiMode] = useState<UiMode>('control');
+  const [rightTab, setRightTab] = useState<InspectorTab>('files');
+  const [rightInspectorOpen, setRightInspectorOpen] = useState(false);
+  const [arenaOpen, setArenaOpen] = useState(false);
+  const [genesOpen, setGenesOpen] = useState(false);
+  const [automationOpen, setAutomationOpen] = useState(false);
+  const [automationInitialTab, setAutomationInitialTab] = useState<AutoTab>('worktrees');
+  const [browserOpenSignal, setBrowserOpenSignal] = useState(0);
+  const [ecosystemOpen, setEcosystemOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffLoading, setHandoffLoading] = useState(false);
+  const [handoffDraft, setHandoffDraft] = useState<HandoffDraft | null>(null);
+  const [mobileQrOpen, setMobileQrOpen] = useState(false);
+  const [mobileQrLoading, setMobileQrLoading] = useState(false);
+  const [mobilePairing, setMobilePairing] = useState<MobilePairingInfo | null>(null);
+  const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
+  const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+  const [visualRailOpen, setVisualRailOpen] = useState(true);
+  const [tokenInput, setTokenInput] = useState('');
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const handleOpenAutomationTab = useCallback((tab: AutoTab) => {
+    setAutomationInitialTab(tab);
+    setAutomationOpen(true);
+  }, []);
+
+  const handleAutoOpenInspector = useCallback((tab?: InspectorTab) => {
+    if (tab) setRightTab(tab);
+    if (typeof window !== 'undefined' && window.innerWidth < 960) {
+      setRightDrawerOpen(true);
+    } else {
+      setRightInspectorOpen(true);
+    }
+  }, []);
+
+  const stream = useSessionStream({
+    activeSessionId: boot.activeSessionId,
+    activeSession: boot.activeSession,
+    activeSpaceId: boot.activeSpace?.id ?? boot.activeSpaceId,
+    bootstrapReady: boot.bootstrapReady,
+    locale,
+    settings: boot.settings,
+    onSetSessions: boot.setSessions,
+    onSetApprovals: boot.setApprovals,
+    onSetBudget: boot.setBudget,
+    onSetOmarchyPalette: boot.setOmarchyPalette,
+    onSetError: boot.setErrorBanner,
+    onRequireAuth: () => boot.setAuthModalOpen(true),
+    onApplyBootstrap: boot.applyBootstrapData,
+    onRefreshBootstrap: boot.refreshBootstrap,
+    onAutoOpenInspector: handleAutoOpenInspector,
+    onOpenArena: () => setArenaOpen(true),
+    onOpenHandoff: () => void handleOpenHandoff(),
+    onOpenAutomationTab: handleOpenAutomationTab,
+  });
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [stream.ancestryChain.length, stream.sessionLive.text]);
+
+  const sessionApprovals = useMemo(
+    () => boot.approvals.filter((a) => a.session_id === boot.activeSessionId),
+    [boot.approvals, boot.activeSessionId],
+  );
+
+  const pendingApprovalsTotal = useMemo(
+    () => boot.approvals.filter((a) => a.status === 'pending').length,
+    [boot.approvals],
+  );
+
+  const diffBadgeCount = (stream.gitDiff?.files.length ?? 0) + stream.checkpoints.length;
+  const inspectorBadgeCount = stream.artifacts.length + stream.plans.length + diffBadgeCount;
+  const turnCount = useMemo(
+    () => stream.ancestryChain.filter((m) => m.role === 'user').length,
+    [stream.ancestryChain],
+  );
+
+  const handleOpenHandoff = useCallback(async () => {
+    if (!boot.activeSessionId) return;
+    setHandoffOpen(true);
+    setHandoffLoading(true);
+    try {
+      const draft = await api.draftHandoff(boot.activeSessionId, boot.availableModels[0]);
+      setHandoffDraft(draft);
+    } catch (err) {
+      boot.setErrorBanner(err instanceof Error ? err.message : String(err));
+      setHandoffOpen(false);
+    } finally {
+      setHandoffLoading(false);
+    }
+  }, [boot]);
+
+  const handleOpenMobileQr = useCallback(async () => {
+    setMobileQrOpen(true);
+    setMobileQrLoading(true);
+    try {
+      const info = await api.getMobilePairing();
+      setMobilePairing(info);
+    } catch (err) {
+      boot.setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMobileQrLoading(false);
+    }
+  }, [boot]);
+
+  const handleToggleRightInspector = useCallback(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 960) {
+      setRightDrawerOpen((v) => !v);
+      return;
+    }
+    setRightInspectorOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        stream.inspectorClosedByUserRef.current.delete(boot.activeSessionId);
+      } else {
+        stream.inspectorClosedByUserRef.current.add(boot.activeSessionId);
+      }
+      return next;
+    });
+  }, [boot.activeSessionId, stream.inspectorClosedByUserRef]);
+
+  const handleCloseDesktopInspector = useCallback(() => {
+    stream.inspectorClosedByUserRef.current.add(boot.activeSessionId);
+    setRightInspectorOpen(false);
+  }, [boot.activeSessionId, stream.inspectorClosedByUserRef]);
+
+  const handleSelectSession = useCallback(
+    (sessionId: string) => {
+      boot.setActiveSessionId(sessionId);
+      setArenaOpen(false);
+      setLeftDrawerOpen(false);
+    },
+    [boot],
+  );
+
+  const handleToggleUiMode = useCallback(
+    (nextMode: UiMode) => {
+      stream.handleToggleUiMode(nextMode, setUiMode);
+    },
+    [stream],
+  );
+
+  useKeyboardShortcuts({
+    disabled: isMobileRoute,
+    uiMode,
+    modals: {
+      paletteOpen,
+      handoffOpen,
+      settingsOpen,
+      genesOpen,
+      automationOpen,
+      ecosystemOpen,
+      mobileQrOpen,
+      leftDrawerOpen,
+      rightDrawerOpen,
+    },
+    onCloseTopModal: () => {
+      if (paletteOpen) setPaletteOpen(false);
+      else if (handoffOpen) setHandoffOpen(false);
+      else if (settingsOpen) setSettingsOpen(false);
+      else if (genesOpen) setGenesOpen(false);
+      else if (automationOpen) setAutomationOpen(false);
+      else if (ecosystemOpen) setEcosystemOpen(false);
+      else if (mobileQrOpen) setMobileQrOpen(false);
+      else if (leftDrawerOpen) setLeftDrawerOpen(false);
+      else if (rightDrawerOpen) setRightDrawerOpen(false);
+    },
+    onTogglePalette: () => setPaletteOpen((v) => !v),
+    onToggleUiMode: handleToggleUiMode,
+    onForkLatest: stream.handleForkLatest,
+    onOpenHandoff: () => void handleOpenHandoff(),
+    onToggleSettings: () => setSettingsOpen((v) => !v),
+    onToggleLeftRailOrDrawer: () => {
+      if (uiMode === 'visual') setVisualRailOpen((v) => !v);
+      else setLeftDrawerOpen((v) => !v);
+    },
+    onCollapseSidebars: () => {
+      setLeftDrawerOpen(false);
+      setRightDrawerOpen(false);
+    },
+    onToggleRightInspector: handleToggleRightInspector,
+  });
+
+  const handleRightResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const onMove = (ev: PointerEvent) => {
+      const nextWidth = Math.min(
+        Math.max(300, window.innerWidth - ev.clientX),
+        Math.floor(window.innerWidth * 0.55),
+      );
+      document.documentElement.style.setProperty('--right-pane-width', `${nextWidth}px`);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const paletteActions: PaletteAction[] = useMemo(() => {
+    const base: PaletteAction[] = [
+      {
+        id: 'new-session',
+        group: t.palette.groupTasks,
+        label: t.sidebar.newChat,
+        run: () =>
+          void boot.handleCreateSession(uiMode, locale, () => {
+            setArenaOpen(false);
+            setLeftDrawerOpen(false);
+          }),
+      },
+      {
+        id: 'toggle-mode',
+        group: t.palette.groupMode,
+        label: uiMode === 'control' ? t.palette.switchCanvas : t.palette.switchCode,
+        shortcut: 'Ctrl+Shift+M',
+        run: () => handleToggleUiMode(uiMode === 'control' ? 'visual' : 'control'),
+      },
+      {
+        id: 'toggle-inspector',
+        group: t.palette.groupView,
+        label: rightInspectorOpen ? t.palette.closeInspector : t.palette.openInspector,
+        shortcut: 'Alt+3',
+        run: handleToggleRightInspector,
+      },
+      {
+        id: 'open-sources',
+        group: t.palette.groupView,
+        label: t.palette.openSources,
+        run: () => {
+          stream.setSourcesSubTab('citations');
+          handleAutoOpenInspector('sources');
+        },
+      },
+      {
+        id: 'open-grill-interview',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Decision Interview (/grill-me)' : '发起决策访谈 (/grill-me)',
+        run: () => {
+          void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
+          handleAutoOpenInspector('plan');
+        },
+      },
+      {
+        id: 'open-research-panel',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Cited Research (/research)' : '受控有来源研究 (/research)',
+        run: () => {
+          stream.setSourcesSubTab('research');
+          void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
+          handleAutoOpenInspector('sources');
+        },
+      },
+      {
+        id: 'open-memories-panel',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Long-Term Memories' : '跨会话长期记忆管理',
+        run: () => {
+          stream.setSourcesSubTab('memories');
+          void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
+          handleAutoOpenInspector('sources');
+        },
+      },
+      {
+        id: 'open-skills-panel',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Declarative Skills (SKILL.md)' : '声明式技能与信任 (SKILL.md)',
+        run: () => {
+          stream.setSourcesSubTab('skills');
+          void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
+          handleAutoOpenInspector('sources');
+        },
+      },
+      {
+        id: 'open-schedules',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Local Task Scheduler' : '本地计划调度 (Schedules)',
+        run: () => handleOpenAutomationTab('schedules'),
+      },
+      {
+        id: 'open-swarm',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Read-Only Parallel Swarm (/swarm)' : '只读并行协作 (/swarm)',
+        run: () => handleOpenAutomationTab('swarm'),
+      },
+      {
+        id: 'open-controlled-browser',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Isolated Controlled Browser' : '隔离受控浏览器',
+        run: () => {
+          setBrowserOpenSignal((n) => n + 1);
+          if (uiMode === 'control') {
+            handleAutoOpenInspector('canvas');
+          }
+        },
+      },
+      {
+        id: 'fork-latest',
+        group: t.palette.groupBranch,
+        label: t.palette.forkCurrent,
+        shortcut: 'Ctrl+Shift+F',
+        run: stream.handleForkLatest,
+      },
+      {
+        id: 'open-handoff',
+        group: t.palette.groupBranch,
+        label: t.palette.openHandoff,
+        shortcut: 'Ctrl+Shift+H',
+        run: () => void handleOpenHandoff(),
+      },
+      {
+        id: 'toggle-arena',
+        group: t.palette.groupTools,
+        label: arenaOpen ? t.palette.closeArena : t.palette.openArena,
+        run: () => setArenaOpen((v) => !v),
+      },
+      {
+        id: 'open-genes',
+        group: t.palette.groupTools,
+        label: t.palette.openCapabilities,
+        run: () => setGenesOpen(true),
+      },
+      {
+        id: 'open-automation',
+        group: t.palette.groupTools,
+        label: t.palette.openAutomation,
+        run: () => setAutomationOpen(true),
+      },
+      {
+        id: 'open-ecosystem',
+        group: t.palette.groupTools,
+        label: t.palette.openIntegrations,
+        run: () => setEcosystemOpen(true),
+      },
+      {
+        id: 'open-settings',
+        group: t.palette.groupTools,
+        label: t.palette.openSettings,
+        shortcut: 'Ctrl+,',
+        run: () => setSettingsOpen(true),
+      },
+      {
+        id: 'open-qr',
+        group: t.palette.groupTools,
+        label: t.palette.openMobileQr,
+        run: () => void handleOpenMobileQr(),
+      },
+    ];
+
+    for (const s of boot.sessions) {
+      base.push({
+        id: `session-${s.id}`,
+        group: t.palette.groupSessions,
+        label: localizeDefaultName(s.title, locale),
+        hint: s.status,
+        run: () => handleSelectSession(s.id),
+      });
+    }
+    return base;
+  }, [
+    t,
+    locale,
+    boot,
+    uiMode,
+    rightInspectorOpen,
+    arenaOpen,
+    handleToggleUiMode,
+    handleToggleRightInspector,
+    handleAutoOpenInspector,
+    handleOpenAutomationTab,
+    stream,
+    handleOpenHandoff,
+    handleOpenMobileQr,
+    handleSelectSession,
+  ]);
+
+  const handleTokenSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tokenInput.trim()) return;
+    setAuthToken(tokenInput.trim());
+    setTokenInput('');
+    await boot.refreshBootstrap();
+    stream.wsRef.current?.connect(boot.activeSessionId);
+  };
+
+  const renderAuthModal = () =>
+    boot.authModalOpen && (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[color-mix(in_srgb,var(--bg-canvas)_80%,transparent)] backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.auth.title}
+      >
+        <form
+          onSubmit={handleTokenSubmit}
+          className="w-full max-w-md p-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] shadow-[var(--shadow-lg)] space-y-3.5"
+        >
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <KeyRound className="w-4 h-4 text-[var(--accent)]" strokeWidth={1.5} />
+            <span>{t.auth.title}</span>
+          </div>
+          <p className="text-xs text-[var(--fg-muted)] leading-relaxed">{t.auth.desc}</p>
+          <input
+            type="password"
+            value={tokenInput}
+            onChange={(e) => setTokenInput(e.target.value)}
+            placeholder={t.auth.placeholder}
+            className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs omni-mono focus:outline-none focus:border-[var(--accent)]"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="submit"
+              className="px-4 py-1.5 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium cursor-pointer"
+            >
+              {t.auth.submitBtn}
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+
+  if (isMobileRoute) {
+    return (
+      <>
+        <MobileCompanion
+          wsState={stream.wsState}
+          sessions={boot.sessions}
+          activeSessionId={boot.activeSessionId}
+          onSelectSession={handleSelectSession}
+          approvals={boot.approvals}
+          onDecideApproval={async (id, decision, note) => {
+            await api.decideApproval(id, decision, note);
+            await boot.refreshBootstrap();
+          }}
+          messages={stream.ancestryChain}
+          streamingText={stream.sessionLive.text}
+          isRunning={stream.isRunning}
+          activeModelId={boot.activeSession?.model_id || boot.settings.modelRouting.chat?.modelId || ''}
+          todaySpendUsd={boot.budget.todaySpendUsd}
+          onSendMessage={async (text) => {
+            await stream.handleSend(stream.isRunning ? 'inject' : 'normal', text);
+          }}
+          onAbortRun={async () => {
+            await api.abortRun(boot.activeSessionId);
+          }}
+          artifacts={stream.artifacts}
+          activeArtifactId={stream.activeArtifactId}
+          onSelectArtifact={stream.setActiveArtifactId}
+          onCaptureSnapshot={async (artifactId) => {
+            await api.captureArtifactSnapshot(artifactId);
+            await stream.loadSessionDetails(boot.activeSessionId);
+          }}
+        />
+        {renderAuthModal()}
+      </>
+    );
+  }
+
+  const realGateways = boot.settings.gateways.filter(
+    (g) => g.enabled && g.baseUrl !== 'omnikernel://playground',
+  );
+  const hasRealModel = realGateways.some((g) => (g.models?.length ?? 0) > 0) ||
+    Boolean(boot.settings.modelRouting.chat?.modelId && !boot.settings.localPlaygroundEnabled);
+  const gatewayLabel = (() => {
+    const first = realGateways[0];
+    if (!first) return '';
+    try {
+      const u = new URL(first.baseUrl);
+      return u.port || u.hostname;
+    } catch {
+      return first.name;
+    }
+  })();
+
+  const handlePlanStepStatus = async (
+    planId: string,
+    stepId: string,
+    status: NonNullable<PlanStep['status']>,
+  ) => {
+    const updated = await api.updatePlanStepStatus(boot.activeSessionId, {
+      planId,
+      stepId,
+      status,
+    });
+    stream.setPlans((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
+
+  const handlePlanAnnotate = async (planId: string, stepId: string, note: string) => {
+    const updated = await api.annotatePlanStep(boot.activeSessionId, {
+      planId,
+      stepId,
+      note,
+    });
+    stream.setPlans((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
+
+  const handlePlanApprove = async (planId: string, mode: 'execute' | 'revise') => {
+    const updated = await api.approvePlan(boot.activeSessionId, { planId, mode });
+    stream.setPlans((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    if (mode === 'execute') {
+      const msg =
+        locale === 'en'
+          ? `Execute the approved plan "${updated.title}" following all annotations.`
+          : `请按已批准方案 "${updated.title}" 开始执行（严格遵循全部批注要求）。`;
+      await stream.handleSend('normal', msg);
+    }
+  };
+
+  const handleFixSandboxError = async (summaryPrompt: string) => {
+    await stream.handleSend(stream.isRunning ? 'inject' : 'normal', summaryPrompt);
+  };
+
+  const handleUnbindWorktree = async () => {
+    if (!boot.activeSessionId) return;
+    await api.bindSessionWorktree(boot.activeSessionId, { unbind: true });
+    await boot.refreshBootstrap();
+    await stream.refreshGitDiff(boot.activeSessionId);
+    stream.setFilesRefreshSignal((n) => n + 1);
+  };
+
+  const handleCiteFile = (filePath: string) => {
+    const citation = `@${filePath} `;
+    const cur = stream.composerText;
+    const next = cur ? (cur.endsWith(' ') || cur.endsWith('\n') ? `${cur}${citation}` : `${cur} ${citation}`) : citation;
+    stream.handleComposerChange(next);
+  };
+
+  const fullWorkspacePath = boot.activeSession?.worktree_path || boot.activeSpace?.workspace_path || '';
+  const workspaceBasename =
+    fullWorkspacePath
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '')
+      .split('/')
+      .filter(Boolean)
+      .pop() || '';
+
+  const activePermissionMode =
+    boot.activeSession?.permission_mode ?? boot.settings.defaultPermissionMode;
+  const activeModelId =
+    boot.activeSession?.model_id || boot.settings.modelRouting.chat?.modelId || '';
+
+  const onChangePermission = async (mode: PermissionMode) => {
+    if (!boot.activeSessionId) return;
+    boot.setSessions((prev) =>
+      prev.map((s) =>
+        s.id === boot.activeSessionId ? { ...s, permission_mode: mode } : s,
+      ),
+    );
+    await api.updateSession(boot.activeSessionId, { permission_mode: mode });
+  };
+
+  const onChangeModel = async (modelId: string) => {
+    if (!boot.activeSessionId) return;
+    boot.setSessions((prev) =>
+      prev.map((s) => (s.id === boot.activeSessionId ? { ...s, model_id: modelId } : s)),
+    );
+    await api.updateSession(boot.activeSessionId, { model_id: modelId });
+  };
+
+  const onTogglePii = async () => {
+    const next = !boot.settings.piiRedaction;
+    boot.setSettings((prev) => ({ ...prev, piiRedaction: next }));
+    await api.saveSettings({ piiRedaction: next });
+  };
+
+  const inspectorSharedProps = {
+    activeSessionId: boot.activeSessionId,
+    activeSpaceId: boot.activeSpace?.id ?? boot.activeSpaceId,
+    activeSession: boot.activeSession,
+    rightTab,
+    onSelectTab: setRightTab,
+    artifacts: stream.artifacts,
+    activeArtifactId: stream.activeArtifactId,
+    onSelectArtifact: stream.setActiveArtifactId,
+    onCaptureSnapshot: async (artifactId: string) => {
+      await api.captureArtifactSnapshot(artifactId);
+      await stream.loadSessionDetails(boot.activeSessionId);
+    },
+    onQuickCreatePreview: () =>
+      void stream.handleSend(
+        'normal',
+        locale === 'en'
+          ? 'Create an interactive web demo preview in canvas.'
+          : '请创建一个可以交互体验的网页预览画布作品。',
+      ),
+    onFixSandboxError: handleFixSandboxError,
+    browserOpenSignal,
+    onWorkspaceEdited: async () => {
+      await stream.loadSessionDetails(boot.activeSessionId);
+      await stream.refreshGitDiff(boot.activeSessionId);
+      stream.setFilesRefreshSignal((n) => n + 1);
+    },
+    checkpoints: stream.checkpoints,
+    latestReview: stream.latestReview,
+    reviewing: stream.reviewing,
+    gitDiff: stream.gitDiff,
+    gitDiffLoading: stream.gitDiffLoading,
+    onRefreshGitDiff: () => stream.refreshGitDiff(boot.activeSessionId),
+    onRevertGitFile: stream.handleRevertGitFile,
+    onRunReview: async () => {
+      stream.setReviewing(true);
+      try {
+        const res = await api.runCrossReview(boot.activeSessionId);
+        stream.setLatestReview(res);
+      } catch (err) {
+        boot.setErrorBanner(err instanceof Error ? err.message : String(err));
+      } finally {
+        stream.setReviewing(false);
+      }
+    },
+    onUndoCheckpoint: async (cpId: string) => {
+      await api.undoCheckpoint(cpId);
+      await stream.loadSessionDetails(boot.activeSessionId);
+      await stream.refreshGitDiff(boot.activeSessionId);
+    },
+    onSend: stream.handleSend,
+    plans: stream.plans,
+    planningBusy: stream.planningBusy,
+    onProposePlan: stream.handleProposePlan,
+    onAnnotatePlanStep: handlePlanAnnotate,
+    onTogglePlanStepStatus: handlePlanStepStatus,
+    onApprovePlan: handlePlanApprove,
+    onUnbindWorktree: handleUnbindWorktree,
+    onCiteFile: handleCiteFile,
+    filesRefreshSignal: stream.filesRefreshSignal,
+    spaceDocuments: stream.spaceDocuments,
+    activeCitation: stream.activeCitation,
+    citationLoading: stream.citationLoading,
+    onDeleteDocument: stream.handleDeleteDocument,
+    onRefreshDocuments: () => stream.refreshDocuments(boot.activeSpace?.id ?? boot.activeSpaceId),
+    sourcesSubTab: stream.sourcesSubTab,
+    onSelectSourcesSubTab: stream.setSourcesSubTab,
+    wave3Busy: stream.wave3Busy,
+    grillInterviews: stream.grillInterviews,
+    onStartGrill: stream.handleStartGrill,
+    onAnswerGrill: stream.handleAnswerGrill,
+    onRejectGrill: stream.handleRejectGrill,
+    onCancelGrill: stream.handleCancelGrill,
+    researchRuns: stream.researchRuns,
+    onPlanResearch: stream.handlePlanResearch,
+    onUpdateResearchPlan: stream.handleUpdateResearchPlan,
+    onRunResearch: stream.handleRunResearch,
+    onPauseResearch: stream.handlePauseResearch,
+    onCancelResearch: stream.handleCancelResearch,
+    onExportResearch: stream.handleExportResearch,
+    onOpenCitation: stream.handleOpenCitation,
+    spaceMemories: stream.spaceMemories,
+    memoryDisabledForTurn: stream.memoryDisabledForTurn,
+    onToggleMemoryDisabledForTurn: () => stream.setMemoryDisabledForTurn((v) => !v),
+    onRefreshWave3: () =>
+      stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId),
+    onProposeMemory: stream.handleProposeMemory,
+    onConfirmMemory: stream.handleConfirmMemory,
+    onToggleMemoryStatus: stream.handleToggleMemoryStatus,
+    onForgetMemory: stream.handleForgetMemory,
+    onSearchMemories: stream.handleSearchMemories,
+    skillsList: stream.skillsList,
+    skillRejections: stream.skillRejections,
+    onTrustSkill: stream.handleTrustSkill,
+    onRevokeSkill: stream.handleRevokeSkill,
+    onReadSkillBody: stream.handleReadSkillBody,
+  };
+
+  return (
+    <div className="h-dvh w-full max-w-[100vw] flex flex-col bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden">
+      <TopBar
+        spaces={boot.spaces}
+        activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
+        onSelectSpace={(id) => {
+          boot.setActiveSpaceId(id);
+          const match = boot.sessions.find((s) => s.space_id === id);
+          if (match) boot.setActiveSessionId(match.id);
+        }}
+        onCreateSpace={async (input) => {
+          const sp = await api.createSpace(input);
+          await boot.refreshBootstrap();
+          boot.setActiveSpaceId(sp.id);
+        }}
+        onDeleteSpace={boot.handleDeleteSpace}
+        uiMode={uiMode}
+        onToggleUiMode={handleToggleUiMode}
+        arenaOpen={arenaOpen}
+        onToggleArena={() => setArenaOpen((v) => !v)}
+        genes={boot.genes}
+        onOpenGenes={() => setGenesOpen(true)}
+        onOpenAutomation={() => setAutomationOpen(true)}
+        onOpenEcosystem={() => setEcosystemOpen(true)}
+        onOpenMobileQr={() => void handleOpenMobileQr()}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
+        coldStart={boot.coldStart}
+        budget={boot.budget}
+        sessionTokens={stream.sessionTokens}
+        routing={boot.settings.modelRouting}
+        activeModelId={activeModelId}
+        hasRealModel={hasRealModel}
+        gatewayLabel={gatewayLabel}
+        wsState={stream.wsState}
+        localPlaygroundEnabled={Boolean(boot.settings.localPlaygroundEnabled)}
+        onToggleLeftDrawer={() => {
+          if (uiMode === 'visual') setVisualRailOpen((v) => !v);
+          else setLeftDrawerOpen((v) => !v);
+        }}
+        onToggleRightDrawer={handleToggleRightInspector}
+        rightInspectorOpen={rightInspectorOpen}
+        inspectorBadgeCount={inspectorBadgeCount}
+        pendingApprovalsCount={pendingApprovalsTotal}
+      />
+
+      {uiMode === 'visual' ? (
+        <VisualCanvasView
+          sessionId={boot.activeSessionId}
+          spaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
+          visualRailOpen={visualRailOpen}
+          onCloseRail={() => setVisualRailOpen(false)}
+          sessionApprovals={sessionApprovals}
+          onDecideApproval={async (id, decision, note) => {
+            await api.decideApproval(id, decision, note);
+            await boot.refreshBootstrap();
+          }}
+          ancestryChain={stream.ancestryChain}
+          sessionLive={stream.sessionLive}
+          isRunning={stream.isRunning}
+          onSwitchToCode={handleToggleUiMode}
+          composerText={stream.composerText}
+          onComposerChange={stream.handleComposerChange}
+          composerAttachments={stream.composerAttachments}
+          onChangeAttachments={stream.setComposerAttachments}
+          permissionMode={activePermissionMode}
+          onChangePermissionMode={onChangePermission}
+          modelId={activeModelId}
+          availableModels={boot.availableModels}
+          onChangeModel={onChangeModel}
+          piiRedaction={boot.settings.piiRedaction}
+          onTogglePii={onTogglePii}
+          queuedItems={stream.queuedItems}
+          onCancelQueued={async (itemId) => {
+            await api.cancelQueued(boot.activeSessionId, itemId);
+            stream.setQueuedItems((prev) => prev.filter((q) => q.id !== itemId));
+          }}
+          onSend={stream.handleSend}
+          onAbort={() => api.abortRun(boot.activeSessionId).then(() => undefined)}
+          onForkLatest={stream.handleForkLatest}
+          onOpenHandoff={() => void handleOpenHandoff()}
+          onProposePlan={() => void stream.handleProposePlan()}
+          artifacts={stream.artifacts}
+          activeArtifactId={stream.activeArtifactId}
+          onSelectArtifact={stream.setActiveArtifactId}
+          onCaptureSnapshot={async (artifactId) => {
+            await api.captureArtifactSnapshot(artifactId);
+            await stream.loadSessionDetails(boot.activeSessionId);
+          }}
+          onQuickCreatePreview={inspectorSharedProps.onQuickCreatePreview}
+          onFixSandboxError={handleFixSandboxError}
+          browserOpenSignal={browserOpenSignal}
+          onWorkspaceEdited={inspectorSharedProps.onWorkspaceEdited}
+        />
+      ) : (
+        <div
+          className={`omni-workspace-grid ${
+            rightInspectorOpen ? 'omni-workspace-grid--inspector-open' : ''
+          } flex-1 min-h-0 overflow-hidden relative`}
+        >
+          {/* Left Sidebar (>= 1440 full, 960-1439 56px rail, < 960 drawer) */}
+          <div className="omni-mobile-hide omni-tiling-hide h-full min-h-0 overflow-hidden">
+            <div className="hidden min-[1440px]:block h-full">
+              <InboxTreeSidebar
+                activeSpace={boot.activeSpace}
+                sessions={boot.sessions}
+                activeSessionId={boot.activeSessionId}
+                nodes={stream.nodes}
+                activeLeafId={stream.activeLeafId}
+                inboxReviews={stream.inboxReviews}
+                onAckScheduleExecution={stream.handleAckScheduleExecution}
+                onOpenScheduleOrSwarm={handleOpenAutomationTab}
+                onSelectSession={handleSelectSession}
+                onCreateSession={() =>
+                  void boot.handleCreateSession(uiMode, locale, () => {
+                    setArenaOpen(false);
+                    setLeftDrawerOpen(false);
+                  })
+                }
+                onRenameSession={boot.handleRenameSession}
+                onDeleteSession={boot.handleDeleteSession}
+                onOpenCommandPalette={() => setPaletteOpen(true)}
+                onSelectLeaf={stream.handleSelectLeaf}
+                onForkFromNode={stream.handleForkFromNode}
+                onPruneNode={stream.handlePruneNode}
+                onSaveMemoryBank={async (spaceId, md) => {
+                  await api.updateSpace(spaceId, { memoryBankMd: md });
+                  await boot.refreshBootstrap();
+                }}
+              />
+            </div>
+            <div className="hidden min-[960px]:block min-[1440px]:hidden h-full">
+              <InboxTreeSidebar
+                compactRail
+                activeSpace={boot.activeSpace}
+                sessions={boot.sessions}
+                activeSessionId={boot.activeSessionId}
+                nodes={stream.nodes}
+                activeLeafId={stream.activeLeafId}
+                inboxReviews={stream.inboxReviews}
+                onAckScheduleExecution={stream.handleAckScheduleExecution}
+                onOpenScheduleOrSwarm={handleOpenAutomationTab}
+                onSelectSession={handleSelectSession}
+                onCreateSession={() =>
+                  void boot.handleCreateSession(uiMode, locale, () => {
+                    setArenaOpen(false);
+                    setLeftDrawerOpen(false);
+                  })
+                }
+                onRenameSession={boot.handleRenameSession}
+                onDeleteSession={boot.handleDeleteSession}
+                onOpenCommandPalette={() => setPaletteOpen(true)}
+                onSelectLeaf={stream.handleSelectLeaf}
+                onForkFromNode={stream.handleForkFromNode}
+                onPruneNode={stream.handlePruneNode}
+                onSaveMemoryBank={async () => {}}
+                onExpandRail={() => setLeftDrawerOpen(true)}
+              />
+            </div>
+          </div>
+
+          {leftDrawerOpen && (
+            <div
+              aria-hidden="true"
+              onClick={() => setLeftDrawerOpen(false)}
+              className="fixed inset-x-0 top-[var(--topbar-height)] bottom-0 z-30 backdrop-blur-[1px] min-[1440px]:hidden"
+              style={{ backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 68%, transparent)' }}
+            />
+          )}
+          {leftDrawerOpen && (
+            <div className="omni-tiling-drawer fixed top-[var(--topbar-height)] bottom-0 left-0 z-40 w-[min(320px,88vw)] bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] shadow-[var(--shadow-lg)] flex flex-col overflow-hidden min-[1440px]:hidden">
+              <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between text-xs">
+                <span className="font-medium">{t.sidebar.drawerTitle}</span>
+                <button
+                  type="button"
+                  onClick={() => setLeftDrawerOpen(false)}
+                  aria-label={t.common.close}
+                  className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0">
+                <InboxTreeSidebar
+                  activeSpace={boot.activeSpace}
+                  sessions={boot.sessions}
+                  activeSessionId={boot.activeSessionId}
+                  nodes={stream.nodes}
+                  activeLeafId={stream.activeLeafId}
+                  inboxReviews={stream.inboxReviews}
+                  onAckScheduleExecution={stream.handleAckScheduleExecution}
+                  onOpenScheduleOrSwarm={handleOpenAutomationTab}
+                  onSelectSession={handleSelectSession}
+                  onCreateSession={() =>
+                    void boot.handleCreateSession(uiMode, locale, () => {
+                      setArenaOpen(false);
+                      setLeftDrawerOpen(false);
+                    })
+                  }
+                  onRenameSession={boot.handleRenameSession}
+                  onDeleteSession={boot.handleDeleteSession}
+                  onOpenCommandPalette={() => setPaletteOpen(true)}
+                  onSelectLeaf={stream.handleSelectLeaf}
+                  onForkFromNode={stream.handleForkFromNode}
+                  onPruneNode={stream.handlePruneNode}
+                  onSaveMemoryBank={async (spaceId, md) => {
+                    await api.updateSpace(spaceId, { memoryBankMd: md });
+                    await boot.refreshBootstrap();
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Center Pane */}
+          <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-[var(--bg-canvas)]">
+            {arenaOpen ? (
+              <SplitArenaView
+                availableModels={boot.availableModels}
+                defaultJudgeModelId={boot.settings.modelRouting.judge?.modelId || ''}
+                sessionId={boot.activeSessionId}
+                liveCandidates={stream.arenaLiveCandidates}
+                onRunArena={(req) => {
+                  stream.setArenaLiveCandidates({});
+                  return api.runArena(req);
+                }}
+                onAdoptCandidate={async (cand, arenaPrompt) => {
+                  const msg =
+                    locale === 'en'
+                      ? `[Adopted Arena Reply (${cand.modelId})] Question: ${arenaPrompt}\n\nAdopted response:\n${cand.content}\n\nPlease continue from this solution.`
+                      : `[采纳对比回复 (${cand.modelId})] 原问题：${arenaPrompt}\n\n采纳内容：\n${cand.content}\n\n请基于以上方案继续推进当前对话。`;
+                  await stream.handleSend(stream.isRunning ? 'inject' : 'normal', msg);
+                  setArenaOpen(false);
+                }}
+                onClose={() => setArenaOpen(false)}
+              />
+            ) : (
+              <>
+                <div className="h-10 px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-3 text-xs shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <MessageSquare
+                      className="w-3.5 h-3.5 text-[var(--fg-muted)] shrink-0"
+                      strokeWidth={1.5}
+                    />
+                    <span className="font-medium text-[var(--fg-primary)] truncate">
+                      {localizeDefaultName(boot.activeSession?.title ?? 'Main Session', locale)}
+                    </span>
+                    {workspaceBasename && (
+                      <span
+                        title={fullWorkspacePath}
+                        className="text-[11px] omni-mono text-[var(--fg-muted)] hidden min-[760px]:inline truncate px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+                      >
+                        {workspaceBasename}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
+                    {turnCount} {t.chat.turnsUnit}
+                  </span>
+                </div>
+
+                <ChatMessageList
+                  ancestryChain={stream.ancestryChain}
+                  plans={stream.plans}
+                  sessionApprovals={sessionApprovals}
+                  sessionCitations={stream.sessionCitations}
+                  activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
+                  activeSessionId={boot.activeSessionId}
+                  sessionLive={stream.sessionLive}
+                  isRunning={stream.isRunning}
+                  bootstrapReady={boot.bootstrapReady}
+                  availableModels={boot.availableModels}
+                  localPlaygroundEnabled={Boolean(boot.settings.localPlaygroundEnabled)}
+                  onboardingBusy={boot.onboardingBusy}
+                  onboardingDismissed={boot.onboardingDismissed}
+                  coldStart={boot.coldStart}
+                  errorBanner={boot.errorBanner}
+                  hasRetryAction={Boolean(stream.lastRetryPayload)}
+                  inspectorShowingPlan={rightInspectorOpen && rightTab === 'plan'}
+                  onJumpToInspectorPlan={() => {
+                    setRightTab('plan');
+                    setRightInspectorOpen(true);
+                  }}
+                  onOpenCitation={(cid) => void stream.handleOpenCitation(cid)}
+                  onDismissError={() => boot.setErrorBanner(null)}
+                  onRetryLast={stream.handleRetryLast}
+                  onDismissOnboarding={() => boot.setOnboardingDismissed(true)}
+                  onDiscoverGateways={() => boot.handleDiscoverGateways(false)}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                  onTogglePlayground={boot.handleTogglePlayground}
+                  onDecideApproval={async (id, decision, note) => {
+                    await api.decideApproval(id, decision, note);
+                    await boot.refreshBootstrap();
+                  }}
+                  onForkFromNode={stream.handleForkFromNode}
+                  onAnnotatePlanStep={handlePlanAnnotate}
+                  onTogglePlanStepStatus={handlePlanStepStatus}
+                  onApprovePlan={handlePlanApprove}
+                  onSend={stream.handleSend}
+                  messagesEndRef={messagesEndRef}
+                />
+
+                <DualComposer
+                  sessionId={boot.activeSessionId}
+                  spaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
+                  value={stream.composerText}
+                  onChange={stream.handleComposerChange}
+                  attachments={stream.composerAttachments}
+                  onChangeAttachments={stream.setComposerAttachments}
+                  onDocumentUploaded={() =>
+                    void stream.refreshDocuments(boot.activeSpace?.id ?? boot.activeSpaceId)
+                  }
+                  isRunning={stream.isRunning}
+                  permissionMode={activePermissionMode}
+                  onChangePermissionMode={onChangePermission}
+                  modelId={activeModelId}
+                  availableModels={boot.availableModels}
+                  onChangeModel={onChangeModel}
+                  piiRedaction={boot.settings.piiRedaction}
+                  onTogglePii={onTogglePii}
+                  queuedItems={stream.queuedItems}
+                  onCancelQueued={async (itemId) => {
+                    await api.cancelQueued(boot.activeSessionId, itemId);
+                    stream.setQueuedItems((prev) => prev.filter((q) => q.id !== itemId));
+                  }}
+                  onSend={(mode) => void stream.handleSend(mode)}
+                  onAbort={() => void api.abortRun(boot.activeSessionId)}
+                  onForkLatest={stream.handleForkLatest}
+                  onOpenHandoff={() => void handleOpenHandoff()}
+                  onProposePlan={() => void stream.handleProposePlan()}
+                />
+              </>
+            )}
+          </main>
+
+          {rightInspectorOpen && (
+            <InspectorPane
+              variant="desktop"
+              {...inspectorSharedProps}
+              onClose={handleCloseDesktopInspector}
+              onResizeStart={handleRightResizeStart}
+            />
+          )}
+
+          {rightDrawerOpen && (
+            <div
+              aria-hidden="true"
+              onClick={() => setRightDrawerOpen(false)}
+              className="fixed inset-x-0 top-[var(--topbar-height)] bottom-0 z-30 backdrop-blur-[1px] min-[960px]:hidden"
+              style={{ backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 68%, transparent)' }}
+            />
+          )}
+          {rightDrawerOpen && (
+            <InspectorPane
+              variant="drawer"
+              {...inspectorSharedProps}
+              onClose={() => setRightDrawerOpen(false)}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Drawers & Modals */}
+      <GeneMatrixDrawer
+        open={genesOpen}
+        genes={boot.genes}
+        onToggleGene={async (id, enabled) => {
+          const updated = await api.patchGene(id, { enabled });
+          boot.setGenes((prev) => prev.map((g) => (g.id === id ? updated : g)));
+          const cs = await api.getColdStartMetrics().catch(() => null);
+          if (cs) boot.setColdStart(cs);
+        }}
+        onClose={() => setGenesOpen(false)}
+      />
+
+      <GatewaySettings
+        open={settingsOpen}
+        settings={boot.settings}
+        probedModels={boot.availableModels}
+        onProbeModels={async () => {
+          const res = await api.probeGatewayModels();
+          if (res.models?.length) {
+            boot.setProbedModels((prev) => Array.from(new Set([...prev, ...res.models])));
+          }
+          return res;
+        }}
+        onSaveAll={async ({ gateways, routing, settings: patch }) => {
+          const [savedGw, savedRt, savedSettings] = await Promise.all([
+            api.saveGateways(gateways),
+            api.saveRouting(routing),
+            api.saveSettings(patch),
+          ]);
+          const merged: AppSettings = {
+            ...savedSettings,
+            gateways: savedGw,
+            modelRouting: savedRt,
+          };
+          boot.setSettings(merged);
+          applyThemeState(merged.themeMode, boot.omarchyPalette);
+          stream.wsRef.current?.setThemeMode(merged.themeMode);
+          await boot.refreshBootstrap();
+        }}
+        onDiscoverGateways={() => boot.handleDiscoverGateways(false)}
+        onTogglePlayground={boot.handleTogglePlayground}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      <HandoffModal
+        open={handoffOpen}
+        draft={handoffDraft}
+        loading={handoffLoading}
+        spaces={boot.spaces}
+        activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
+        availableModels={boot.availableModels}
+        onClose={() => setHandoffOpen(false)}
+        onCommit={async (input) => {
+          const res = await api.commitHandoff(boot.activeSessionId, input);
+          await boot.refreshBootstrap();
+          boot.setActiveSessionId(res.session.id);
+        }}
+      />
+
+      <MobileQrModal
+        open={mobileQrOpen}
+        pairing={mobilePairing}
+        loading={mobileQrLoading}
+        onEnableLanRemote={async () => {
+          await api.saveSettings({ allowLanRemote: true });
+          const next = await api.getMobilePairing();
+          setMobilePairing(next);
+          await boot.refreshBootstrap();
+        }}
+        onClose={() => setMobileQrOpen(false)}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        actions={paletteActions}
+        onClose={() => setPaletteOpen(false)}
+      />
+
+      <AutomationDrawer
+        open={automationOpen}
+        initialTab={automationInitialTab}
+        activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
+        activeSessionId={boot.activeSessionId}
+        activeSession={boot.activeSession}
+        onSessionWorktreeChanged={async () => {
+          await boot.refreshBootstrap();
+          await stream.refreshGitDiff(boot.activeSessionId);
+          stream.setFilesRefreshSignal((n) => n + 1);
+        }}
+        onInboxChanged={() =>
+          void stream.refreshInboxReviews(boot.activeSpace?.id ?? boot.activeSpaceId)
+        }
+        onClose={() => setAutomationOpen(false)}
+        refreshSignal={stream.automationRefreshSignal}
+      />
+
+      <EcosystemPanel
+        open={ecosystemOpen}
+        activeSpacePath={boot.activeSession?.worktree_path || boot.activeSpace?.workspace_path}
+        onInsertPrompt={(text) => {
+          stream.handleComposerChange(
+            stream.composerText ? `${stream.composerText}\n${text}` : text,
+          );
+          setEcosystemOpen(false);
+        }}
+        onClose={() => setEcosystemOpen(false)}
+      />
+
+      {renderAuthModal()}
+    </div>
+  );
+}
+
+export function App() {
+  const boot = useBootstrap();
+
+  return (
+    <I18nProvider
+      initialLocale={boot.settings.locale}
+      onLocalePersist={boot.persistLocaleSetting}
+    >
+      <AppInner boot={boot} />
+    </I18nProvider>
+  );
+}
+
+export default App;
