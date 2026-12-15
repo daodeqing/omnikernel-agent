@@ -158,8 +158,6 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
 
           {find.focusSignal > 0 && <ConversationSearch {...find} messages={cleanFeed} live={sessionLive.text} />}
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
-            <ApprovalBanner approvals={sessionApprovals} onDecide={onDecideApproval} />
-
             {cleanFeed.length === 0 && !sessionLive.text ? (
               <div className="py-12 text-center text-[var(--fg-muted)] leading-relaxed">
                 {t.chat.canvasModeEmpty}
@@ -190,6 +188,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
             )}
           </div>
 
+          <ApprovalBanner approvals={sessionApprovals} onDecide={onDecideApproval} />
           <div className="border-t border-[var(--border-subtle)]">
             <DualComposer
               {...composerPreferences}

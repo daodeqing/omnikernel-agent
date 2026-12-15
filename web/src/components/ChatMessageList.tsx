@@ -18,7 +18,6 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  ApprovalRecord,
   CitationRecord,
   ColdStartBreakdown,
   MessageRecord,
@@ -30,7 +29,6 @@ import type {
 import type { LiveStreamState } from '../hooks/useSessionStream';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
-import { ApprovalBanner } from './ApprovalBanner';
 import { CommandBlock } from './CommandBlock';
 import { MemoMarkdown } from './MemoMarkdown';
 import { PlanReviewCard } from './PlanReviewCard';
@@ -237,7 +235,6 @@ const CollapsibleToolRow: React.FC<{
 export interface ChatMessageListProps {
   ancestryChain: MessageRecord[];
   plans: PlanProposal[];
-  sessionApprovals: ApprovalRecord[];
   sessionCitations?: CitationRecord[];
   activeSpaceId?: string;
   activeSessionId?: string;
@@ -260,11 +257,6 @@ export interface ChatMessageListProps {
   onDiscoverGateways: () => Promise<unknown>;
   onOpenSettings: () => void;
   onTogglePlayground: (enabled: boolean) => Promise<void>;
-  onDecideApproval: (
-    id: string,
-    decision: 'approved' | 'rejected',
-    note?: string,
-  ) => Promise<void>;
   onForkFromNode: (nodeId: string) => void;
   onAnnotatePlanStep: (planId: string, stepId: string, note: string) => Promise<void>;
   onTogglePlanStepStatus: (
@@ -280,7 +272,6 @@ export interface ChatMessageListProps {
 export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   ancestryChain,
   plans,
-  sessionApprovals,
   sessionCitations = [],
   activeSpaceId,
   activeSessionId,
@@ -302,7 +293,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onDiscoverGateways,
   onOpenSettings,
   onTogglePlayground,
-  onDecideApproval,
   onForkFromNode,
   onAnnotatePlanStep,
   onTogglePlanStepStatus,
@@ -646,8 +636,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   return (
     <div className="flex-1 overflow-y-auto min-h-0">
       <div className="max-w-[780px] mx-auto w-full px-5 pt-6 pb-12 space-y-6">
-        <ApprovalBanner approvals={sessionApprovals} onDecide={onDecideApproval} />
-
         {errorBanner && (
           <div className="rounded-xl border border-[var(--status-danger)]/45 bg-[color-mix(in_srgb,var(--status-danger)_10%,var(--bg-surface))] px-4 py-3 text-xs flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">

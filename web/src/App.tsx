@@ -14,6 +14,7 @@ import { useBootstrap } from './hooks/useBootstrap';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useSessionStream, type InspectorTab } from './hooks/useSessionStream';
 import { AutomationDrawer, type AutoTab } from './components/AutomationDrawer';
+import { ApprovalBanner, type ApprovalBannerProps } from './components/ApprovalBanner';
 import { ChatMessageList } from './components/ChatMessageList';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { DualComposer } from './components/DualComposer';
@@ -67,6 +68,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   });
   const [findSignal, setFindSignal] = useState(0);
   const openFind = useCallback(() => {
+    setArenaOpen(false);
     if (uiMode === 'visual') setVisualRailOpen(true);
     setFindSignal((previous) => previous + 1);
   }, [uiMode]);
@@ -155,6 +157,11 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     () => boot.approvals.filter((a) => a.session_id === boot.activeSessionId),
     [boot.approvals, boot.activeSessionId],
   );
+
+  const handleDecideApproval: ApprovalBannerProps['onDecide'] = async (id, decision, note) => {
+    await api.decideApproval(id, decision, note);
+    await boot.refreshBootstrap();
+  };
 
   const pendingApprovalsTotal = useMemo(
     () => boot.approvals.filter((a) => a.status === 'pending').length,
@@ -531,7 +538,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
   const composerPreferences = {
     modifiedEnter,
-    skills: boot.genes.find((g) => g.id === 'skills_registry')?.enabled ? stream.skillsList : [],
+    skillsEnabled: Boolean(boot.genes.find((g) => g.id === 'skills_registry')?.enabled),
+    skills: stream.skillsList,
+    skillError: stream.skillError,
     sideQuestion: stream.sideQuestion,
     dismissSideQuestion: stream.dismissSideQuestion,
   };
@@ -545,10 +554,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           activeSessionId={boot.activeSessionId}
           onSelectSession={handleSelectSession}
           approvals={boot.approvals}
-          onDecideApproval={async (id, decision, note) => {
-            await api.decideApproval(id, decision, note);
-            await boot.refreshBootstrap();
-          }}
+          onDecideApproval={handleDecideApproval}
           messages={stream.ancestryChain}
           streamingText={stream.sessionLive.text}
           isRunning={stream.isRunning}
@@ -833,10 +839,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           composerPreferences={composerPreferences}
           onCloseRail={() => { setFindSignal(0); setVisualRailOpen(false); }}
           sessionApprovals={sessionApprovals}
-          onDecideApproval={async (id, decision, note) => {
-            await api.decideApproval(id, decision, note);
-            await boot.refreshBootstrap();
-          }}
+          onDecideApproval={handleDecideApproval}
           ancestryChain={stream.ancestryChain}
           sessionLive={stream.sessionLive}
           isRunning={stream.isRunning}
@@ -1046,7 +1049,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                 <ChatMessageList
                   ancestryChain={stream.ancestryChain}
                   plans={stream.plans}
-                  sessionApprovals={sessionApprovals}
                   sessionCitations={stream.sessionCitations}
                   activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
                   activeSessionId={boot.activeSessionId}
@@ -1072,10 +1074,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   onDiscoverGateways={() => boot.handleDiscoverGateways(false)}
                   onOpenSettings={() => setSettingsOpen(true)}
                   onTogglePlayground={boot.handleTogglePlayground}
-                  onDecideApproval={async (id, decision, note) => {
-                    await api.decideApproval(id, decision, note);
-                    await boot.refreshBootstrap();
-                  }}
                   onForkFromNode={stream.handleForkFromNode}
                   onAnnotatePlanStep={handlePlanAnnotate}
                   onTogglePlanStepStatus={handlePlanStepStatus}
@@ -1084,6 +1082,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   messagesEndRef={messagesEndRef}
                 />
 
+                <ApprovalBanner approvals={sessionApprovals} onDecide={handleDecideApproval} />
                 <DualComposer
                   {...composerPreferences}
                   sessionId={boot.activeSessionId}

@@ -36,6 +36,8 @@ import type { SideQuestion } from '../hooks/useSessionStream';
 export interface ComposerPreferences {
   modifiedEnter: boolean;
   skills: SkillIndexEntry[];
+  skillsEnabled: boolean;
+  skillError: string;
   sideQuestion: SideQuestion | null;
   dismissSideQuestion: () => void;
 }
@@ -126,6 +128,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   compact = false,
   modifiedEnter,
   skills,
+  skillsEnabled,
+  skillError,
   sideQuestion,
   dismissSideQuestion,
   value,
@@ -365,6 +369,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     }
     const q = trimmed.toLowerCase();
     if (q.startsWith('/skill:')) {
+      if (!skillsEnabled) return [];
       const prefix = q.slice(7);
       return skills.filter((skill) => skill.trustStatus === 'trusted' &&
         (skill.name.startsWith(prefix) || skill.skillKey.startsWith(prefix))).map((skill) => {
@@ -373,8 +378,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         return { command, desc: skill.description, fillText: command + ' ' };
       });
     }
-    return slashCommands.filter((item) => item.command.startsWith(q));
-  }, [value, slashDismissed, slashCommands, skills]);
+    return slashCommands.filter((item) => item.command.startsWith(q) && (skillsEnabled || item.command !== '/skill:'));
+  }, [value, slashDismissed, slashCommands, skills, skillsEnabled]);
 
   const activeAtMention = useMemo(() => {
     if (sideMode || atDismissed || slashSuggestions.length > 0) return null;
@@ -764,6 +769,9 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         </div>
       )}
 
+      {skillMode && skillError && (
+        <p role="alert" data-testid="skill-error" className="mb-2 text-xs text-[var(--status-danger)] [overflow-wrap:anywhere]">{skillError}</p>
+      )}
       {sideQuestion && (
         <section data-testid="side-question" aria-live="polite" className="mb-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs">
           <div className="flex items-center gap-2">
@@ -1187,7 +1195,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               <button
                 type="button"
                 onClick={onProposePlan}
-                disabled={disabled || isRunning}
+                disabled={disabled || isRunning || sideMode || skillMode}
                 title={t.composer.planTitle}
                 className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >

@@ -393,6 +393,14 @@ async function main() {
       open.onerror = () => reject(open.error);
     }), session);
     const branchSize = branch().length;
+    const skillDraft = '/skill:audit-note wait-for-idle';
+    const busyCount = requests.length;
+    await input.fill(skillDraft);
+    await input.press('Control+Enter');
+    await page.getByTestId('skill-error').filter({ hasText: '本轮结束' }).waitFor();
+    assert.equal(await input.inputValue(), skillDraft);
+    assert.equal(requests.length, busyCount);
+    assert.equal(daemon.agentLoop.getQueueState(session).queued.length, 0);
     const startNetwork = pageRequests.length;
     await input.fill('/btw ui-temporary @sample.txt');
     await until(async () => (await userDraft()) === '', 'side input excluded from drafts');
@@ -424,7 +432,78 @@ async function main() {
     assert.equal(await aside.count(), 0);
     assert.deepEqual(errors, []);
     console.log('PASS 8: in-flight side panel, Ctrl/Cmd+Enter, no @file read, IndexedDB privacy, cancel and Tab queue');
-    console.log('ALL WAVE 8 VERIFICATION GATES PASSED (8/8)');
+
+    const sendButton = page.getByRole('button', { name: '发送', exact: true });
+    await sendButton.waitFor();
+    const interactive = batch(4);
+    const ids = [];
+    const detach = daemon.streamBuffer.subscribe((event) => {
+      if (event.sessionId === session && event.type === 'tool.started') ids.push(event.payload.toolCallId);
+    });
+    const beforeApproval = requests.length;
+    replies.push(interactive);
+    await input.fill('approval-ui');
+    await input.press('Control+Enter');
+    const banner = page.locator('[data-testid="approval-banner"][data-approval-action="repeat_tool"]');
+    await banner.filter({ hasText: '第 3 次' }).waitFor();
+    const allow = banner.getByRole('button', { name: '仅本次允许', exact: true });
+    const reject = banner.getByRole('button', { name: '拒绝', exact: true });
+    // Do not let Playwright's automatic scrolling hide inaccessible controls.
+    for (const element of [banner, allow, reject]) {
+      const box = await element.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= 600 && box.y >= 0 && box.y + box.height <= 760,
+        'approval must be visible at the end of a long chat: ' + JSON.stringify(box));
+      assert.ok(await element.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    }
+    await capture('approval-600');
+    assert.deepEqual(ids, interactive.slice(0, 2).map((c) => c.id));
+    await allow.click();
+    await banner.filter({ hasText: '第 4 次' }).waitFor();
+    assert.deepEqual(ids, interactive.slice(0, 3).map((c) => c.id));
+    await reject.click();
+    await idle();
+    await banner.waitFor({ state: 'hidden' });
+    await sendButton.waitFor();
+    detach();
+    assert.deepEqual(ids, interactive.slice(0, 3).map((c) => c.id));
+    assert.equal(daemon.safetyGuard.listPending().length, 0);
+    assert.equal(requests.length, beforeApproval + 1);
+    console.log('PASS 9: 600px browser approval UI, allow once executes only the third call, rejection stops the fourth');
+
+    fs.appendFileSync(skillFile, '\nchanged after completing the menu');
+    const preserved = '/skill:audit-note keep-this';
+    const staleCount = requests.length;
+    await input.fill(preserved);
+    const denied = page.waitForResponse((response) => response.url().endsWith(submit) && response.status() === 403);
+    await input.press('Control+Enter');
+    await denied;
+    await page.getByTestId('skill-error').waitFor();
+    assert.equal(await input.inputValue(), preserved);
+    assert.equal(requests.length, staleCount);
+    assert.ok(!branch().some((msg) => msg.content === preserved));
+    await capture('skill-denied-600');
+    await input.fill('');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByTestId('open-settings').click();
+    await page.locator('[data-settings-tab=safety]').click();
+    const preference = page.getByTestId('settings-modified-enter');
+    assert.ok(await preference.isChecked());
+    await capture('send-setting-1440');
+    await preference.uncheck();
+    await page.locator('[role=dialog] button[type=submit]').click();
+    await page.locator('[role=dialog]').waitFor({ state: 'hidden' });
+    await page.reload({ waitUntil: 'networkidle' });
+    await input.waitFor();
+    assert.equal(await input.getAttribute('aria-keyshortcuts'), 'Enter');
+    await input.fill('back-to-enter');
+    await input.press('Enter');
+    await until(() => requests.length > staleCount, 'reverted Enter binding');
+    await idle();
+    assert.equal(requests.length, staleCount + 1);
+    assert.equal(requests.at(-1).messages.at(-1).content, 'back-to-enter');
+    assert.deepEqual(errors, []);
+    console.log('PASS 10: skill drafts survive busy or modified skills, rejected requests never reach provider, Enter restored after reload');
+    console.log('ALL WAVE 8 VERIFICATION GATES PASSED (10/10)');
 
   } finally {
     holdMain?.();

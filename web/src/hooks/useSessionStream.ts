@@ -165,6 +165,9 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const [wsState, setWsState] = useState<WsConnectionState>('disconnected');
   const [composerText, setComposerText] = useState('');
   const [sideQuestion, setSideQuestion] = useState<SideQuestion | null>(null);
+  const [skillError, setSkillError] = useState('');
+  const latestText = useRef(composerText);
+  latestText.current = composerText;
   const sideRequest = useRef<AbortController | null>(null);
   const draftSession = useRef('');
   const dismissSideQuestion = useCallback(() => {
@@ -174,6 +177,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   }, []);
   useEffect(() => {
     dismissSideQuestion();
+    setSkillError('');
     return () => sideRequest.current?.abort();
   }, [activeSessionId, dismissSideQuestion]);
   const [composerAttachments, setComposerAttachments] = useState<AttachmentInput[]>([]);
@@ -834,6 +838,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const handleComposerChange = useCallback(
     (val: string) => {
       draftSession.current = activeSessionId;
+      setSkillError('');
       setComposerText(val);
       void setCachedDraft(activeSessionId, /^\s*\/btw(?:\s|$)/i.test(val) ? '' : val);
     },
@@ -979,8 +984,9 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         }
         return;
       }
-      if (/^\/skill:/i.test(rawContent) && isRunning) {
-        onSetError(localeRef.current === 'en' ? 'Wait for this turn to finish before invoking a skill.' : '请在本轮结束后调用技能，输入已保留。');
+      const isSkill = /^\/skill:/i.test(rawContent);
+      if (isSkill && isRunning) {
+        setSkillError(localeRef.current === 'en' ? 'Wait for this turn to finish before invoking a skill.' : '请在本轮结束后调用技能，输入已保留。');
         return;
       }
       let outgoingAttachments = !explicitText && mode === 'normal' ? [...composerAttachments] : [];
@@ -1021,7 +1027,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       const content = rawContent || (outgoingAttachments.length > 0 ? fallbackAttachPrompt : '');
       if (!content || !activeSessionId) return;
 
-      if (!explicitText) {
+      // Keep a skill draft and its attachments until the daemon has checked trust.
+      if (!explicitText && !isSkill) {
         setComposerText('');
         void setCachedDraft(activeSessionId, '');
         if (mode === 'normal' && composerAttachments.length > 0) {
@@ -1107,6 +1114,16 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           attachments: lightweightAttachments.length > 0 ? lightweightAttachments : undefined,
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
         });
+        if (isSkill && !explicitText && activeSessionRef.current === activeSessionId && latestText.current === composerText) {
+          if (!res.accepted) {
+            setSkillError(res.error ?? 'Skill unavailable');
+            return;
+          }
+          setSkillError('');
+          setComposerText('');
+          void setCachedDraft(activeSessionId, '');
+          setComposerAttachments((current) => current.filter((a) => !composerAttachments.includes(a)));
+        }
         if (!res.accepted && res.error) {
           setLastRetryPayload({ kind: 'chat', text: content });
           onSetError(res.error);
@@ -1119,6 +1136,14 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           await loadSessionDetails(activeSessionId);
         }
       } catch (err) {
+        if (isSkill && !explicitText) {
+          if (activeSessionRef.current === activeSessionId && latestText.current === composerText) {
+            const detail = err instanceof Error ? err.message : String(err);
+            setSkillError(localeRef.current === 'en' ? detail : '技能未加载，已保留输入。' + detail);
+            void refreshWave3Data(activeSessionId, activeSpaceId);
+          }
+          return;
+        }
         setLastRetryPayload({ kind: 'chat', text: content });
         onSetError(err instanceof Error ? err.message : String(err));
       }
@@ -1458,6 +1483,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     arenaLiveCandidates,
     setArenaLiveCandidates,
     composerText,
+    skillError,
     sideQuestion: sideQuestion?.sessionId === activeSessionId ? sideQuestion : null,
     dismissSideQuestion,
     composerAttachments,

@@ -39,7 +39,7 @@ export function ConversationSearch({ messages, live, focusSignal, onClose }:
   const results = liveOffset < 0 ? saved : [...saved, { id: 'live', role: 'assistant', content: live, offset: liveOffset }];
   const current = Math.min(index, results.length - 1);
   const target = results[current]?.id;
-  const start = Math.max(0, Math.min(current - 1, results.length - 4));
+  const selected = useRef<HTMLButtonElement>(null);
   const move = (direction: number) => {
     if (results.length) setIndex(current < 0 ? (direction > 0 ? 0 : results.length - 1)
       : (current + direction + results.length) % results.length);
@@ -52,6 +52,7 @@ export function ConversationSearch({ messages, live, focusSignal, onClose }:
   }, [focusSignal]);
   useEffect(() => {
     if (!target) return;
+    selected.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     const node = document.querySelector<HTMLElement>(`[data-branch-message="${CSS.escape(target)}"]`);
     if (!node) return;
     node.dataset.searchHit = 'true';
@@ -79,7 +80,7 @@ export function ConversationSearch({ messages, live, focusSignal, onClose }:
           placeholder={en ? 'Find in this branch' : '搜索当前分支的问答'}
           onChange={(e) => { setValue(e.target.value); setIndex(e.target.value.trim() ? 0 : -1); }}
           className="w-0 min-w-0 flex-1 px-1 py-0.5 bg-transparent outline-none" />
-        <span aria-live="polite" className="tabular-nums text-[var(--fg-muted)]">{current + 1}/{results.length}</span>
+        <span aria-live="polite" className="tabular-nums text-[var(--fg-muted)]">{current >= 0 ? `${current + 1}/${results.length}` : results.length}</span>
         <button type="button" disabled={!results.length} onClick={() => move(-1)} aria-label={en ? 'Previous' : '上一条'} className="p-1 hover:bg-[var(--bg-hover)] rounded"><ChevronUp size={14} /></button>
         <button type="button" disabled={!results.length} onClick={() => move(1)} aria-label={en ? 'Next' : '下一条'} className="p-1 hover:bg-[var(--bg-hover)] rounded"><ChevronDown size={14} /></button>
         <button type="button" aria-label={t.common.close} onClick={onClose} className="p-1 hover:bg-[var(--bg-hover)] rounded"><X size={14} /></button>
@@ -90,11 +91,11 @@ export function ConversationSearch({ messages, live, focusSignal, onClose }:
       </div>
       {!results.length && <p className="py-1 text-[var(--fg-muted)]">{query ? (en ? 'No matches' : '没有匹配的消息') : (en ? 'No questions yet' : '还没有提问')}</p>}
       <div className="max-h-[20vh] overflow-y-auto">
-        {results.slice(start, start + 4).map(({ id, role, content, offset }, i) => (
-          <button type="button" key={id} data-testid="branch-result" aria-current={start + i === current}
-            onClick={() => { setIndex(start + i); input.current?.focus(); }}
+        {results.map(({ id, role, content, offset }, i) => (
+          <button type="button" key={id} data-testid="branch-result" ref={i === current ? selected : undefined} aria-current={i === current}
+            onClick={() => { setIndex(i); input.current?.focus(); }}
             className="flex items-center gap-2 w-full rounded-[var(--radius-sm)] text-left px-2 py-1.5 hover:bg-[var(--bg-hover)] aria-current:bg-[var(--accent-soft)]">
-            <span className="shrink-0 text-[11px] text-[var(--fg-muted)]">{start + i + 1} · {role === 'user' ? t.mobile.roleUser : t.mobile.roleAssistant}</span>
+            <span className="shrink-0 text-[11px] text-[var(--fg-muted)]">{i + 1} · {role === 'user' ? t.mobile.roleUser : t.mobile.roleAssistant}</span>
             <span className="min-w-0 truncate">
               {offset > 12 ? '…' : ''}{content.slice(Math.max(0, offset - 12), offset)}
               {query && <mark className="bg-[var(--accent-soft)] text-[var(--accent)] font-semibold">{content.slice(offset, offset + query.length)}</mark>}

@@ -26,7 +26,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
   };
 
   return (
-    <div className="space-y-2.5">
+    <div key={pending[0].id} className="shrink-0 w-full max-w-[780px] mx-auto max-h-[38vh] overflow-y-auto px-3 py-1 space-y-2.5">
       {pending.map((item) => {
         let prettyArgs = item.args_json;
         try {
@@ -40,7 +40,8 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
           <div
             key={item.id}
             data-testid="approval-banner"
-            className="rounded-xl border border-[var(--status-warn)]/60 bg-[color-mix(in_srgb,var(--status-warn)_10%,var(--bg-surface))] p-3.5 space-y-2.5 text-xs shadow-[var(--shadow-sm)]"
+            data-approval-action={item.action ?? item.tool_name}
+            className="[overflow-wrap:anywhere] rounded-xl border border-[var(--status-warn)]/60 bg-[color-mix(in_srgb,var(--status-warn)_10%,var(--bg-surface))] p-3.5 space-y-2.5 text-xs shadow-[var(--shadow-sm)]"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -61,7 +62,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
               <p className="text-[var(--fg-primary)] leading-relaxed">{item.risk_reason}</p>
             )}
 
-            <pre className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono text-[11px] text-[var(--fg-muted)] overflow-x-auto max-h-36 m-0">
+            <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono text-[11px] text-[var(--fg-muted)] overflow-auto max-h-[12vh] m-0">
               {prettyArgs}
             </pre>
 
