@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { A2aBridgeManager } from '../ecosystem/a2a-bridge.js';
 import type { ControlledBrowserManager } from '../ecosystem/browser-controller.js';
 import {
   type DocumentService,
@@ -268,6 +269,7 @@ export class ToolRegistry {
   private livePilotBridge?: LivePilotBridge;
   private repoMapService?: RepoMapService;
   private localModelLifecycle?: LocalModelLifecycleManager;
+  private a2aBridge?: A2aBridgeManager;
 
   setDocumentService(service: DocumentService): void {
     this.documentService = service;
@@ -319,6 +321,10 @@ export class ToolRegistry {
 
   setLocalModelLifecycle(manager: LocalModelLifecycleManager): void {
     this.localModelLifecycle = manager;
+  }
+
+  setA2aBridge(bridge: A2aBridgeManager): void {
+    this.a2aBridge = bridge;
   }
 
   private registerBuiltinLazyTools(): void {
@@ -2392,6 +2398,91 @@ export class ToolRegistry {
           ok: res.evicted,
           output: JSON.stringify(res),
         };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'a2a_dispatch',
+        description:
+          'Dispatch a task to an explicitly configured remote A2A v1.0 endpoint (never used for local subagents), supporting shared contextId across parallel/multi-turn tasks.',
+        geneId: 'a2a_bridge',
+        category: 'ecosystem',
+        keywords: ['a2a', 'remote', 'agent', 'dispatch', 'handoff', 'contextId'],
+        parameters: {
+          type: 'object',
+          properties: {
+            endpointId: { type: 'string', description: 'Configured remote A2A endpoint ID' },
+            prompt: { type: 'string', description: 'Task instructions to dispatch' },
+            contextId: { type: 'string', description: 'Optional shared A2A contextId' },
+          },
+          required: ['endpointId', 'prompt'],
+        },
+      },
+      async (args, ctx) => {
+        if (!this.a2aBridge) {
+          return { toolCallId: '', name: 'a2a_dispatch', ok: false, output: '', error: 'A2aBridgeManager not attached' };
+        }
+        const out = await this.a2aBridge.dispatchTask({
+          endpointId: String(args.endpointId ?? ''),
+          sessionId: ctx.sessionId,
+          spaceId: ctx.spaceId,
+          contextId: typeof args.contextId === 'string' ? args.contextId : undefined,
+          prompt: String(args.prompt ?? ''),
+        });
+        return { toolCallId: '', name: 'a2a_dispatch', ok: true, output: JSON.stringify(out) };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'a2a_status',
+        description: 'Inspect the status and task-owned artifacts of a remote A2A v1.0 task.',
+        geneId: 'a2a_bridge',
+        category: 'ecosystem',
+        keywords: ['a2a', 'status', 'task', 'artifacts', 'reconcile'],
+        parameters: {
+          type: 'object',
+          properties: {
+            taskId: { type: 'string', description: 'Local A2A task ID' },
+            refreshRemote: { type: 'boolean', description: 'Poll remote endpoint for latest status' },
+          },
+          required: ['taskId'],
+        },
+      },
+      async (args) => {
+        if (!this.a2aBridge) {
+          return { toolCallId: '', name: 'a2a_status', ok: false, output: '', error: 'A2aBridgeManager not attached' };
+        }
+        const out = await this.a2aBridge.getTaskStatus(String(args.taskId ?? ''), {
+          refreshRemote: args.refreshRemote === true,
+        });
+        return { toolCallId: '', name: 'a2a_status', ok: true, output: JSON.stringify(out) };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'a2a_cancel',
+        description:
+          'Request cancellation of a remote A2A v1.0 task. Transitions to needs_reconcile if remote disconnect prevents confirmation.',
+        geneId: 'a2a_bridge',
+        category: 'ecosystem',
+        keywords: ['a2a', 'cancel', 'stop', 'reconcile'],
+        parameters: {
+          type: 'object',
+          properties: {
+            taskId: { type: 'string', description: 'Local A2A task ID' },
+          },
+          required: ['taskId'],
+        },
+      },
+      async (args) => {
+        if (!this.a2aBridge) {
+          return { toolCallId: '', name: 'a2a_cancel', ok: false, output: '', error: 'A2aBridgeManager not attached' };
+        }
+        const out = await this.a2aBridge.cancelTask(String(args.taskId ?? ''));
+        return { toolCallId: '', name: 'a2a_cancel', ok: true, output: JSON.stringify(out) };
       },
     );
   }

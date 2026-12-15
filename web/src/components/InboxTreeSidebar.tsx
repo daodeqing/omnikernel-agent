@@ -427,6 +427,8 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                       <span className="inline-flex items-center gap-1 font-medium text-[var(--fg-primary)] truncate">
                         {item.kind === 'swarm_patch' ? (
                           <Layers className="w-3 h-3 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+                        ) : item.kind === 'im_draft' ? (
+                          <FileText className="w-3 h-3 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
                         ) : (
                           <CalendarClock className="w-3 h-3 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
                         )}

@@ -165,7 +165,7 @@ export interface KvSettingRecord {
 
 // --- Caller Identity & Scopes (W1) ---
 
-export type PrincipalRole = 'master' | 'mobile_pairing';
+export type PrincipalRole = 'master' | 'mobile_pairing' | 'im_channel';
 
 export interface CallerPrincipal {
   actorId: string;
@@ -328,6 +328,10 @@ export type StreamEventType =
   | 'live_pilot.takeover'
   | 'live_pilot.emergency_stopped'
   | 'voice.updated'
+  | 'im.draft_created'
+  | 'im.updated'
+  | 'a2a.task_updated'
+  | 'mcp_app.updated'
   | 'metrics.tokens'
   | 'queue.updated'
   | 'theme.omarchy_updated'
@@ -963,6 +967,8 @@ export interface McpServerRecord {
   configHash?: string;
   trustedConfigHash?: string;
   supportsElicitation?: boolean;
+  supportsUiResources?: boolean;
+  uiResources?: McpUiResource[];
 }
 
 export interface WorkspaceFileEntry {
@@ -1613,7 +1619,7 @@ export interface ScheduleView extends ScheduleRecord {
 
 export interface InboxReviewItem {
   id: string;
-  kind: 'schedule_execution' | 'swarm_patch' | 'approval';
+  kind: 'schedule_execution' | 'swarm_patch' | 'approval' | 'im_draft';
   title: string;
   status: string;
   summary: string;
@@ -1624,6 +1630,8 @@ export interface InboxReviewItem {
   swarmId?: string;
   patchId?: string;
   approvalId?: string;
+  imDraftId?: string;
+  imPlatform?: ImPlatform;
   runId?: string | null;
   createdAt: number;
 }
@@ -2201,4 +2209,132 @@ export interface LocalModelLifecycleStatus {
   hiddenUnsupportedGatewayIds: string[];
   ownedInstanceCount: number;
   externalInstanceCount: number;
+}
+
+// --- Wave 7: IM External Task Entry (Pack 28), A2A v1.0 Bridge (Pack 21), MCP Apps (Pack 29) ---
+
+export type ImPlatform = 'telegram' | 'discord' | 'webhook';
+
+export interface ImAllowedSender {
+  senderId: string;
+  displayName?: string;
+  pairedAt: number;
+}
+
+export interface ImChannelConfig {
+  apiBaseUrl?: string;
+  botToken?: string;
+  webhookUrl?: string;
+  webhookSecret?: string;
+  pollIntervalMs?: number;
+  lastUpdateId?: number;
+}
+
+export interface ImChannelRecord {
+  channel_id: string;
+  platform: ImPlatform;
+  name: string;
+  enabled: boolean;
+  config: ImChannelConfig;
+  pairing_code: string | null;
+  pairing_expires_at: number | null;
+  allowed_senders: ImAllowedSender[];
+  status: 'idle' | 'polling' | 'error' | 'disabled';
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export type ImInboxDraftStatus = 'pending_review' | 'accepted' | 'rejected' | 'replied';
+
+export interface ImInboxDraftRecord {
+  draft_id: string;
+  channel_id: string;
+  event_id: string;
+  sender_id: string;
+  sender_name: string | null;
+  platform: ImPlatform;
+  session_id: string | null;
+  space_id: string;
+  title: string;
+  content: string;
+  status: ImInboxDraftStatus;
+  outbound_reply_preview: string | null;
+  outbound_confirmed: boolean;
+  outbound_sent_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface A2aEndpointRecord {
+  endpoint_id: string;
+  name: string;
+  base_url: string;
+  agent_card_url: string | null;
+  auth_header_name: string;
+  has_auth_token: boolean;
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export type A2aTaskStatus =
+  | 'submitted'
+  | 'working'
+  | 'input-required'
+  | 'completed'
+  | 'failed'
+  | 'rejected'
+  | 'canceled'
+  | 'needs_reconcile';
+
+export interface A2aTaskRecord {
+  task_id: string;
+  endpoint_id: string;
+  remote_task_id: string | null;
+  context_id: string;
+  session_id: string;
+  space_id: string;
+  status: A2aTaskStatus;
+  prompt: string;
+  input_prompt: string | null;
+  last_message: string | null;
+  error_message: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface A2aArtifactRecord {
+  artifact_id: string;
+  task_id: string;
+  context_id: string;
+  name: string;
+  mime_type: string;
+  content: string;
+  created_at: number;
+}
+
+export interface McpUiResource {
+  serverId: string;
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType: string;
+  readOnly: true;
+  textFallback?: string;
+}
+
+export interface McpAppInstanceView {
+  instanceId: string;
+  serverId: string;
+  resourceUri: string;
+  sessionId: string;
+  renderMode: 'sandboxed_iframe' | 'text_fallback';
+  fallbackReason?: string;
+  iframeUrl: string | null;
+  textContent: string;
+  nonce: string | null;
+  csp: string | null;
+  filterState: Record<string, unknown>;
+  createdAt: number;
 }

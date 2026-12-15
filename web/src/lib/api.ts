@@ -1,4 +1,7 @@
 import type {
+  A2aArtifactRecord,
+  A2aEndpointRecord,
+  A2aTaskRecord,
   AcpWorkerInfo,
   AppLocale,
   AppSettings,
@@ -35,6 +38,9 @@ import type {
   GrillSessionState,
   HandoffDraft,
   HookDefinition,
+  ImChannelRecord,
+  ImInboxDraftRecord,
+  ImPlatform,
   InboxReviewItem,
   LivePilotAuditRecord,
   LivePilotCapabilities,
@@ -42,8 +48,10 @@ import type {
   LocalModelLifecycleStatus,
   LspDiagnostic,
   LspStatus,
+  McpAppInstanceView,
   McpServerRecord,
   McpTransport,
+  McpUiResource,
   MemoryRecord,
   MemoryScope,
   MemorySourceType,
@@ -2371,6 +2379,132 @@ export const api = {
     return requestJson('/api/gateways/local-models/sweep', {
       method: 'POST',
       body: JSON.stringify(nowMs !== undefined ? { nowMs } : {}),
+    });
+  },
+
+  // --- Wave 7: IM External Task Entry, A2A v1.0 Bridge, MCP Apps ---
+
+  getImStatus(): Promise<{
+    enabled: boolean;
+    channelsCount: number;
+    pendingDraftsCount: number;
+    pollingActive: boolean;
+  }> {
+    return requestJson('/api/im/status');
+  },
+
+  listImChannels(): Promise<{ enabled: boolean; channels: ImChannelRecord[] }> {
+    return requestJson('/api/im/channels');
+  },
+
+  createImChannel(input: {
+    name: string;
+    platform: ImPlatform;
+    enabled?: boolean;
+    config?: Record<string, unknown>;
+  }): Promise<{ channel: ImChannelRecord }> {
+    return requestJson('/api/im/channels', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteImChannel(channelId: string): Promise<{ deleted: boolean }> {
+    return requestJson(`/api/im/channels/${encodeURIComponent(channelId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listImDrafts(status?: string): Promise<{ enabled: boolean; drafts: ImInboxDraftRecord[] }> {
+    const q = status ? `?status=${encodeURIComponent(status)}` : '';
+    return requestJson(`/api/im/drafts${q}`);
+  },
+
+  previewImReply(draftId: string, replyText: string): Promise<{ draft: ImInboxDraftRecord }> {
+    return requestJson(`/api/im/drafts/${encodeURIComponent(draftId)}/preview-reply`, {
+      method: 'POST',
+      body: JSON.stringify({ replyText }),
+    });
+  },
+
+  sendImReply(
+    draftId: string,
+    confirmed: boolean,
+  ): Promise<{ draft: ImInboxDraftRecord; delivered: boolean; destination: string }> {
+    return requestJson(`/api/im/drafts/${encodeURIComponent(draftId)}/send-reply`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmed }),
+    });
+  },
+
+  getA2aStatus(): Promise<{
+    enabled: boolean;
+    endpointsCount: number;
+    tasksCount: number;
+    needsReconcileCount: number;
+  }> {
+    return requestJson('/api/a2a/status');
+  },
+
+  listA2aEndpoints(): Promise<{ enabled: boolean; endpoints: A2aEndpointRecord[] }> {
+    return requestJson('/api/a2a/endpoints');
+  },
+
+  upsertA2aEndpoint(input: {
+    endpointId?: string;
+    name: string;
+    baseUrl: string;
+    agentCardUrl?: string;
+    authHeaderName?: string;
+    authToken?: string;
+    enabled?: boolean;
+  }): Promise<{ endpoint: A2aEndpointRecord }> {
+    return requestJson('/api/a2a/endpoints', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteA2aEndpoint(endpointId: string): Promise<{ deleted: boolean }> {
+    return requestJson(`/api/a2a/endpoints/${encodeURIComponent(endpointId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listA2aTasks(sessionId?: string): Promise<{ enabled: boolean; tasks: A2aTaskRecord[] }> {
+    const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    return requestJson(`/api/a2a/tasks${q}`);
+  },
+
+  dispatchA2aTask(input: {
+    endpointId: string;
+    sessionId: string;
+    contextId?: string;
+    prompt: string;
+  }): Promise<{ task: A2aTaskRecord; artifacts: A2aArtifactRecord[] }> {
+    return requestJson('/api/a2a/tasks', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listMcpAppResources(
+    serverId?: string,
+  ): Promise<{ enabled: boolean; resources: McpUiResource[]; instances: McpAppInstanceView[] }> {
+    const q = serverId ? `?serverId=${encodeURIComponent(serverId)}` : '';
+    return requestJson(`/api/mcp-apps/resources${q}`);
+  },
+
+  renderMcpApp(input: {
+    serverId: string;
+    resourceUri: string;
+    sessionId?: string;
+    clientSupportsIsolation?: boolean;
+    isolationAvailable?: boolean;
+  }): Promise<{ instance: McpAppInstanceView }> {
+    return requestJson('/api/mcp-apps/render', {
+      method: 'POST',
+      body: JSON.stringify(input),
     });
   },
 };
