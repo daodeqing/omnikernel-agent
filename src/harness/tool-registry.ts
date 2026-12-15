@@ -15,6 +15,8 @@ import type { Orchestrator } from '../genes/orchestrator.js';
 import type { ResearchEngine } from '../genes/research-engine.js';
 import type { SwarmCoordinator } from '../genes/swarm-coordinator.js';
 import type { LocalScheduler } from '../recipes/scheduler.js';
+import type { LivePilotBridge } from '../runtime/live-pilot-bridge.js';
+import type { PtyManager } from '../runtime/pty-manager.js';
 import { captureScreenshot } from '../runtime/screenshot.js';
 import type { GrillManager } from '../skills/grill-manager.js';
 import type { SkillRegistry } from '../skills/skill-registry.js';
@@ -249,6 +251,8 @@ export class ToolRegistry {
   private localScheduler?: LocalScheduler;
   private swarmCoordinator?: SwarmCoordinator;
   private browserManager?: ControlledBrowserManager;
+  private ptyManager?: PtyManager;
+  private livePilotBridge?: LivePilotBridge;
 
   setDocumentService(service: DocumentService): void {
     this.documentService = service;
@@ -284,6 +288,14 @@ export class ToolRegistry {
 
   setBrowserManager(manager: ControlledBrowserManager): void {
     this.browserManager = manager;
+  }
+
+  setPtyManager(manager: PtyManager): void {
+    this.ptyManager = manager;
+  }
+
+  setLivePilotBridge(bridge: LivePilotBridge): void {
+    this.livePilotBridge = bridge;
   }
 
   private registerBuiltinLazyTools(): void {
@@ -1990,6 +2002,264 @@ export class ToolRegistry {
           output: JSON.stringify(res),
           ...(res.awaitingApprovalId ? { approvalId: res.awaitingApprovalId } : {}),
         };
+      },
+    );
+
+    // Wave 5: Interactive PTY lazy tools (zero cold-start schema tokens)
+    this.registerLazyTool(
+      {
+        name: 'pty_create',
+        description: 'Start a reconnectable interactive PTY shell session.',
+        geneId: 'interactive_pty',
+        category: 'workflow',
+        keywords: ['pty', 'terminal', 'shell', 'repl', 'interactive'],
+        parameters: {
+          type: 'object',
+          properties: {
+            cwd: { type: 'string' },
+            cols: { type: 'number' },
+            rows: { type: 'number' },
+          },
+        },
+      },
+      async (args, ctx) => {
+        if (!this.ptyManager) {
+          return { toolCallId: '', name: 'pty_create', ok: false, output: '', error: 'PtyManager not attached' };
+        }
+        const sess = this.db.getSession(ctx.sessionId);
+        const pty = await this.ptyManager.createSession({
+          sessionId: ctx.sessionId,
+          spaceId: sess?.space_id ?? 'default-space',
+          actorId: ctx.actorId ?? 'local-master',
+          cwd: typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : ctx.workspaceDir,
+          cols: typeof args.cols === 'number' ? args.cols : undefined,
+          rows: typeof args.rows === 'number' ? args.rows : undefined,
+        });
+        return { toolCallId: '', name: 'pty_create', ok: true, output: JSON.stringify(pty) };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'pty_list',
+        description: 'List interactive PTY sessions and liveness/history-only status.',
+        geneId: 'interactive_pty',
+        category: 'workflow',
+        keywords: ['pty', 'terminal', 'list'],
+        parameters: { type: 'object', properties: {} },
+      },
+      async (_args, ctx) => {
+        if (!this.ptyManager) {
+          return { toolCallId: '', name: 'pty_list', ok: false, output: '', error: 'PtyManager not attached' };
+        }
+        const sessions = this.ptyManager.listSessions({ sessionId: ctx.sessionId });
+        return { toolCallId: '', name: 'pty_list', ok: true, output: JSON.stringify(sessions) };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'pty_exec',
+        description: 'Send a complete SafetyGuard-approved command to a live PTY (raw bytes denied).',
+        geneId: 'interactive_pty',
+        category: 'workflow',
+        keywords: ['pty', 'terminal', 'exec', 'command'],
+        parameters: {
+          type: 'object',
+          properties: {
+            ptyId: { type: 'string' },
+            command: { type: 'string' },
+          },
+          required: ['ptyId', 'command'],
+        },
+      },
+      async (args, ctx) => {
+        if (!this.ptyManager) {
+          return { toolCallId: '', name: 'pty_exec', ok: false, output: '', error: 'PtyManager not attached' };
+        }
+        const res = await this.ptyManager.sendAgentCommand({
+          ptyId: String(args.ptyId ?? ''),
+          command: String(args.command ?? ''),
+          actorId: ctx.actorId ?? 'local-master',
+          permissionMode: ctx.permissionMode,
+          workspaceDir: ctx.workspaceDir,
+          waitForApproval: true,
+        });
+        return {
+          toolCallId: '',
+          name: 'pty_exec',
+          ok: res.ok,
+          blocked: res.blocked,
+          output: JSON.stringify(res),
+          ...(res.approvalId ? { approvalId: res.approvalId } : {}),
+          ...(res.reason && !res.ok ? { error: res.reason } : {}),
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'pty_read',
+        description: 'Read buffered output chunks from a PTY session by sequence number.',
+        geneId: 'interactive_pty',
+        category: 'workflow',
+        keywords: ['pty', 'terminal', 'read', 'reconnect', 'output'],
+        parameters: {
+          type: 'object',
+          properties: {
+            ptyId: { type: 'string' },
+            afterSeq: { type: 'number' },
+          },
+          required: ['ptyId'],
+        },
+      },
+      async (args) => {
+        if (!this.ptyManager) {
+          return { toolCallId: '', name: 'pty_read', ok: false, output: '', error: 'PtyManager not attached' };
+        }
+        const res = this.ptyManager.reconnect(
+          String(args.ptyId ?? ''),
+          typeof args.afterSeq === 'number' ? args.afterSeq : 0,
+        );
+        return { toolCallId: '', name: 'pty_read', ok: true, output: JSON.stringify(res) };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'pty_close',
+        description: 'Close and terminate an interactive PTY session.',
+        geneId: 'interactive_pty',
+        category: 'workflow',
+        keywords: ['pty', 'terminal', 'close', 'kill'],
+        parameters: {
+          type: 'object',
+          properties: { ptyId: { type: 'string' } },
+          required: ['ptyId'],
+        },
+      },
+      async (args) => {
+        if (!this.ptyManager) {
+          return { toolCallId: '', name: 'pty_close', ok: false, output: '', error: 'PtyManager not attached' };
+        }
+        const pty = await this.ptyManager.closeSession(String(args.ptyId ?? ''));
+        return { toolCallId: '', name: 'pty_close', ok: true, output: JSON.stringify(pty) };
+      },
+    );
+
+    // Wave 5: LivePilot Sidecar lazy tools (default disabled gene, 0 cold-start tokens)
+    this.registerLazyTool(
+      {
+        name: 'live_pilot_probe',
+        description: 'Probe OS desktop accessibility, screen capture, and isolated virtual desktop capabilities.',
+        geneId: 'live_pilot',
+        category: 'visual',
+        keywords: ['desktop', 'livepilot', 'uia', 'wayland', 'accessibility', 'screen'],
+        parameters: { type: 'object', properties: {} },
+      },
+      async () => {
+        if (!this.livePilotBridge) {
+          return { toolCallId: '', name: 'live_pilot_probe', ok: false, output: '', error: 'LivePilotBridge not attached' };
+        }
+        return {
+          toolCallId: '',
+          name: 'live_pilot_probe',
+          ok: true,
+          output: JSON.stringify(this.livePilotBridge.probeCapabilities()),
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'live_pilot_start',
+        description: 'Start a window-locked LivePilot session (native or isolated virtual desktop).',
+        geneId: 'live_pilot',
+        category: 'visual',
+        keywords: ['desktop', 'livepilot', 'start', 'virtual'],
+        parameters: {
+          type: 'object',
+          properties: {
+            lockedWindowId: { type: 'string' },
+            lockedWindowTitle: { type: 'string' },
+            desktopTarget: { type: 'string', enum: ['native', 'isolated_virtual_desktop'] },
+          },
+        },
+      },
+      async (args, ctx) => {
+        if (!this.livePilotBridge) {
+          return { toolCallId: '', name: 'live_pilot_start', ok: false, output: '', error: 'LivePilotBridge not attached' };
+        }
+        const sess = this.db.getSession(ctx.sessionId);
+        const pilot = this.livePilotBridge.startSession({
+          sessionId: ctx.sessionId,
+          spaceId: sess?.space_id ?? 'default-space',
+          actorId: ctx.actorId ?? 'local-master',
+          lockedWindowId: typeof args.lockedWindowId === 'string' ? args.lockedWindowId : undefined,
+          lockedWindowTitle: typeof args.lockedWindowTitle === 'string' ? args.lockedWindowTitle : undefined,
+          desktopTarget:
+            args.desktopTarget === 'isolated_virtual_desktop'
+              ? 'isolated_virtual_desktop'
+              : 'native',
+        });
+        return { toolCallId: '', name: 'live_pilot_start', ok: true, output: JSON.stringify(pilot) };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'live_pilot_stream_dsl',
+        description: 'Stream element-ref desktop DSL actions (blind coordinates and auto-send forbidden).',
+        geneId: 'live_pilot',
+        category: 'visual',
+        keywords: ['desktop', 'livepilot', 'dsl', 'stream'],
+        parameters: {
+          type: 'object',
+          properties: {
+            pilotSessionId: { type: 'string' },
+            dslText: { type: 'string' },
+          },
+          required: ['pilotSessionId', 'dslText'],
+        },
+      },
+      async (args) => {
+        if (!this.livePilotBridge) {
+          return { toolCallId: '', name: 'live_pilot_stream_dsl', ok: false, output: '', error: 'LivePilotBridge not attached' };
+        }
+        const res = await this.livePilotBridge.streamDslActions({
+          pilotSessionId: String(args.pilotSessionId ?? ''),
+          dslText: String(args.dslText ?? ''),
+          waitForApproval: false,
+        });
+        return {
+          toolCallId: '',
+          name: 'live_pilot_stream_dsl',
+          ok: res.ok,
+          output: JSON.stringify(res),
+          ...(res.awaitingApprovalId ? { approvalId: res.awaitingApprovalId } : {}),
+        };
+      },
+    );
+
+    this.registerLazyTool(
+      {
+        name: 'live_pilot_stop',
+        description: 'Stop a LivePilot desktop session.',
+        geneId: 'live_pilot',
+        category: 'visual',
+        keywords: ['desktop', 'livepilot', 'stop'],
+        parameters: {
+          type: 'object',
+          properties: { pilotSessionId: { type: 'string' } },
+          required: ['pilotSessionId'],
+        },
+      },
+      async (args) => {
+        if (!this.livePilotBridge) {
+          return { toolCallId: '', name: 'live_pilot_stop', ok: false, output: '', error: 'LivePilotBridge not attached' };
+        }
+        const pilot = this.livePilotBridge.stopSession(String(args.pilotSessionId ?? ''));
+        return { toolCallId: '', name: 'live_pilot_stop', ok: true, output: JSON.stringify(pilot) };
       },
     );
   }

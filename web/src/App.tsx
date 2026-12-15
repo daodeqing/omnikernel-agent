@@ -277,6 +277,12 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         },
       },
       {
+        id: 'open-pty-terminal',
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Interactive Terminal (PTY)' : '交互式终端 (PTY)',
+        run: () => handleAutoOpenInspector('terminal'),
+      },
+      {
         id: 'open-grill-interview',
         group: t.palette.groupTools,
         label: locale === 'en' ? 'Decision Interview (/grill-me)' : '发起决策访谈 (/grill-me)',
@@ -1025,6 +1031,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   onChangeModel={onChangeModel}
                   piiRedaction={boot.settings.piiRedaction}
                   onTogglePii={onTogglePii}
+                  voiceInputEnabled={Boolean(
+                    boot.genes.find((g) => g.id === 'voice_input')?.enabled,
+                  )}
                   queuedItems={stream.queuedItems}
                   onCancelQueued={async (itemId) => {
                     await api.cancelQueued(boot.activeSessionId, itemId);
@@ -1166,7 +1175,13 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
       <EcosystemPanel
         open={ecosystemOpen}
+        activeSessionId={boot.activeSessionId}
         activeSpacePath={boot.activeSession?.worktree_path || boot.activeSpace?.workspace_path}
+        livePilotEnabled={Boolean(boot.genes.find((g) => g.id === 'live_pilot')?.enabled)}
+        onEnableLivePilot={async () => {
+          await api.patchGene('live_pilot', { enabled: true });
+          await boot.refreshBootstrap();
+        }}
         onInsertPrompt={(text) => {
           stream.handleComposerChange(
             stream.composerText ? `${stream.composerText}\n${text}` : text,

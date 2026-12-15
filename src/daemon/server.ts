@@ -24,10 +24,13 @@ import { RoleRequestService } from '../providers/role-request-service.js';
 import { RecipeEngine } from '../recipes/recipe-engine.js';
 import { LocalScheduler } from '../recipes/scheduler.js';
 import { HookManager } from '../runtime/hook-manager.js';
+import { LivePilotBridge } from '../runtime/live-pilot-bridge.js';
 import { OmarchyThemeWatcher } from '../runtime/omarchy-theme.js';
 import { PiiRedactor } from '../runtime/pii-redactor.js';
+import { PtyManager } from '../runtime/pty-manager.js';
 import { SafetyGuard } from '../runtime/safety-guard.js';
 import { ScriptSandbox } from '../runtime/script-sandbox.js';
+import { VoiceInputAdapter } from '../runtime/voice-adapter.js';
 import { WorktreeManager } from '../runtime/worktree-manager.js';
 import { GrillManager } from '../skills/grill-manager.js';
 import { SkillRegistry } from '../skills/skill-registry.js';
@@ -68,6 +71,7 @@ import { handleSandboxRoute, handleSnapshotRoute, handleStaticUi } from './route
 import { handleSessionRoutes } from './routes/sessions.js';
 import { handleWave3Routes } from './routes/wave3.js';
 import { handleWave4Routes } from './routes/wave4.js';
+import { handleWave5Routes } from './routes/wave5.js';
 import { StreamBuffer } from './stream-buffer.js';
 import crypto from 'node:crypto';
 
@@ -396,6 +400,26 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     emitEvent,
     resolveWorkspaceDir,
   });
+  const ptyManager = new PtyManager({
+    db,
+    safetyGuard,
+    emitEvent,
+  });
+  const livePilotBridge = new LivePilotBridge({
+    db,
+    geneCatalog,
+    safetyGuard,
+    piiRedactor,
+    roleRequestService,
+    emitEvent,
+  });
+  const voiceAdapter = new VoiceInputAdapter({
+    db,
+    geneCatalog,
+    gatewayPool,
+    dataDir: config.dataDir,
+    emitEvent,
+  });
 
   recipeEngine.setBrowserInspector(async (inspectInput) => {
     if (!geneCatalog.isEnabled('controlled_browser')) {
@@ -449,6 +473,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   toolRegistry.setLocalScheduler(localScheduler);
   toolRegistry.setSwarmCoordinator(swarmCoordinator);
   toolRegistry.setBrowserManager(browserManager);
+  toolRegistry.setPtyManager(ptyManager);
+  toolRegistry.setLivePilotBridge(livePilotBridge);
 
   agentLoop.setHookManager(hookManager);
   agentLoop.setExtensionHooks(extensionManager);
@@ -652,6 +678,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     localScheduler,
     swarmCoordinator,
     browserManager,
+    ptyManager,
+    livePilotBridge,
+    voiceAdapter,
     emitEvent,
     resolveWorkspaceDir,
     getAppSettings,
@@ -694,6 +723,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (await handleAttachmentRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave3Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave4Routes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleWave5Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleSessionRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleGatewayRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleAutomationRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
@@ -1084,6 +1114,17 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     localScheduler.stop();
     await swarmCoordinator.stopAll().catch(() => {});
     await browserManager.shutdownAll().catch(() => {});
+    await ptyManager.shutdownAll().catch(() => {});
+    try {
+      livePilotBridge.stopAll();
+    } catch {
+      // ignore
+    }
+    try {
+      voiceAdapter.stopAll();
+    } catch {
+      // ignore
+    }
     await mcpClient.shutdownAll().catch(() => {});
     await acpManager.stopAll().catch(() => {});
     await lspManager.sleep().catch(() => {});
@@ -1165,6 +1206,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     localScheduler,
     swarmCoordinator,
     browserManager,
+    ptyManager,
+    livePilotBridge,
+    voiceAdapter,
     start,
     stop,
   };

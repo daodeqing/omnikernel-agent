@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   BookOpen,
@@ -11,6 +11,7 @@ import {
   FileCode,
   FileJson,
   Globe,
+  Monitor,
   Moon,
   PlugZap,
   Plus,
@@ -35,14 +36,19 @@ import type {
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
+const LazyLivePilotPanel = lazy(() => import('./LivePilotPanel'));
+
 export interface EcosystemPanelProps {
   open: boolean;
+  activeSessionId?: string;
   activeSpacePath?: string;
+  livePilotEnabled?: boolean;
+  onEnableLivePilot?: () => Promise<void>;
   onInsertPrompt: (text: string) => void;
   onClose: () => void;
 }
 
-type EcoTab = 'mcp' | 'acp' | 'lsp' | 'rag';
+type EcoTab = 'mcp' | 'acp' | 'lsp' | 'rag' | 'livepilot';
 
 interface McpPresetTemplate {
   id: string;
@@ -110,7 +116,10 @@ function getChunkCitation(chunk: RagChunk): string {
 
 export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
   open,
+  activeSessionId = 'default-session',
   activeSpacePath = '',
+  livePilotEnabled = false,
+  onEnableLivePilot,
   onInsertPrompt,
   onClose,
 }) => {
@@ -636,6 +645,19 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             >
               {ragDormant ? '0 MB' : `${ragStatus.chunksCount}`}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab('livepilot')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer transition-colors ${
+              tab === 'livepilot'
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <span>{locale === 'en' ? 'Desktop Sidecar' : '桌面操控'}</span>
           </button>
         </div>
 
@@ -1379,6 +1401,22 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {tab === 'livepilot' && (
+            <Suspense
+              fallback={
+                <div className="py-6 text-center text-xs text-[var(--fg-muted)]">
+                  {locale === 'en' ? 'Loading desktop sidecar...' : '正在加载桌面操控面板...'}
+                </div>
+              }
+            >
+              <LazyLivePilotPanel
+                sessionId={activeSessionId}
+                enabled={livePilotEnabled}
+                onEnableGene={onEnableLivePilot}
+              />
+            </Suspense>
           )}
         </div>
       </div>

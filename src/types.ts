@@ -319,6 +319,15 @@ export type StreamEventType =
   | 'browser.dsl.step'
   | 'browser.takeover'
   | 'browser.emergency_stopped'
+  | 'pty.output'
+  | 'pty.updated'
+  | 'pty.takeover'
+  | 'pty.exited'
+  | 'live_pilot.updated'
+  | 'live_pilot.dsl.step'
+  | 'live_pilot.takeover'
+  | 'live_pilot.emergency_stopped'
+  | 'voice.updated'
   | 'metrics.tokens'
   | 'queue.updated'
   | 'theme.omarchy_updated'
@@ -1905,3 +1914,203 @@ export interface BrowserSessionView {
   createdAt: number;
   updatedAt: number;
 }
+
+// --- Wave 5: Reconnectable Interactive PTY, LivePilot Desktop Sidecar & Pluggable Voice Input ---
+
+export type PtyBackendKind = 'rust_portable_pty' | 'python_pty_helper' | 'controlled_pipe';
+export type PtySessionStatus = 'alive' | 'exited' | 'history_only';
+export type PtyChunkDirection = 'output' | 'input' | 'system';
+
+export interface PtySessionRecord {
+  pty_id: string;
+  session_id: string;
+  space_id: string;
+  actor_id: string;
+  cwd: string;
+  shell: string;
+  cols: number;
+  rows: number;
+  backend: PtyBackendKind;
+  status: PtySessionStatus;
+  exit_code: number | null;
+  daemon_instance_id: string;
+  human_takeover: number;
+  takeover_reason: string | null;
+  password_prompt_active: number;
+  last_seq: number;
+  created_at: number;
+  updated_at: number;
+  closed_at: number | null;
+}
+
+export interface PtyChunkRecord {
+  id: number;
+  pty_id: string;
+  seq: number;
+  direction: PtyChunkDirection;
+  text: string;
+  redacted: number;
+  created_at: number;
+}
+
+export interface PtySessionView {
+  ptyId: string;
+  sessionId: string;
+  spaceId: string;
+  cwd: string;
+  shell: string;
+  cols: number;
+  rows: number;
+  backend: PtyBackendKind;
+  status: PtySessionStatus;
+  processAlive: boolean;
+  historyOnly: boolean;
+  daemonRestarted: boolean;
+  exitCode: number | null;
+  humanTakeover: boolean;
+  takeoverReason: string | null;
+  passwordPromptActive: boolean;
+  queuedAgentInputCount: number;
+  lastSeq: number;
+  createdAt: number;
+  updatedAt: number;
+  closedAt: number | null;
+}
+
+export interface PtyReconnectResult {
+  session: PtySessionView;
+  chunks: PtyChunkRecord[];
+  replayed: true;
+  wroteToPty: false;
+  processAlive: boolean;
+  historyOnly: boolean;
+  daemonRestarted: boolean;
+  lastSeq: number;
+}
+
+export type LivePilotDisplayServer =
+  | 'windows_uia'
+  | 'macos_cocoa'
+  | 'wayland'
+  | 'x11'
+  | 'headless';
+
+export type LivePilotEffectiveMode =
+  | 'full_native'
+  | 'observe_only'
+  | 'isolated_virtual_desktop'
+  | 'capability_unavailable';
+
+export type LivePilotSessionState =
+  | 'ready'
+  | 'observe_only'
+  | 'running_dsl'
+  | 'human_takeover'
+  | 'paused_focus_lost'
+  | 'paused_screen_locked'
+  | 'paused_password_field'
+  | 'awaiting_approval'
+  | 'emergency_stopped'
+  | 'stopped';
+
+export interface LivePilotCapabilities {
+  platform: 'win32' | 'darwin' | 'linux' | 'other';
+  displayServer: LivePilotDisplayServer;
+  nativeObserveAvailable: boolean;
+  nativeInputAvailable: boolean;
+  permissions: {
+    accessibility: 'granted' | 'denied' | 'unavailable';
+    screenRecording: 'granted' | 'denied' | 'unavailable';
+    portalScreenCast?: 'available' | 'unavailable';
+    portalRemoteDesktop?: 'available' | 'unavailable';
+    uia?: 'available' | 'unavailable';
+  };
+  effectiveMode: LivePilotEffectiveMode;
+  isolatedVirtualDesktop: {
+    available: boolean;
+    adapterId: string | null;
+    label: string;
+  };
+  blindCoordinateClickingAllowed: false;
+  sidecarConnected: boolean;
+  reason: string;
+}
+
+export interface LivePilotAuditRecord {
+  audit_id: string;
+  pilot_session_id: string;
+  session_id: string;
+  space_id: string;
+  action_raw: string;
+  safety_class: string;
+  status: string;
+  approval_id: string | null;
+  desktop_mode: string;
+  window_id: string | null;
+  before_summary_redacted: string;
+  after_summary_redacted: string;
+  pii_redacted_count: number;
+  model_role: string | null;
+  model_id: string | null;
+  cost_micro_usd: number;
+  created_at: number;
+}
+
+export interface LivePilotSessionView {
+  pilotSessionId: string;
+  sessionId: string;
+  spaceId: string;
+  state: LivePilotSessionState;
+  effectiveMode: LivePilotEffectiveMode;
+  desktopTarget: 'native' | 'isolated_virtual_desktop';
+  desktopAdapterId: string | null;
+  isIsolatedVirtualDesktop: boolean;
+  lockedWindowId: string;
+  lockedWindowTitle: string;
+  activeWindowId: string;
+  windowFocused: boolean;
+  screenLocked: boolean;
+  passwordFieldFocused: boolean;
+  canObserve: boolean;
+  canInput: boolean;
+  blindCoordinateClickingAllowed: false;
+  countdownAutoSendAllowed: false;
+  queuedActionCount: number;
+  takeoverCount: number;
+  clearedQueueTotal: number;
+  screenshotsCaptured: number;
+  screenshotsSuppressed: number;
+  screenshotsDuringBlockedState: number;
+  highRiskAttemptCount: number;
+  highRiskExecutedCount: number;
+  pendingApprovalId: string | null;
+  degradedReason: string | null;
+  capabilities: LivePilotCapabilities;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type VoiceProviderMode = 'web_speech' | 'whisper_cpp' | 'openai_stt';
+
+export interface VoiceInputConfig {
+  provider: VoiceProviderMode;
+  language: string;
+  whisperBinaryPath: string;
+  whisperModelPath: string;
+  sttGatewayId: string;
+  sttModelId: string;
+  autoSend: false;
+}
+
+export interface VoiceInputStatus {
+  enabled: boolean;
+  config: VoiceInputConfig;
+  adapters: {
+    webSpeech: { supportedInBrowser: true; zeroCost: true };
+    whisperCpp: { available: boolean; binaryPath: string | null; modelConfigured: boolean };
+    openaiStt: { configured: boolean; gatewayId: string | null; modelId: string };
+  };
+  activeSessions: number;
+  residualAudioFiles: number;
+}
+

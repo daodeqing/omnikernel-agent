@@ -26,6 +26,7 @@ import type {
   DurableStepStatus,
   GrillSessionRecord,
   GrillSessionStatus,
+  LivePilotAuditRecord,
   MemoryRecord,
   MemoryScope,
   MemorySourceType,
@@ -33,6 +34,11 @@ import type {
   MessageAttachmentRecord,
   ModelRole,
   PermissionMode,
+  PtyBackendKind,
+  PtyChunkDirection,
+  PtyChunkRecord,
+  PtySessionRecord,
+  PtySessionStatus,
   ResearchRunRecord,
   ResearchRunStatus,
   ScheduleExecutionRecord,
@@ -1024,6 +1030,67 @@ export class OmniDatabase {
           created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_browser_evidence_sess ON browser_evidence(browser_session_id, created_at DESC);
+      `);
+    });
+
+    // Migration 6 (Wave 5): Reconnectable PTY sessions/chunks & LivePilot redacted audit log
+    runMigration(6, 'wave5_pty_livepilot_voice', () => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS pty_sessions (
+          pty_id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          actor_id TEXT NOT NULL DEFAULT 'local-master',
+          cwd TEXT NOT NULL,
+          shell TEXT NOT NULL,
+          cols INTEGER NOT NULL DEFAULT 80,
+          rows INTEGER NOT NULL DEFAULT 24,
+          backend TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'alive',
+          exit_code INTEGER,
+          daemon_instance_id TEXT NOT NULL,
+          human_takeover INTEGER NOT NULL DEFAULT 0,
+          takeover_reason TEXT,
+          password_prompt_active INTEGER NOT NULL DEFAULT 0,
+          last_seq INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          closed_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_pty_sessions_sess ON pty_sessions(session_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS pty_chunks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          pty_id TEXT NOT NULL REFERENCES pty_sessions(pty_id) ON DELETE CASCADE,
+          seq INTEGER NOT NULL,
+          direction TEXT NOT NULL DEFAULT 'output',
+          text TEXT NOT NULL,
+          redacted INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          UNIQUE(pty_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_pty_chunks_pty_seq ON pty_chunks(pty_id, seq ASC);
+
+        CREATE TABLE IF NOT EXISTS live_pilot_audit (
+          audit_id TEXT PRIMARY KEY,
+          pilot_session_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          action_raw TEXT NOT NULL,
+          safety_class TEXT NOT NULL,
+          status TEXT NOT NULL,
+          approval_id TEXT,
+          desktop_mode TEXT NOT NULL,
+          window_id TEXT,
+          before_summary_redacted TEXT NOT NULL,
+          after_summary_redacted TEXT NOT NULL,
+          pii_redacted_count INTEGER NOT NULL DEFAULT 0,
+          model_role TEXT,
+          model_id TEXT,
+          cost_micro_usd INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_live_pilot_audit_sess ON live_pilot_audit(pilot_session_id, created_at DESC);
       `);
     });
   }
@@ -4691,6 +4758,265 @@ export class OmniDatabase {
       screenshot_path: asNullableString(row.screenshot_path),
       screenshot_suppressed: asNumber(row.screenshot_suppressed, 0),
       suppression_reason: asNullableString(row.suppression_reason),
+      created_at: asNumber(row.created_at),
+    }));
+  }
+
+  // --- Wave 5: PTY Sessions, Chunks & LivePilot Audit ---
+
+  private mapPtySessionRow(row: SqlRow): PtySessionRecord {
+    return {
+      pty_id: asString(row.pty_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      actor_id: asString(row.actor_id, 'local-master'),
+      cwd: asString(row.cwd),
+      shell: asString(row.shell),
+      cols: asNumber(row.cols, 80),
+      rows: asNumber(row.rows, 24),
+      backend: asString(row.backend, 'python_pty_helper') as PtyBackendKind,
+      status: asString(row.status, 'alive') as PtySessionStatus,
+      exit_code: row.exit_code === null || row.exit_code === undefined ? null : asNumber(row.exit_code),
+      daemon_instance_id: asString(row.daemon_instance_id),
+      human_takeover: asNumber(row.human_takeover, 0),
+      takeover_reason: asNullableString(row.takeover_reason),
+      password_prompt_active: asNumber(row.password_prompt_active, 0),
+      last_seq: asNumber(row.last_seq, 0),
+      created_at: asNumber(row.created_at),
+      updated_at: asNumber(row.updated_at),
+      closed_at: row.closed_at === null || row.closed_at === undefined ? null : asNumber(row.closed_at),
+    };
+  }
+
+  insertPtySession(rec: PtySessionRecord): PtySessionRecord {
+    this.db
+      .prepare(
+        `INSERT INTO pty_sessions (
+           pty_id, session_id, space_id, actor_id, cwd, shell, cols, rows, backend,
+           status, exit_code, daemon_instance_id, human_takeover, takeover_reason,
+           password_prompt_active, last_seq, created_at, updated_at, closed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        rec.pty_id,
+        rec.session_id,
+        rec.space_id,
+        rec.actor_id,
+        rec.cwd,
+        rec.shell,
+        rec.cols,
+        rec.rows,
+        rec.backend,
+        rec.status,
+        rec.exit_code,
+        rec.daemon_instance_id,
+        rec.human_takeover,
+        rec.takeover_reason,
+        rec.password_prompt_active,
+        rec.last_seq,
+        rec.created_at,
+        rec.updated_at,
+        rec.closed_at,
+      );
+    return rec;
+  }
+
+  getPtySession(ptyId: string): PtySessionRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM pty_sessions WHERE pty_id = ?')
+      .get(ptyId) as SqlRow | undefined;
+    return row ? this.mapPtySessionRow(row) : undefined;
+  }
+
+  listPtySessions(filter: { sessionId?: string; spaceId?: string; limit?: number } = {}): PtySessionRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.sessionId) {
+      clauses.push('session_id = ?');
+      params.push(filter.sessionId);
+    }
+    if (filter.spaceId) {
+      clauses.push('space_id = ?');
+      params.push(filter.spaceId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.min(Math.max(Math.floor(filter.limit ?? 50), 1), 200);
+    params.push(limit);
+    const rows = this.db
+      .prepare(`SELECT * FROM pty_sessions ${where} ORDER BY updated_at DESC LIMIT ?`)
+      .all(...params) as SqlRow[];
+    return rows.map((r) => this.mapPtySessionRow(r));
+  }
+
+  updatePtySession(
+    ptyId: string,
+    patch: Partial<
+      Pick<
+        PtySessionRecord,
+        | 'cols'
+        | 'rows'
+        | 'status'
+        | 'exit_code'
+        | 'human_takeover'
+        | 'takeover_reason'
+        | 'password_prompt_active'
+        | 'last_seq'
+        | 'closed_at'
+      >
+    >,
+  ): PtySessionRecord | undefined {
+    const existing = this.getPtySession(ptyId);
+    if (!existing) return undefined;
+    const next: PtySessionRecord = {
+      ...existing,
+      ...patch,
+      updated_at: Date.now(),
+    };
+    this.db
+      .prepare(
+        `UPDATE pty_sessions
+           SET cols = ?, rows = ?, status = ?, exit_code = ?, human_takeover = ?,
+               takeover_reason = ?, password_prompt_active = ?, last_seq = ?,
+               updated_at = ?, closed_at = ?
+         WHERE pty_id = ?`,
+      )
+      .run(
+        next.cols,
+        next.rows,
+        next.status,
+        next.exit_code,
+        next.human_takeover,
+        next.takeover_reason,
+        next.password_prompt_active,
+        next.last_seq,
+        next.updated_at,
+        next.closed_at,
+        ptyId,
+      );
+    return next;
+  }
+
+  markStalePtySessionsHistoryOnly(currentDaemonInstanceId: string): number {
+    const now = Date.now();
+    const res = this.db
+      .prepare(
+        `UPDATE pty_sessions
+           SET status = 'history_only', updated_at = ?, closed_at = COALESCE(closed_at, ?)
+         WHERE status = 'alive' AND daemon_instance_id != ?`,
+      )
+      .run(now, now, currentDaemonInstanceId);
+    return Number(res.changes ?? 0);
+  }
+
+  appendPtyChunk(input: {
+    ptyId: string;
+    direction: PtyChunkDirection;
+    text: string;
+    redacted?: boolean;
+  }): PtyChunkRecord {
+    const now = Date.now();
+    const rec = this.getPtySession(input.ptyId);
+    const nextSeq = (rec?.last_seq ?? 0) + 1;
+    const redacted = input.redacted ? 1 : 0;
+    const info = this.db
+      .prepare(
+        `INSERT INTO pty_chunks (pty_id, seq, direction, text, redacted, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(input.ptyId, nextSeq, input.direction, input.text, redacted, now);
+    this.db
+      .prepare('UPDATE pty_sessions SET last_seq = ?, updated_at = ? WHERE pty_id = ?')
+      .run(nextSeq, now, input.ptyId);
+    return {
+      id: Number(info.lastInsertRowid ?? 0),
+      pty_id: input.ptyId,
+      seq: nextSeq,
+      direction: input.direction,
+      text: input.text,
+      redacted,
+      created_at: now,
+    };
+  }
+
+  listPtyChunks(ptyId: string, afterSeq = 0, limit = 500): PtyChunkRecord[] {
+    const capped = Math.min(Math.max(Math.floor(limit), 1), 2000);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM pty_chunks WHERE pty_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+      )
+      .all(ptyId, Math.max(0, Math.floor(afterSeq)), capped) as SqlRow[];
+    return rows.map((row) => ({
+      id: asNumber(row.id),
+      pty_id: asString(row.pty_id),
+      seq: asNumber(row.seq),
+      direction: asString(row.direction, 'output') as PtyChunkDirection,
+      text: asString(row.text),
+      redacted: asNumber(row.redacted, 0),
+      created_at: asNumber(row.created_at),
+    }));
+  }
+
+  insertLivePilotAudit(input: Omit<LivePilotAuditRecord, 'audit_id' | 'created_at'>): LivePilotAuditRecord {
+    const rec: LivePilotAuditRecord = {
+      audit_id: `lpa_${crypto.randomBytes(6).toString('hex')}`,
+      ...input,
+      created_at: Date.now(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO live_pilot_audit (
+           audit_id, pilot_session_id, session_id, space_id, action_raw, safety_class,
+           status, approval_id, desktop_mode, window_id, before_summary_redacted,
+           after_summary_redacted, pii_redacted_count, model_role, model_id,
+           cost_micro_usd, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        rec.audit_id,
+        rec.pilot_session_id,
+        rec.session_id,
+        rec.space_id,
+        rec.action_raw,
+        rec.safety_class,
+        rec.status,
+        rec.approval_id,
+        rec.desktop_mode,
+        rec.window_id,
+        rec.before_summary_redacted,
+        rec.after_summary_redacted,
+        rec.pii_redacted_count,
+        rec.model_role,
+        rec.model_id,
+        rec.cost_micro_usd,
+        rec.created_at,
+      );
+    return rec;
+  }
+
+  listLivePilotAudit(pilotSessionId: string, limit = 100): LivePilotAuditRecord[] {
+    const capped = Math.min(Math.max(Math.floor(limit), 1), 500);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM live_pilot_audit WHERE pilot_session_id = ? ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(pilotSessionId, capped) as SqlRow[];
+    return rows.map((row) => ({
+      audit_id: asString(row.audit_id),
+      pilot_session_id: asString(row.pilot_session_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      action_raw: asString(row.action_raw),
+      safety_class: asString(row.safety_class),
+      status: asString(row.status),
+      approval_id: asNullableString(row.approval_id),
+      desktop_mode: asString(row.desktop_mode),
+      window_id: asNullableString(row.window_id),
+      before_summary_redacted: asString(row.before_summary_redacted),
+      after_summary_redacted: asString(row.after_summary_redacted),
+      pii_redacted_count: asNumber(row.pii_redacted_count, 0),
+      model_role: asNullableString(row.model_role),
+      model_id: asNullableString(row.model_id),
+      cost_micro_usd: asNumber(row.cost_micro_usd, 0),
       created_at: asNumber(row.created_at),
     }));
   }
