@@ -95,7 +95,15 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     }
   }, []);
 
+  const sessionApprovals = useMemo(
+    () => boot.approvals.filter((a) => a.session_id === boot.activeSessionId),
+    [boot.approvals, boot.activeSessionId],
+  );
+
+  const pendingRetryId = sessionApprovals.find((a) => a.status === 'pending' && a.action === 'repeat_tool')?.id;
+
   const stream = useSessionStream({
+    pendingRetryId,
     activeSessionId: boot.activeSessionId,
     activeSession: boot.activeSession,
     activeSpaceId: boot.activeSpace?.id ?? boot.activeSpaceId,
@@ -148,12 +156,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     }
   }, [boot, strictHonesty]);
 
-  const sessionApprovals = useMemo(
-    () => boot.approvals.filter((a) => a.session_id === boot.activeSessionId),
-    [boot.approvals, boot.activeSessionId],
-  );
-
-  const pendingRetryId = sessionApprovals.find((a) => a.status === 'pending' && a.action === 'repeat_tool')?.id;
   useEffect(() => {
     if (pendingRetryId && uiMode === 'visual') setVisualRailOpen(true);
   }, [pendingRetryId, uiMode]);

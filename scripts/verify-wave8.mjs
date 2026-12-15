@@ -499,6 +499,9 @@ async function main() {
     };
     await checkPaused(2);
     await capture('approval-600');
+    await page.reload({ waitUntil: 'networkidle' });
+    await banner.filter({ hasText: '第 3 次' }).waitFor();
+    await checkPaused(2);
     assert.deepEqual(ids, interactive.slice(0, 2).map((c) => c.id));
     await allow.click();
     await banner.filter({ hasText: '第 4 次' }).waitFor();
@@ -530,9 +533,17 @@ async function main() {
     await page.locator('aside:has([data-testid=message-composer]) button[aria-label=关闭]').click();
     await input.waitFor({ state: 'hidden' });
     replies.push(batch(3));
-    await send('approval while the canvas sidebar is closed');
+    const remoteQuestion = 'approval while the canvas sidebar is closed';
+    await send(remoteQuestion);
     await banner.filter({ hasText: '第 3 次' }).waitFor();
     await input.waitFor();
+    const initiatingMessage = page.locator('aside [data-branch-message]').filter({ hasText: remoteQuestion });
+    await initiatingMessage.waitFor();
+    await until(async () => initiatingMessage.evaluate((el) => {
+      const row = el.getBoundingClientRect();
+      const viewport = el.parentElement.getBoundingClientRect();
+      return row.top >= viewport.top && row.bottom <= viewport.bottom;
+    }), 'Show the initiating question, even if another client started the turn');
     const decisions = await Promise.all([allow.boundingBox(), reject.boundingBox()]);
     assert.ok(decisions.every((box) => box && box.x >= 0 && box.x + box.width <= 320 && box.y + box.height <= 760));
     assert.equal(decisions[0].y, decisions[1].y, 'Keep both decisions together inside the narrow canvas rail');

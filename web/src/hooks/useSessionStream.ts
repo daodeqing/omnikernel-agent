@@ -92,6 +92,7 @@ export function computeAncestryChain(
 }
 
 export interface UseSessionStreamOptions {
+  pendingRetryId?: string;
   activeSessionId: string;
   activeSession?: SessionInboxItem;
   activeSpaceId: string;
@@ -216,7 +217,25 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     thinking: '',
     tools: [],
   };
-  const isRunning = sessionLive.running || activeSession?.status === 'running';
+  const isRunning = sessionLive.running || activeSession?.status === 'running' || Boolean(opts.pendingRetryId);
+
+  // Another client may have started this turn. Show the current prompt and
+  // completed calls while paused, without resetting drafts or moving the inspector.
+  useEffect(() => {
+    if (!activeSessionId || !opts.pendingRetryId || !bootstrapReady) return;
+    let cancelled = false;
+    void api.getSessionTree(activeSessionId).then((tree) => {
+      if (cancelled || activeSessionRef.current !== activeSessionId) return;
+      setNodes(tree.nodes);
+      setActiveLeafId(tree.activeLeafId);
+      setSessionCitations(tree.citations ?? []);
+    }).catch((err) => {
+      if (!cancelled && !(err instanceof ApiAuthError)) {
+        callbacksRef.current.onSetError(err instanceof Error ? err.message : String(err));
+      }
+    });
+    return () => { cancelled = true; };
+  }, [activeSessionId, opts.pendingRetryId, bootstrapReady]);
 
   const sessionTokens = useMemo(() => {
     let promptTokens = 0;
