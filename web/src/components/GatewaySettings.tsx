@@ -397,10 +397,10 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         '已有接口使用此地址和密钥。需要切换时，请选 Responses 并重新输入代理密钥。')
       : (locale === 'en' ? 'Check the local URL and enter a client key, then probe models. Nothing was sent.' :
         '核对地址，填写 ECPA 客户端密钥，再点“获取模型”。'));
-    requestAnimationFrame(() => {
-      const row = document.querySelector<HTMLElement>('[data-gateway="' + CSS.escape(id) + '"]');
-      row?.querySelector<HTMLElement>(needsChoice ? '[data-testid=gateway-protocol]' : '[data-testid=gateway-key]')?.focus();
-    });
+    // Focus with the committed draft. A queued animation frame could steal
+    // focus back from the address field while the user is already typing.
+    const field = needsChoice ? 'gateway-protocol' : 'gateway-key';
+    setJump({ tab: 'providers', selector: '[data-gateway="' + CSS.escape(id) + '"] [data-testid=' + field + ']' });
   };
 
   const handleAddEndpoint = () => {

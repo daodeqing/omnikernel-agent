@@ -185,6 +185,18 @@ async function verify() {
   await page.goto(origin + '/?token=' + encodeURIComponent(server.token), { waitUntil: 'networkidle' });
   await input.waitFor();
   await open();
+  // Move on to the address within one frame, as can happen with a fast paste.
+  // A late focus callback must never divert a URL into the password box.
+  const focus = await id('ecpa-preset').evaluate(async button => {
+    button.click();
+    await Promise.resolve();
+    const address = document.querySelector('[data-testid=gateway-url]');
+    const first = document.activeElement?.getAttribute('data-testid');
+    address.focus();
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return [first, document.activeElement === address];
+  });
+  assert.deepEqual(focus, ['gateway-key', true], 'preset must yield focus to a subsequent edit');
   await id('ecpa-preset').click();
   assert.equal(await id('gateway-url').first().inputValue(), 'http://127.0.0.1:8317/v1');
   assert.equal(await id('gateway-protocol').first().inputValue(), 'responses');
@@ -194,7 +206,16 @@ async function verify() {
   assert.equal(calls.length, 0);
   const baseUrl = provider + '/v1';
   await id('gateway-url').first().fill(baseUrl + '/responses');
-  await id('probe-drafts').click();
+  assert.equal(await id('gateway-url').first().inputValue(), baseUrl + '/responses', 'probe must target the isolated provider');
+  assert.ok(!(await id('gateway-key').first().inputValue()), 'the credential field must still be empty');
+  const [catalog] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + '/api/gateways/models' && r.request().method() === 'POST'),
+    id('probe-drafts').click(),
+  ]);
+  assert.equal(catalog.status(), 200, 'the local service must return a catalog result');
+  const endpoint = (await catalog.json()).endpoints[0];
+  assert.equal(endpoint.baseUrl, baseUrl);
+  assert.match(endpoint.lastError, /HTTP 401/, 'unauthenticated catalog error missing from response');
   await dialog.getByText(/HTTP 401/).first().waitFor();
   assert.deepEqual(probes, [false]);
   assert.equal(calls.length, 0);
