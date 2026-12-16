@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ApprovalRecord, McpServerRecord, PermissionMode } from '../types.js';
+import type { AppSettings, ApprovalRecord, McpServerRecord, PermissionMode } from '../types.js';
 import type { OmniDatabase } from '../storage/database.js';
 import { probeProcessIsolationCapabilities } from './process-isolation.js';
 
@@ -998,6 +998,22 @@ export class SafetyGuard {
     workspaceDir: string,
     options?: SafetyEvaluateOptions,
   ): SafetyEvaluation {
+    const decision = this.evaluatePolicy(toolName, args, permissionMode, workspaceDir, options);
+    // Only tighten an existing allowance. Keep the original target, risk reason and denials.
+    if (decision.allowed && ['write_file', 'edit_file', 'run_shell', 'run_program'].includes(toolName) &&
+        this.db.getSetting<Partial<AppSettings>>('settings', {}).conversation?.reviewAgentChanges) {
+      return {
+        ...decision, allowed: false, requiresApproval: !options?.unattended,
+        riskReason: '逐次审核 · Manual review required for ' + toolName,
+      };
+    }
+    return decision;
+  }
+
+  private evaluatePolicy(
+    toolName: string, args: Record<string, unknown>, permissionMode: PermissionMode,
+    workspaceDir: string, options?: SafetyEvaluateOptions,
+  ): SafetyEvaluation {
     if (toolName === 'read_file') {
       const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
       if (!rawPath) {
@@ -1483,6 +1499,14 @@ export class SafetyGuard {
 
   listPending(sessionId?: string): ApprovalRecord[] {
     return this.db.listApprovals(sessionId, 'pending');
+  }
+
+  rejectPendingRun(sessionId: string, runId: string): void {
+    for (const { approval } of this.pendingDecisions.values()) {
+      if (approval.session_id === sessionId && approval.run_id === runId) {
+        this.decideApproval(approval.id, 'rejected', 'Run cancelled');
+      }
+    }
   }
 
   rejectAllPending(reason?: string): void {

@@ -550,6 +550,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const composerPreferences = {
     waitingForRetry: Boolean(pendingRetryId),
     modifiedEnter,
+    busySendMode: boot.settings.conversation?.busySendMode,
+    mustQueue: stream.memoryDisabledForTurn || stream.composerAttachments.length > 0,
     skillsEnabled: Boolean(boot.genes.find((g) => g.id === 'skills_registry')?.enabled),
     skills: stream.skillsList,
     skillError: stream.skillError,
@@ -1193,31 +1195,23 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           const cs = await api.getColdStartMetrics().catch(() => null);
           if (cs) boot.setColdStart(cs);
         }}
-        onProbeModels={async () => {
-          const res = await api.probeGatewayModels();
-          if (res.models?.length) {
-            boot.setProbedModels((prev) => Array.from(new Set([...prev, ...res.models])));
-          }
-          return res;
-        }}
+        onProbeModels={api.probeGatewayModels}
         onSaveAll={async ({ gateways, routing, settings: patch }) => {
-          const [savedGw, savedRt, savedSettings] = await Promise.all([
-            api.saveGateways(gateways),
-            api.saveRouting(routing),
-            api.saveSettings(patch),
-          ]);
-          const merged: AppSettings = {
-            ...savedSettings,
-            gateways: savedGw,
-            modelRouting: savedRt,
-          };
+          const merged = await api.saveSettings({ ...patch, gateways, modelRouting: routing });
           boot.setSettings(merged);
           applyThemeState(merged.themeMode, boot.omarchyPalette);
           stream.wsRef.current?.setThemeMode(merged.themeMode);
           await boot.refreshBootstrap();
         }}
-        onDiscoverGateways={() => boot.handleDiscoverGateways(false)}
-        onTogglePlayground={boot.handleTogglePlayground}
+        onDiscoverGateways={async () => {
+          const result = await api.discoverGateways(true);
+          await boot.refreshBootstrap();
+          return result;
+        }}
+        onTogglePlayground={async (enabled) => {
+          await api.togglePlayground(enabled);
+          await boot.refreshBootstrap();
+        }}
         onClose={() => setSettingsOpen(false)}
       />
 

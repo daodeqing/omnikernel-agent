@@ -36,6 +36,8 @@ import type { SideQuestion } from '../hooks/useSessionStream';
 export interface ComposerPreferences {
   waitingForRetry: boolean;
   modifiedEnter: boolean;
+  busySendMode?: 'queue' | 'inject';
+  mustQueue?: boolean;
   skills: SkillIndexEntry[];
   skillsEnabled: boolean;
   skillError: string;
@@ -130,6 +132,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   compact = false,
   waitingForRetry,
   modifiedEnter,
+  busySendMode = 'inject',
+  mustQueue = false,
   skills,
   skillsEnabled,
   skillError,
@@ -318,7 +322,14 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   const skillMode = /^\s*\/skill:/i.test(value);
   const keyLabel = modifiedEnter ? (/Mac/.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter') : 'Enter';
   const approvalHint = locale === 'en' ? 'Waiting for approval · Tab to queue' : '等待确认 · Tab 排队下条';
-  const sendLabel = sideMode ? (locale === 'en' ? 'Ask aside' : '侧问') : (isRunning ? t.composer.steer : t.composer.send);
+  const primaryMode: SendMode = !isRunning ? 'normal' : mustQueue ? 'queue' : busySendMode;
+  const alternateMode = primaryMode === 'queue' ? 'inject' : 'queue';
+  const sendLabel = sideMode ? (locale === 'en' ? 'Ask aside' : '侧问')
+    : primaryMode === 'queue' ? t.composer.queue : isRunning ? t.composer.steer : t.composer.send;
+  const busyHint = primaryMode === 'queue'
+    ? keyLabel + (locale === 'en' ? ' to queue' : ' 排到下一轮') +
+      (mustQueue ? '' : locale === 'en' ? ' · Alt+Enter to steer' : ' · Alt+Enter 插话')
+    : t.composer.runningHint.replace('Enter', keyLabel);
   const slashList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     slashList.current?.children[slashIdx]?.scrollIntoView({ block: 'nearest' });
@@ -572,6 +583,11 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (isRunning && e.key === 'Enter' && e.altKey && !e.shiftKey && !sideMode && !skillMode) {
+      e.preventDefault();
+      if (canSend && !mustQueue) onSend(alternateMode);
+      return;
+    }
     if (e.key === 'Enter' && (e.shiftKey || (modifiedEnter && !e.ctrlKey && !e.metaKey))) return;
     if (e.key === 'Escape' && sideQuestion && !slashSuggestions.length && !activeAtMention) {
       e.preventDefault();
@@ -647,7 +663,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (!canSend) return;
-      onSend(isRunning ? 'inject' : 'normal');
+      onSend(primaryMode);
     }
   };
 
@@ -933,7 +949,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
             {waitingForRetry
               ? <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
               : <Zap className="w-3.5 h-3.5 shrink-0 animate-pulse" strokeWidth={1.5} />}
-            <span className="truncate">{waitingForRetry ? approvalHint : t.composer.runningHint.replace('Enter', keyLabel)}</span>
+            <span className="truncate">{waitingForRetry ? approvalHint : busyHint}</span>
           </div>
           <button
             type="button"
@@ -988,7 +1004,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           rows={compact ? 2 : 3}
           disabled={disabled}
           placeholder={waitingForRetry ? (locale === 'en' ? 'Write the next message…' : '输入下一条消息…')
-            : isRunning ? t.composer.placeholderRunning.replace('Enter', keyLabel) : modifiedEnter
+            : isRunning ? (primaryMode === 'queue' ? busyHint : t.composer.placeholderRunning.replace('Enter', keyLabel)) : modifiedEnter
             ? (locale === 'en' ? `Ask anything · ${keyLabel} to send · / for commands` : `输入问题，${keyLabel} 发送，/ 查看命令`) : t.composer.placeholderIdle}
           className={`w-full ${
             compact ? 'px-3 pt-2 pb-1.5 text-[13px]' : 'px-4 pt-3 pb-2 text-[14px]'
@@ -1034,7 +1050,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
             <button
               type="button"
               disabled={!canSend}
-              onClick={() => onSend(isRunning ? 'inject' : 'normal')}
+              onClick={() => onSend(primaryMode)}
               aria-label={sendLabel} title={`${sendLabel} · ${keyLabel}`}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap transition-opacity"
             >
@@ -1218,23 +1234,23 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 <span className="omni-composer-action">{t.composer.plan}</span>
               </button>
 
-              {isRunning && !sideMode && !skillMode && (
+              {isRunning && !sideMode && !skillMode && !mustQueue && (
                 <button
                   type="button"
                   disabled={!canSend}
-                  onClick={() => onSend('queue')}
-                  title={t.composer.queueTitle}
+                  onClick={() => onSend(alternateMode)}
+                  title={alternateMode === 'queue' ? t.composer.queueTitle : t.composer.steer + ' · Alt+Enter'}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--status-warn)]/50 text-[var(--status-warn)] bg-[var(--bg-canvas)] hover:bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Clock className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                  <span>{t.composer.queue}</span>
+                  {alternateMode === 'queue' ? <Clock className="w-3 h-3 shrink-0" /> : <Zap className="w-3 h-3 shrink-0" />}
+                  <span>{alternateMode === 'queue' ? t.composer.queue : t.composer.steer}</span>
                 </button>
               )}
 
               <button
                 type="button"
                 disabled={!canSend}
-                onClick={() => onSend(isRunning ? 'inject' : 'normal')}
+                onClick={() => onSend(primaryMode)}
                 aria-label={sendLabel} title={`${sendLabel} · ${keyLabel}`}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 whitespace-nowrap shrink-0 cursor-pointer transition-opacity"
               >

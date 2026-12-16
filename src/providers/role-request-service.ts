@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { conversationPreferences } from '../conversation-preferences.js';
 import type { AppConfig } from '../config.js';
 import { getBillingDayString, type OmniDatabase } from '../storage/database.js';
 import type {
@@ -62,6 +63,7 @@ export interface RoleRequestInput {
   stream?: boolean;
   temperature?: number;
   maxTokens?: number;
+  responseContext?: Map<string, unknown[]>;
   locale?: AppLocale;
   strictBudget?: boolean;
   allowPlayground?: boolean;
@@ -84,10 +86,11 @@ export interface RoleRequestResult {
 }
 
 function estimatePromptTokensUpperBound(messages: ChatMessagePayload[], tools?: unknown[]): number {
-  const msgBytes = JSON.stringify(messages ?? []).length;
-  const toolBytes = tools && tools.length > 0 ? JSON.stringify(tools).length : 0;
-  // Conservative upper bound (~3 chars/token + framing cushion)
-  return Math.max(16, Math.ceil((msgBytes + toolBytes) / 3) + 64);
+  const bytes = Buffer.byteLength(JSON.stringify(messages ?? [])) +
+    (tools?.length ? Buffer.byteLength(JSON.stringify(tools)) : 0);
+  // A byte per token plus per-message framing is intentionally conservative for
+  // non-ASCII text. Vendor image costs and custom rates remain estimates.
+  return Math.max(16, bytes + 64 + messages.length * 8);
 }
 
 export class RoleRequestService {
@@ -254,10 +257,11 @@ export class RoleRequestService {
       allowPlayground: input.allowPlayground,
     });
 
-    const strictBudget = input.strictBudget ?? this.isStrictBudgetEnabled();
+    const strictBudget = this.isStrictBudgetEnabled() || input.strictBudget === true;
+    const prefs = conversationPreferences(this.db.getSetting<Partial<AppSettings>>('settings', {}).conversation);
     const dailyBudgetMicroUsd = this.getDailyBudgetMicroUsd();
 
-    if (strictBudget && dailyBudgetMicroUsd > 0 && !locked.pricing.known) {
+    if (strictBudget && !locked.pricing.known) {
       throw new RoleRequestError(
         'PRICING_UNKNOWN',
         `Strict budget mode rejects unpriced model '${locked.modelId || '(default)'}' (configure pricing or disable strictBudget).`,
@@ -266,10 +270,10 @@ export class RoleRequestService {
     }
 
     const promptUpper = estimatePromptTokensUpperBound(input.messages, input.tools);
-    const maxOutputTokens =
+    const maxOutputTokens = Math.min(prefs.maxOutputTokens,
       typeof input.maxTokens === 'number' && Number.isFinite(input.maxTokens) && input.maxTokens > 0
-        ? Math.floor(input.maxTokens)
-        : 4096;
+        ? Math.max(1, Math.floor(input.maxTokens))
+        : prefs.maxOutputTokens);
 
     let reservedMicroUsd = computeUsageMicroUsd(locked.pricing, promptUpper, maxOutputTokens, 0);
     if (
@@ -326,13 +330,17 @@ export class RoleRequestService {
         tools: input.tools,
         stream: input.stream !== false,
         temperature: input.temperature,
-        maxTokens: input.maxTokens,
+        maxTokens: maxOutputTokens,
+        reasoningEffort: prefs.reasoningEffort,
+        responseContext: input.responseContext,
         locale: input.locale,
         onDelta: wrappedOnDelta,
         signal: input.signal,
       });
 
-      const finalPricing = resolveModelPricing(resp.modelUsed || locked.modelId, this.getCustomPricing());
+      const rates = this.getCustomPricing();
+      const actualRates = resolveModelPricing(resp.modelUsed || locked.modelId, rates);
+      const finalPricing = Object.hasOwn(rates, locked.modelId) || !actualRates.known ? locked.pricing : actualRates;
       const actualMicroUsd = computeUsageMicroUsd(
         finalPricing,
         resp.promptTokens,
@@ -340,15 +348,15 @@ export class RoleRequestService {
         resp.cachedTokens,
       );
 
-      this.db.settleCostHold({
-        requestId,
-        providerId: resp.gatewayId,
-        modelId: resp.modelUsed,
-        promptTokens: resp.promptTokens,
-        completionTokens: resp.completionTokens,
-        cachedTokens: resp.cachedTokens,
-        actualMicroUsd,
-      });
+      if (reservedMicroUsd > 0 && resp.promptTokens === 0 && resp.completionTokens === 0) {
+        this.db.markCostHoldNeedsReconcile(requestId, 'Provider did not report usage');
+      } else {
+        this.db.settleCostHold({
+          requestId, providerId: resp.gatewayId, modelId: resp.modelUsed,
+          promptTokens: resp.promptTokens, completionTokens: resp.completionTokens,
+          cachedTokens: resp.cachedTokens, actualMicroUsd,
+        });
+      }
 
       return {
         requestId,

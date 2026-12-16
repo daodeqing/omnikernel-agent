@@ -1,3 +1,4 @@
+import { buildResponsesPayload, readResponses } from './responses-adapter.js';
 import type { AppConfig } from '../config.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type { GatewayEndpoint, GatewayProtocol } from '../types.js';
@@ -41,7 +42,24 @@ export interface ProbeModelsResult {
 }
 
 const GATEWAYS_KV_KEY = 'gateways';
-export const PRICING_VERSION = '2026-12-w1';
+export const PRICING_VERSION = '2026-12-w9';
+
+// Standard text rates per million tokens (input, output, cache), 2026-12-16.
+// Exact IDs and dated snapshots only. Unknown providers require manual rates in strict mode.
+const textRates = new Map<string, [number, number, number]>([
+  ['gpt-6.3-astra', [8, 40, 0.4]],
+  ['gpt-6.2-sol', [2, 10, 0.1]],
+  ['gpt-6.1-terra', [1, 5, 0.05]],
+  ['gpt-6-luna', [0.1, 0.5, 0.01]],
+  ['gpt-5.5', [5, 30, 0.5]],
+  ['gpt-5.4', [2.5, 15, 0.25]],
+  ['gpt-5.4-mini', [0.75, 4.5, 0.075]],
+  ['gpt-5.4-nano', [0.2, 1.25, 0.02]],
+  ['gpt-5', [1.25, 10, 0.125]],
+  ['gpt-5-mini', [0.25, 2, 0.025]],
+  ['gpt-5-nano', [0.05, 0.4, 0.005]],
+  ['gpt-4o-mini', [0.15, 0.6, 0.075]],
+]);
 
 export interface ModelPricing {
   known: boolean;
@@ -66,14 +84,14 @@ export function resolveModelPricing(
   const trimmed = (modelId || '').trim();
   const lower = trimmed.toLowerCase();
 
-  if (customPricing && trimmed && customPricing[trimmed]) {
+  if (customPricing && trimmed && Object.hasOwn(customPricing, trimmed)) {
     const c = customPricing[trimmed];
     const inMicro = Math.max(0, Math.round(c.inputUsdPerMillion * 1_000_000));
     const outMicro = Math.max(0, Math.round(c.outputUsdPerMillion * 1_000_000));
     const cachedMicro =
       typeof c.cachedInputUsdPerMillion === 'number'
         ? Math.max(0, Math.round(c.cachedInputUsdPerMillion * 1_000_000))
-        : Math.round(inMicro * 0.1);
+        : inMicro;
     return {
       known: true,
       pricingVersion: PRICING_VERSION,
@@ -83,45 +101,10 @@ export function resolveModelPricing(
     };
   }
 
-  let known = true;
-  let inputUsd = 1.5;
-  let outputUsd = 6.0;
-
-  if (
-    lower.includes('playground') ||
-    lower.includes('ollama') ||
-    lower.includes('local') ||
-    lower.includes('llama')
-  ) {
-    inputUsd = 0;
-    outputUsd = 0;
-  } else if (lower.includes('opus')) {
-    inputUsd = 15.0;
-    outputUsd = 75.0;
-  } else if (lower.includes('sonnet') || lower.includes('claude')) {
-    inputUsd = 3.0;
-    outputUsd = 15.0;
-  } else if (lower.includes('haiku') || lower.includes('mini') || lower.includes('flash')) {
-    inputUsd = 0.25;
-    outputUsd = 1.0;
-  } else if (
-    lower.includes('gpt-4o') ||
-    lower.includes('gpt-5') ||
-    lower.includes('o3') ||
-    lower.includes('o1')
-  ) {
-    inputUsd = 2.5;
-    outputUsd = 10.0;
-  } else if (lower.includes('deepseek') || lower.includes('qwen')) {
-    inputUsd = 0.3;
-    outputUsd = 1.2;
-  } else if (lower.includes('gemini')) {
-    inputUsd = 1.25;
-    outputUsd = 5.0;
-  } else {
-    known = false;
-  }
-
+  const rate = textRates.get(lower.replace(/-\d{4}-\d{2}-\d{2}$/, ''));
+  const demo = (PLAYGROUND_MODELS as readonly string[]).includes(lower);
+  const known = demo || Boolean(rate);
+  const [inputUsd, outputUsd, cachedUsd] = rate ?? (demo ? [0, 0, 0] : [1.5, 6, 1.5]);
   const inputMicro = Math.round(inputUsd * 1_000_000);
   const outputMicro = Math.round(outputUsd * 1_000_000);
   return {
@@ -129,7 +112,7 @@ export function resolveModelPricing(
     pricingVersion: PRICING_VERSION,
     inputMicroPerMillion: inputMicro,
     outputMicroPerMillion: outputMicro,
-    cachedInputMicroPerMillion: Math.round(inputMicro * 0.1),
+    cachedInputMicroPerMillion: Math.round(cachedUsd * 1_000_000),
   };
 }
 
@@ -182,7 +165,12 @@ function isLoopbackGatewayUrl(baseUrl: string): boolean {
 }
 
 function normalizeBaseUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '');
+  const clean = url.trim().replace(/\/+$/, '');
+  // Do not append /v1 to private gateways or reinterpret their custom routes.
+  if (/^https:\/\/api\.openai\.com(?::443)?(?:\/v1)?(?:\/(?:models|chat\/completions|responses))?$/i.test(clean)) {
+    return 'https://api.openai.com/v1';
+  }
+  return clean;
 }
 
 export function normalizeAnthropicBaseUrl(url: string): string {
@@ -208,6 +196,23 @@ export function resolveEndpointProtocol(
     return 'anthropic';
   }
   return 'openai';
+}
+
+export class GatewayDraftError extends Error {}
+
+function cleanError(message: string, keys: string[]): string {
+  let result = message;
+  for (const key of keys) {
+    if (key) result = result.replaceAll(key, '[redacted]');
+  }
+  return result.replace(/\bsk-[a-z0-9_-]+/gi, '[redacted]').slice(0, 240);
+}
+
+export function publicGateways(gateways: GatewayEndpoint[]): GatewayEndpoint[] {
+  return gateways.map((ep) => ({
+    ...ep, apiKeys: [], savedKeyCount: ep.apiKeys.length,
+    ...(ep.lastError ? { lastError: cleanError(ep.lastError, ep.apiKeys) } : {}),
+  }));
 }
 
 export class GatewayPool {
@@ -277,6 +282,39 @@ export class GatewayPool {
     }));
   }
 
+  // A blank password box retains credentials only for the endpoint it came from.
+  // Never forward saved credentials after a URL, protocol or identity change.
+  resolveDrafts(drafts: GatewayEndpoint[]): GatewayEndpoint[] {
+    const existing = this.getGateways();
+    const ids = new Set<string>();
+    return drafts.map((ep, idx) => {
+      if (!ep || typeof ep.baseUrl !== 'string' || (ep.id != null && typeof ep.id !== 'string')) {
+        throw new GatewayDraftError('Invalid gateway');
+      }
+      const id = ep.id?.trim() || 'gateway-' + (idx + 1);
+      if (ids.has(id)) throw new GatewayDraftError('Duplicate gateway identifier');
+      ids.add(id);
+      const baseUrl = normalizeBaseUrl(ep.baseUrl);
+      if (baseUrl !== PLAYGROUND_BASE_URL && (baseUrl || ep.enabled)) {
+        let url: URL;
+        try { url = new URL(baseUrl); } catch { throw new GatewayDraftError('Invalid gateway URL'); }
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+          throw new GatewayDraftError('Use an HTTP(S) base URL without credentials, query or fragment.');
+        }
+        if (url.hostname === 'api.openai.com' && url.protocol !== 'https:') throw new GatewayDraftError('OpenAI requires HTTPS.');
+      }
+      const old = existing.find((other) => other.id === id);
+      let apiKeys = Array.isArray(ep.apiKeys) ? ep.apiKeys.filter((k) => typeof k === 'string').map((k) => k.trim()).filter(Boolean) : [];
+      if (ep.savedKeyCount && !apiKeys.length) {
+        if (!old || old.baseUrl !== baseUrl || old.protocol !== ep.protocol || old.apiKeys.length !== ep.savedKeyCount) {
+          throw new GatewayDraftError('网关已变化，请重新输入或明确清除密钥。 Gateway changed. Re-enter or explicitly clear keys.');
+        }
+        apiKeys = old.apiKeys;
+      }
+      return { ...ep, id, baseUrl, apiKeys };
+    });
+  }
+
   saveGateways(gateways: GatewayEndpoint[]): GatewayEndpoint[] {
     const normalized: GatewayEndpoint[] = gateways.map((ep, idx) => ({
       id: ep.id?.trim() || `gateway-${idx + 1}`,
@@ -305,8 +343,8 @@ export class GatewayPool {
     return normalized;
   }
 
-  async probeModels(): Promise<ProbeModelsResult> {
-    const gateways = this.getGateways();
+  async probeModels(drafts?: GatewayEndpoint[]): Promise<ProbeModelsResult> {
+    const gateways = drafts ?? this.getGateways();
     const allModels: ProbedModelInfo[] = [];
     const seen = new Set<string>();
 
@@ -359,13 +397,14 @@ export class GatewayPool {
 
             const res = await fetch(modelsUrl, {
               method: 'GET',
+              redirect: 'error',
               headers,
               signal: AbortSignal.timeout(4000),
             });
             const latencyMs = Math.max(1, Date.now() - startedAt);
             if (!res.ok) {
-              const errText = await res.text().catch(() => '');
-              lastErr = `HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`;
+              await res.body?.cancel().catch(() => {});
+              lastErr = 'HTTP ' + res.status + (res.status === 401 ? ' · Check API key' : res.status === 403 ? ' · Access denied' : res.status === 429 ? ' · Rate limit or quota' : '');
               if (res.status === 401 || res.status === 403 || res.status === 429 || res.status >= 500) {
                 continue;
               }
@@ -410,7 +449,7 @@ export class GatewayPool {
             delete nextEp.lastError;
             return nextEp;
           } catch (error) {
-            lastErr = error instanceof Error ? error.message : String(error);
+            lastErr = cleanError(error instanceof Error ? error.message : String(error), keys);
           }
         }
 
@@ -421,7 +460,9 @@ export class GatewayPool {
       }),
     );
 
-    const saved = this.saveGateways(updated);
+    // A draft probe never writes. A slow background probe must not restore stale settings.
+    const saved = !drafts && JSON.stringify(this.getGateways()) === JSON.stringify(gateways)
+      ? this.saveGateways(updated) : updated;
     return {
       endpoints: saved,
       models: allModels,
@@ -482,9 +523,15 @@ export class GatewayPool {
       this.saveGateways(nextGateways);
     }
 
-    const probed = await this.probeModels();
+    const local = this.getGateways().filter((ep) => isLoopbackGatewayUrl(ep.baseUrl) && ep.baseUrl !== PLAYGROUND_BASE_URL);
+    const probed = await this.probeModels(local);
+    const latest = this.getGateways();
+    probed.endpoints = this.saveGateways(latest.map((ep) => {
+      const i = local.findIndex((before) => before.id === ep.id && JSON.stringify(before) === JSON.stringify(ep));
+      return i === -1 ? ep : probed.endpoints[i];
+    }));
     for (const ep of probed.endpoints) {
-      if (!ep.lastError && ep.enabled && ep.models && ep.models.length > 0) {
+      if (isLoopbackGatewayUrl(ep.baseUrl) && ep.baseUrl !== PLAYGROUND_BASE_URL && !ep.lastError && ep.enabled && ep.models && ep.models.length > 0) {
         if (!discoveredProviders.includes(ep.name)) {
           discoveredProviders.push(ep.name);
         }
@@ -624,6 +671,9 @@ export class GatewayPool {
         const apiKey = keys[keyIndex] ?? '';
         const protocol = resolveEndpointProtocol(ep, apiKey);
 
+        const official = ep.baseUrl === 'https://api.openai.com/v1';
+        const responses = official && protocol === 'openai' && /^(?:gpt-6\b|.*-codex\b|codex-)/i.test(modelToUse);
+        const scope = ep.id + '/' + modelToUse + '/';
         let url: string;
         let headers: Record<string, string>;
         let payload: Record<string, unknown>;
@@ -639,14 +689,16 @@ export class GatewayPool {
           }
           payload = buildAnthropicPayload(req, modelToUse, wantStream);
         } else {
-          url = `${normalizeBaseUrl(ep.baseUrl)}/chat/completions`;
+          url = normalizeBaseUrl(ep.baseUrl) + (responses ? '/responses' : '/chat/completions');
           headers = {
             'Content-Type': 'application/json',
           };
           if (apiKey) {
             headers.Authorization = `Bearer ${apiKey}`;
           }
-          payload = buildOpenAiPayload(req, modelToUse, wantStream, formattedTools);
+          payload = responses
+            ? buildResponsesPayload(req, modelToUse, wantStream, formattedTools, scope)
+            : buildOpenAiPayload(req, modelToUse, wantStream, formattedTools, official);
         }
 
         const startedAt = Date.now();
@@ -663,6 +715,7 @@ export class GatewayPool {
         try {
           const response = await fetch(url, {
             method: 'POST',
+            redirect: 'error',
             headers,
             body: JSON.stringify(payload),
             signal: req.signal,
@@ -670,7 +723,7 @@ export class GatewayPool {
 
           if (!response.ok) {
             const errBody = await response.text().catch(() => '');
-            const reason = `${ep.id}#key${keyIndex + 1} HTTP ${response.status}: ${errBody.slice(0, 200)}`;
+            const reason = `${ep.id}#key${keyIndex + 1} HTTP ${response.status}: ${cleanError(errBody, keys).slice(0, 200)}`;
             attemptErrors.push(reason);
             this.recordEndpointStatus(ep.id, Date.now() - startedAt, reason);
 
@@ -690,7 +743,9 @@ export class GatewayPool {
           const contentType = (response.headers.get('content-type') || '').toLowerCase();
           let parsed: CompleteChatResponse;
 
-          if (protocol === 'anthropic') {
+          if (responses) {
+            parsed = await readResponses(response, modelToUse, ep.id, { ...req, onDelta: wrappedOnDelta }, scope);
+          } else if (protocol === 'anthropic') {
             if (!wantStream || contentType.includes('application/json')) {
               const json = (await response.json()) as Record<string, unknown>;
               parsed = parseAnthropicJsonCompletion(json, modelToUse, ep.id, wrappedOnDelta);
@@ -723,7 +778,7 @@ export class GatewayPool {
           }
           // NEVER silently retry once stream started / interrupted or partial output was delivered!
           if (error instanceof StreamInterruptedError || deliveredPartialOutput) {
-            const msg = error instanceof Error ? error.message : String(error);
+            const msg = cleanError(error instanceof Error ? error.message : String(error), keys);
             this.recordEndpointStatus(ep.id, Date.now() - startedAt, msg);
             if (error instanceof StreamInterruptedError) {
               throw error;
@@ -733,7 +788,7 @@ export class GatewayPool {
               unknownUsage: true,
             });
           }
-          const msg = error instanceof Error ? error.message : String(error);
+          const msg = cleanError(error instanceof Error ? error.message : String(error), keys);
           if (!attemptErrors.some((e) => e.endsWith(msg))) {
             attemptErrors.push(`${ep.id}#key${keyIndex + 1} ${msg}`);
           }

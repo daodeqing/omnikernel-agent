@@ -29,7 +29,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
       id: 'default-8317',
       name: 'Local Gateway',
       baseUrl: 'http://127.0.0.1:8317/v1',
-      apiKeys: ['sk-local-gateway'],
+      apiKeys: [],
       enabled: true,
     },
   ],
@@ -96,7 +96,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   const availableModels = useMemo(() => {
     const list = [
       ...probedModels,
-      ...settings.gateways.flatMap((g) => g.models ?? []),
+      ...settings.gateways.filter((g) => g.enabled).flatMap((g) => g.models ?? []),
       ...Object.values(settings.modelRouting).map((r) => r?.modelId),
       activeSession?.model_id,
     ].filter((m): m is string => Boolean(m && m.trim()));
@@ -117,10 +117,8 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
       applyThemeState(data.settings.themeMode, data.omarchyPalette);
       onSetThemeMode?.(data.settings.themeMode);
 
-      const discovered = data.settings.gateways.flatMap((g) => g.models ?? []);
-      if (discovered.length > 0) {
-        setProbedModels((prev) => Array.from(new Set([...prev, ...discovered])));
-      }
+      const discovered = data.settings.gateways.filter((g) => g.enabled).flatMap((g) => g.models ?? []);
+      setProbedModels(Array.from(new Set(discovered)));
 
       setActiveSessionId((prev) => {
         if (prev && data.sessions.some((s) => s.id === prev)) return prev;

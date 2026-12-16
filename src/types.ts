@@ -372,6 +372,8 @@ export interface GatewayEndpoint {
   baseUrl: string;
   protocol?: GatewayProtocol;
   apiKeys: string[];
+  /** Only present on public DTOs. Empty keys plus this count retains the same endpoint’s stored keys. */
+  savedKeyCount?: number;
   enabled: boolean;
   models?: string[];
   latencyMs?: number;
@@ -651,7 +653,19 @@ export interface AttachmentInput {
   errorMessage?: string;
 }
 
+export interface ConversationPreferences {
+  style: 'default' | 'concise' | 'stepByStep' | 'technical';
+  instructions: string;
+  reasoningEffort: 'default' | 'low' | 'medium' | 'high';
+  maxOutputTokens: number;
+  compactAtTokens: number;
+  busySendMode: 'inject' | 'queue';
+  reviewAgentChanges: boolean;
+  memoryTools: boolean;
+}
+
 export interface AppSettings {
+  conversation?: ConversationPreferences;
   locale?: AppLocale;
   themeMode: ThemeMode;
   uiMode: UiMode;

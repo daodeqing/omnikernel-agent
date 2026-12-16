@@ -1,3 +1,5 @@
+import { conversationGuidance, conversationPreferences } from '../conversation-preferences.js';
+import { MEMORY_TOOL_NAMES } from './tool-registry.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { AppConfig } from '../config.js';
@@ -73,6 +75,7 @@ interface SendMessageInput {
   modelOverride?: string;
   piiRedaction?: boolean;
   strictHonesty?: boolean;
+  memoryDisabled?: boolean;
   attachments?: AttachmentInput[];
   attachmentIds?: string[];
   actorId?: string;
@@ -150,6 +153,8 @@ export class AgentLoop {
   }
 
   private readonly activeRuns = new Map<string, ActiveRunState>();
+  // Keep private turn data (attachments, identity, privacy flags) out of public queue snapshots.
+  private readonly queuedInputs = new Map<string, SendMessageInput>();
   private readonly queuedMessages = new Map<string, QueuedMessage[]>();
   private readonly idleSteering = new Map<string, QueuedMessage[]>();
 
@@ -246,6 +251,7 @@ export class AgentLoop {
     content: string,
     modelOverride?: string,
     roleOverride?: ModelRole,
+    input?: SendMessageInput,
   ): QueuedMessage {
     const item: QueuedMessage = {
       id: `queue_${crypto.randomUUID().slice(0, 8)}`,
@@ -258,6 +264,7 @@ export class AgentLoop {
       status: 'queued',
     };
 
+    if (input) this.queuedInputs.set(item.id, input);
     const list = this.queuedMessages.get(sessionId) ?? [];
     list.push(item);
     this.queuedMessages.set(sessionId, list);
@@ -279,6 +286,7 @@ export class AgentLoop {
     if (list.length === 0) {
       this.queuedMessages.delete(sessionId);
     }
+    this.queuedInputs.delete(itemId);
     this.emitQueueState(sessionId, { cancelledId: itemId });
     return true;
   }
@@ -289,6 +297,7 @@ export class AgentLoop {
       return false;
     }
     active.abortController.abort();
+    this.safetyGuard.rejectPendingRun(sessionId, active.runId);
     return true;
   }
 
@@ -317,7 +326,9 @@ export class AgentLoop {
       };
     }
 
-    const requestedMode: SendMode = input.mode ?? 'normal';
+    // A file or a one-turn privacy constraint needs its own complete turn.
+    const requiresNewTurn = input.memoryDisabled || input.attachments?.length || input.attachmentIds?.length;
+    const requestedMode: SendMode = input.mode === 'inject' && requiresNewTurn ? 'queue' : input.mode ?? 'normal';
     const running = this.isRunning(input.sessionId);
     const steeringEnabled = !this.geneCatalog || this.geneCatalog.isEnabled('codex_steering');
 
@@ -344,6 +355,7 @@ export class AgentLoop {
         input.content,
         input.modelOverride,
         input.roleOverride,
+        input,
       );
       return {
         accepted: true,
@@ -366,6 +378,7 @@ export class AgentLoop {
         input.content,
         input.modelOverride,
         input.roleOverride,
+        input,
       );
       return {
         accepted: true,
@@ -489,6 +502,7 @@ export class AgentLoop {
     systemPrompt: string,
     shouldRedact: boolean,
     skillContext?: { messageId: string; instructions: string },
+    memoryDisabled = false,
   ): ChatMessagePayload[] {
     const chain = this.sessionTree.getAncestryChain(sessionId);
     const messages: ChatMessagePayload[] = [
@@ -498,7 +512,12 @@ export class AgentLoop {
       },
     ];
 
+    const hiddenOutputs = new Set<string>();
     for (const msg of chain) {
+      if (memoryDisabled && msg.role === 'tool' && hiddenOutputs.has(msg.tool_call_id ?? '')) {
+        messages.push({ role: 'tool', tool_call_id: msg.tool_call_id!, content: '[Memory unavailable this turn]' });
+        continue;
+      }
       const text = skillContext && msg.id === skillContext.messageId
         ? `${msg.content}\n\n${skillContext.instructions}` : msg.content;
       const safeText = shouldRedact ? this.piiRedactor.redact(text).redacted : text;
@@ -517,7 +536,9 @@ export class AgentLoop {
             const raw = JSON.parse(msg.tool_calls_json) as ToolCall[];
             if (Array.isArray(raw) && raw.length > 0) {
               parsedCalls = raw.map((tc) => {
-                const argStr = tc.rawArguments ?? JSON.stringify(tc.arguments ?? {});
+                const redactMemory = memoryDisabled && MEMORY_TOOL_NAMES.has(tc.name);
+                if (redactMemory) hiddenOutputs.add(tc.id);
+                const argStr = redactMemory ? '{}' : tc.rawArguments ?? JSON.stringify(tc.arguments ?? {});
                 return {
                   id: tc.id,
                   type: 'function',
@@ -608,6 +629,7 @@ export class AgentLoop {
         }
       }
 
+      const responseContext = new Map<string, unknown[]>();
       const skillContext = input.explicitSkill ? {
         messageId: userMessageId,
         instructions: `[User-selected skill ${input.explicitSkill.key}, this turn only. No permission grants or automatic script execution.]\n${input.explicitSkill.body}`,
@@ -673,7 +695,10 @@ export class AgentLoop {
           space?.memory_bank_md,
           { strictHonesty: effectiveStrictHonesty },
         );
-        const messages = this.buildChatHistory(sessionId, systemPrompt, shouldRedact, skillContext);
+        const savedSettings = this.db.getSetting<Partial<AppSettings>>('settings', {});
+        const prefs = conversationPreferences(savedSettings.conversation);
+        const memoryDisabled = input.memoryDisabled === true || !prefs.memoryTools;
+        const messages = this.buildChatHistory(sessionId, systemPrompt, shouldRedact, skillContext, memoryDisabled);
         if (step === 0 && attachments.length > 0) {
           const textAttachBlocks = attachments
             .filter((a) => typeof a.textContent === 'string' && a.textContent.length > 0)
@@ -742,7 +767,7 @@ export class AgentLoop {
           });
         }
 
-        const activeTools = this.toolRegistry.getActiveToolSchemas(sessionId);
+        const activeTools = this.toolRegistry.getActiveToolSchemas(sessionId, memoryDisabled);
 
         const hasPinnedModel = Boolean(input.modelOverride?.trim() || session.model_id?.trim());
         const role: ModelRole =
@@ -757,9 +782,16 @@ export class AgentLoop {
           routing.chat.modelId?.trim() ||
           undefined;
 
-        const savedSettings = this.db.getSetting<Partial<AppSettings>>('settings', {});
         const activeLocale: AppLocale = savedSettings.locale === 'en' ? 'en' : 'zh-CN';
-        const compacted = compactChatMessages(messages);
+        const compacted = compactChatMessages(messages, { maxContextTokens: prefs.compactAtTokens, thresholdRatio: 1 });
+        const guidance = conversationGuidance(prefs);
+        if (guidance && (!input.actorId || input.actorId === 'local-master')) {
+          // User preferences are user context, not kernel policy or a persistent message.
+          compacted.messages.splice(1, 0, {
+            role: 'user',
+            content: '[User preferences]\n' + (shouldRedact ? this.piiRedactor.redact(guidance).redacted : guidance),
+          });
+        }
 
         const textRestorer = shouldRedact ? this.piiRedactor.createStreamRestorer() : null;
         const reasoningRestorer = shouldRedact ? this.piiRedactor.createStreamRestorer() : null;
@@ -773,6 +805,7 @@ export class AgentLoop {
           modelId: explicitModel,
           sessionModelId: session.model_id,
           messages: compacted.messages,
+          responseContext,
           tools: activeTools,
           stream: true,
           locale: activeLocale,
@@ -810,9 +843,13 @@ export class AgentLoop {
           }
         }
 
-        const finalContent = shouldRedact
-          ? this.piiRedactor.restore(resp.content)
-          : resp.content;
+        const suffix = resp.finishReason === 'length' || resp.finishReason === 'max_tokens'
+          ? (activeLocale === 'en' ? '\n\n[Output limit reached. Raise it in Conversation settings.]' : '\n\n[已达到输出上限，可在「对话与执行」中调高。]') : '';
+        if (suffix) {
+          resp.toolCalls = [];
+          this.emitEvent(sessionId, 'text.delta', { runId, delta: suffix });
+        }
+        const finalContent = (shouldRedact ? this.piiRedactor.restore(resp.content) : resp.content) + suffix;
 
         totalPromptTokens += resp.promptTokens;
         totalCompletionTokens += resp.completionTokens;
@@ -842,6 +879,7 @@ export class AgentLoop {
           actualMicroUsd: roleResp.actualMicroUsd,
           countingMethod: contextAudit.countingMethod,
           contextAudit,
+          compaction: { before: compacted.beforeTokens, after: compacted.afterTokens, dropped: compacted.droppedTurnsCount },
           budget: this.getBudgetStatus(),
         });
 
@@ -971,6 +1009,7 @@ export class AgentLoop {
                 actorId: input.actorId ?? 'local-master',
                 runId,
                 invocationSource: 'model',
+                memoryDisabled,
                 requireActivation: true,
                 workspaceDir,
                 permissionMode: this.db.getSession(sessionId)?.permission_mode ?? 'readonly',
@@ -1236,14 +1275,18 @@ export class AgentLoop {
           }
           nextItem.status = 'dispatched';
           this.emitQueueState(sessionId, { dispatchedId: nextItem.id });
+          const original = this.queuedInputs.get(nextItem.id);
+          this.queuedInputs.delete(nextItem.id);
           void this.sendMessage({
+            ...original,
             sessionId,
             content: nextItem.content,
             mode: 'normal',
             modelOverride: nextItem.modelOverride,
             roleOverride: nextItem.roleOverride,
-            piiRedaction: input.piiRedaction,
-          });
+          }).then((result) => {
+            if (!result.accepted) this.emitEvent(sessionId, 'run.error', { sessionId, message: result.error });
+          }).catch((err) => this.emitEvent(sessionId, 'run.error', { sessionId, message: String(err) }));
         }
       }
     }

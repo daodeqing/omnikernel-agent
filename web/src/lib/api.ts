@@ -550,6 +550,7 @@ export const api = {
       roleOverride?: ModelRole;
       modelOverride?: string;
       piiRedaction?: boolean;
+      memoryDisabled?: boolean;
       attachments?: AttachmentInput[];
       attachmentIds?: string[];
       locale?: AppLocale;
@@ -785,8 +786,8 @@ export const api = {
     return unwrapField<GatewayEndpoint[]>(res, 'gateways');
   },
 
-  probeGatewayModels(): Promise<{ endpoints: GatewayEndpoint[]; models: string[] }> {
-    return requestJson('/api/gateways/models');
+  probeGatewayModels(gateways: GatewayEndpoint[]): Promise<{ endpoints: GatewayEndpoint[]; models: string[] }> {
+    return requestJson('/api/gateways/models', { method: 'POST', body: JSON.stringify({ gateways }) });
   },
 
   discoverGateways(autoAssign = true): Promise<{

@@ -22,6 +22,9 @@ export interface CompleteChatRequest {
   stream?: boolean;
   temperature?: number;
   maxTokens?: number;
+  reasoningEffort?: 'default' | 'low' | 'medium' | 'high';
+  /** Kept in memory only for a single reasoning/tool loop. Never serialized to other providers. */
+  responseContext?: Map<string, unknown[]>;
   gatewayId?: string;
   locale?: AppLocale;
   onDelta?: (d: { text?: string; reasoning?: string }) => void;

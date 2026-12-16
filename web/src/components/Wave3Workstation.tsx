@@ -854,6 +854,8 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            data-testid="memory-next-turn"
+            aria-pressed={disabledForTurn}
             onClick={onToggleDisableForTurn}
             className={`px-2 py-0.5 rounded-[var(--radius-sm)] border text-[10px] cursor-pointer ${
               disabledForTurn
@@ -863,11 +865,11 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
           >
             {disabledForTurn
               ? isEn
-                ? 'Disabled this turn'
-                : '本轮已禁用'
+                ? 'Memory off for next message'
+                : '下次发送不使用记忆'
               : isEn
-                ? 'Disable for turn'
-                : '本轮禁用'}
+                ? 'Skip memory once'
+                : '下次禁用一次'}
           </button>
           <button
             type="button"

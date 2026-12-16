@@ -78,6 +78,7 @@ export interface CoreExecutionContext {
   runId?: string;
   invocationSource?: 'model' | 'manual' | 'recipe';
   requireActivation?: boolean;
+  memoryDisabled?: boolean;
   unattended?: boolean;
   approvalId?: string;
   policyVersion?: number;

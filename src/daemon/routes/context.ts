@@ -227,7 +227,7 @@ export interface DaemonRouteContext {
   mcpAppSandbox: McpAppSandboxManager;
   emitEvent: (sessionId: string, type: StreamEventType, payload: Record<string, unknown>) => void;
   resolveWorkspaceDir: (sessionId?: string) => string;
-  getAppSettings: () => AppSettings;
+  getAppSettings: (includePersonal?: boolean) => AppSettings;
   saveAppSettings: (patch: Record<string, unknown>) => AppSettings;
   detectLanIpv4Host: () => string;
   issuePairingToken: () => string;

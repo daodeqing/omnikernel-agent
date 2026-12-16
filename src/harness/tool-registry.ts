@@ -164,6 +164,8 @@ const VALID_ARTIFACT_CATEGORIES = new Set<ArtifactCategory>([
   'blueprint',
 ]);
 
+export const MEMORY_TOOL_NAMES = new Set(['memory_search', 'memory_propose', 'read_space_memory']);
+
 export class ToolRegistry {
   private readonly coreExecutor: CoreToolExecutor;
   private readonly geneCatalog: GeneCatalog;
@@ -2529,7 +2531,13 @@ export class ToolRegistry {
     return buildColdStartAudit(BASE_SYSTEM_PROMPT, coldTools, options);
   }
 
+  private memoryBlocked(name: string, disabled = false): boolean {
+    return MEMORY_TOOL_NAMES.has(name) && (disabled ||
+      this.db.getSetting<{ conversation?: { memoryTools?: boolean } }>('settings', {}).conversation?.memoryTools === false);
+  }
+
   private isToolGeneEnabled(def: ToolDefinition): boolean {
+    if (this.memoryBlocked(def.name)) return false;
     if (!def.geneId) return true;
     return this.geneCatalog.isEnabled(def.geneId);
   }
@@ -2600,14 +2608,14 @@ export class ToolRegistry {
     });
   }
 
-  getActiveToolSchemas(sessionId: string): ToolDefinition[] {
+  getActiveToolSchemas(sessionId: string, memoryDisabled = false): ToolDefinition[] {
     const activatedNames = this.sessionActivatedTools.get(sessionId);
     const activeLazy: ToolDefinition[] = [];
 
     if (activatedNames && activatedNames.size > 0) {
       for (const name of activatedNames) {
         const entry = this.lazyTools.get(name);
-        if (entry && this.isToolGeneEnabled(entry.def)) {
+        if (entry && !this.memoryBlocked(name, memoryDisabled) && this.isToolGeneEnabled(entry.def)) {
           activeLazy.push({
             ...entry.def,
             schemaTokens: Math.ceil(JSON.stringify(entry.def).length / 3.5),
@@ -2619,7 +2627,7 @@ export class ToolRegistry {
     return [...CORE_TOOL_DEFINITIONS, TOOL_SEARCH_DEFINITION, ...activeLazy];
   }
 
-  searchAndActivate(sessionId: string, query: string, limit = 5): ToolDefinition[] {
+  searchAndActivate(sessionId: string, query: string, limit = 5, memoryDisabled = false): ToolDefinition[] {
     const clampedLimit = Math.min(Math.max(Math.floor(limit || 5), 1), 5);
     const trimmedQuery = query.trim().toLowerCase();
     const tokens = trimmedQuery.split(/[^a-z0-9_]+/).filter(Boolean);
@@ -2627,7 +2635,7 @@ export class ToolRegistry {
     const scored: Array<{ def: ToolDefinition; score: number }> = [];
 
     for (const entry of this.lazyTools.values()) {
-      if (!this.isToolGeneEnabled(entry.def)) {
+      if (this.memoryBlocked(entry.def.name, memoryDisabled) || !this.isToolGeneEnabled(entry.def)) {
         continue;
       }
 
@@ -2684,10 +2692,13 @@ export class ToolRegistry {
     call: ToolCall,
     ctx: CoreExecutionContext,
   ): Promise<ToolResult> {
+    if (this.memoryBlocked(call.name, ctx.memoryDisabled)) {
+      return { toolCallId: call.id, name: call.name, ok: false, blocked: true, output: '', error: 'Memory tools disabled for this turn' };
+    }
     if (call.name === 'tool_search') {
       const query = typeof call.arguments?.query === 'string' ? call.arguments.query : '';
       const limit = typeof call.arguments?.limit === 'number' ? call.arguments.limit : 5;
-      const activated = this.searchAndActivate(sessionId, query, limit);
+      const activated = this.searchAndActivate(sessionId, query, limit, ctx.memoryDisabled);
       return {
         toolCallId: call.id,
         name: 'tool_search',

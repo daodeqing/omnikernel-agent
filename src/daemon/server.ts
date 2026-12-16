@@ -22,7 +22,8 @@ import { AgentLoop } from '../harness/agent-loop.js';
 import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
 import { ToolRegistry } from '../harness/tool-registry.js';
-import { GatewayPool, PLAYGROUND_BASE_URL } from '../providers/gateway-pool.js';
+import { conversationPreferences, parseConversation } from '../conversation-preferences.js';
+import { GatewayDraftError, GatewayPool, PLAYGROUND_BASE_URL, publicGateways } from '../providers/gateway-pool.js';
 import { LocalModelLifecycleManager } from '../providers/local-model-lifecycle.js';
 import { RoleRequestService } from '../providers/role-request-service.js';
 import { RecipeEngine } from '../recipes/recipe-engine.js';
@@ -251,7 +252,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   const gatewayPool = new GatewayPool(db, config);
   const roleRequestService = new RoleRequestService({ db, config, gatewayPool });
   const coreExecutor = new CoreToolExecutor({ db, sessionTree, safetyGuard });
-  const handoff = new HandoffManager({ db, sessionTree, gatewayPool });
+  const handoff = new HandoffManager({ db, sessionTree, gatewayPool, roleRequestService });
   const orchestrator = new Orchestrator({
     db,
     sessionTree,
@@ -577,7 +578,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     return null;
   }
 
-  function getAppSettings(): AppSettings {
+  function getAppSettings(includePersonal = true): AppSettings {
     const stored = db.getSetting<Partial<AppSettings>>('settings', {});
     const gateways = gatewayPool.getGateways();
     const hasPlaygroundGw = gateways.some(
@@ -610,7 +611,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         typeof stored.localPlaygroundEnabled === 'boolean'
           ? stored.localPlaygroundEnabled && hasPlaygroundGw
           : hasPlaygroundGw,
-      gateways,
+      gateways: includePersonal ? publicGateways(gateways) : [],
+      ...(includePersonal ? { conversation: conversationPreferences(stored.conversation) } : {}),
       modelRouting: orchestrator.getModelRouting(),
     };
   }
@@ -622,6 +624,23 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       telemetry: false as const,
     };
     let securityPolicyChanged = false;
+    const gateways = Array.isArray(patch.gateways)
+      ? gatewayPool.resolveDrafts(patch.gateways as GatewayEndpoint[]) : null;
+    if (patch.conversation !== undefined) {
+      const previous = conversationPreferences(current.conversation);
+      try {
+        nextStored.conversation = parseConversation(patch.conversation, previous);
+      } catch (err) {
+        throw new HttpRequestError(400, (err as Error).message);
+      }
+      if (previous.reviewAgentChanges !== nextStored.conversation.reviewAgentChanges ||
+          previous.memoryTools !== nextStored.conversation.memoryTools) securityPolicyChanged = true;
+    }
+    if ('dailyBudgetUsd' in patch && (typeof patch.dailyBudgetUsd !== 'number' ||
+        !Number.isFinite(patch.dailyBudgetUsd) || patch.dailyBudgetUsd < 0 ||
+        (patch.dailyBudgetUsd > 0 && patch.dailyBudgetUsd < 0.000001))) {
+      throw new HttpRequestError(400, 'Daily budget must be 0 (unlimited) or at least USD 0.000001.');
+    }
 
     if (isValidLocale(patch.locale)) {
       nextStored.locale = patch.locale;
@@ -659,6 +678,9 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         securityPolicyChanged = true;
       }
       nextStored.piiRedaction = patch.piiRedaction;
+      if (geneCatalog.isEnabled('pii_redactor') !== patch.piiRedaction) {
+        geneCatalog.setGeneEnabled('pii_redactor', patch.piiRedaction);
+      }
     }
     if (typeof patch.allowLanRemote === 'boolean') {
       if (patch.allowLanRemote !== current.allowLanRemote) {
@@ -672,8 +694,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
     db.setSetting('settings', nextStored);
 
-    if (Array.isArray(patch.gateways)) {
-      gatewayPool.saveGateways(patch.gateways as GatewayEndpoint[]);
+    if (gateways) {
+      gatewayPool.saveGateways(gateways);
       securityPolicyChanged = true;
     }
     if (patch.modelRouting && typeof patch.modelRouting === 'object') {
@@ -901,6 +923,10 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
             code: err.code,
             ...(err.meta ?? {}),
           });
+          return;
+        }
+        if (err instanceof GatewayDraftError) {
+          sendJson(res, 400, { error: err.message });
           return;
         }
         if (err instanceof HttpRequestError) {

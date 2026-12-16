@@ -835,6 +835,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   }, [loadSessionDetails, refreshGitDiff, refreshDocuments, refreshWave3Data, refreshInboxReviews]);
 
   useEffect(() => {
+    setMemoryDisabledForTurn(false);
     if (!activeSessionId) return;
     void loadSessionDetails(activeSessionId);
     if (getAuthToken()) {
@@ -1008,7 +1009,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         setSkillError(localeRef.current === 'en' ? 'Wait for this turn to finish before invoking a skill.' : '请在本轮结束后调用技能，输入已保留。');
         return;
       }
-      let outgoingAttachments = !explicitText && mode === 'normal' ? [...composerAttachments] : [];
+      const outgoingAttachments = !explicitText ? [...composerAttachments] : [];
       if (rawContent && activeSessionId) {
         const mentionMatches = Array.from(rawContent.matchAll(/(?:^|\s)@([a-zA-Z0-9_./-]{2,})/g))
           .map((m) => m[1])
@@ -1050,7 +1051,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       if (!explicitText && !isSkill) {
         setComposerText('');
         void setCachedDraft(activeSessionId, '');
-        if (mode === 'normal' && composerAttachments.length > 0) {
+        if (composerAttachments.length > 0) {
           setComposerAttachments([]);
         }
       }
@@ -1128,11 +1129,12 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           content,
           mode,
           modelOverride: activeSession?.model_id || undefined,
-          piiRedaction: settings.piiRedaction,
+          memoryDisabled: memoryDisabledForTurn,
           locale: localeRef.current,
           attachments: lightweightAttachments.length > 0 ? lightweightAttachments : undefined,
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
         });
+        if (res.accepted && !res.command && activeSessionRef.current === activeSessionId) setMemoryDisabledForTurn(false);
         if (isSkill && !explicitText && activeSessionRef.current === activeSessionId && latestText.current === composerText) {
           if (!res.accepted) {
             setSkillError(res.error ?? 'Skill unavailable');
@@ -1176,7 +1178,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       activeSpaceId,
       activeSession?.model_id,
       activeSession?.title,
-      settings.piiRedaction,
+      memoryDisabledForTurn,
       loadSessionDetails,
       refreshWave3Data,
       refreshInboxReviews,

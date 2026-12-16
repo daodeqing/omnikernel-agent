@@ -69,6 +69,7 @@ try {
     previousLocalePreserved: settings.locale === 'en',
   };
   console.log('Settings upgrade check (synthetic key, intercepted HTTPS)', checks);
+  for (const [name, ok] of Object.entries(checks)) assert.equal(ok, true, name);
 } finally {
   globalThis.fetch = realFetch;
   await daemon?.stop();

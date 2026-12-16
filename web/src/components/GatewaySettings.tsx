@@ -37,6 +37,9 @@ import type {
   WebSearchConfig,
 } from '../../../src/types';
 import { api } from '../lib/api';
+import { conversationPreferences, parseConversation } from '../../../src/conversation-preferences';
+import { ConversationSettings } from './ConversationSettings';
+import { GatewayCredentials } from './GatewayCredentials';
 import { useI18n } from '../lib/i18n';
 
 export interface GatewaySettingsProps {
@@ -47,7 +50,7 @@ export interface GatewaySettingsProps {
   genes?: GeneDefinition[];
   probedModels: string[];
   onToggleGene?: (id: string, enabled: boolean) => Promise<void>;
-  onProbeModels: () => Promise<{ endpoints: GatewayEndpoint[]; models: string[] }>;
+  onProbeModels: (drafts: GatewayEndpoint[]) => Promise<{ endpoints: GatewayEndpoint[]; models: string[] }>;
   onDiscoverGateways?: () => Promise<{
     endpoints: GatewayEndpoint[];
     models: string[];
@@ -56,14 +59,14 @@ export interface GatewaySettingsProps {
   }>;
   onTogglePlayground?: (enabled: boolean) => Promise<void>;
   onSaveAll: (payload: {
-    gateways: GatewayEndpoint[];
-    routing: ModelRoutingConfig;
+    gateways?: GatewayEndpoint[];
+    routing?: ModelRoutingConfig;
     settings: Partial<AppSettings>;
   }) => Promise<void>;
   onClose: () => void;
 }
 
-type SettingsTab = 'providers' | 'routing' | 'capabilities' | 'integrations' | 'safety' | 'diagnostics';
+type SettingsTab = 'conversation' | 'providers' | 'routing' | 'capabilities' | 'integrations' | 'safety' | 'diagnostics';
 type LogLevelFilter = 'ALL' | 'INFO' | 'WARN' | 'ERROR';
 
 const DEFAULT_DOC_PARSER: DocumentParserConfig = {
@@ -116,7 +119,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [activeTab, setActiveTab] = useState<SettingsTab>('providers');
   const [gateways, setGateways] = useState<GatewayEndpoint[]>(settings.gateways);
   const [routing, setRouting] = useState<ModelRoutingConfig>(settings.modelRouting);
-  const [dailyBudgetUsd, setDailyBudgetUsd] = useState<number>(settings.dailyBudgetUsd);
+  const [dailyBudgetUsd, setDailyBudgetUsd] = useState(String(settings.dailyBudgetUsd));
+  const [prefs, setPrefs] = useState(() => conversationPreferences(settings.conversation));
   const [strictBudget, setStrictBudget] = useState<boolean>(Boolean(settings.strictBudget));
   const [defaultStrictHonesty, setDefaultStrictHonesty] = useState<boolean>(
     Boolean(settings.defaultStrictHonesty),
@@ -187,6 +191,10 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [integrationsLoaded, setIntegrationsLoaded] = useState(false);
 
   const prevOpenRef = useRef(false);
+  const revision = useRef(0);
+  const edited = useRef(new Set<string>());
+  const [missing, setMissing] = useState<string[]>([]);
+  const original = useRef(settings);
 
   const loadLocalModels = async () => {
     setLocalModelsBusy(true);
@@ -210,6 +218,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   };
 
   const loadCapabilities = async () => {
+    const generation = revision.current;
     try {
       const [docRes, webRes, voiceRes, imSt, a2aSt, mcpAppSt] = await Promise.all([
         api.getDocumentParserConfig().catch(() => null),
@@ -219,20 +228,25 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         api.getA2aStatus().catch(() => null),
         api.listMcpAppResources().catch(() => null),
       ]);
-      if (docRes?.config) {
+      if (revision.current !== generation) return;
+      setMissing([
+        !docRes?.config && 'document', !webRes?.config && 'search', !voiceRes?.config && 'voice',
+        !imSt && 'IM', !a2aSt && 'A2A', !mcpAppSt && 'MCP Apps',
+      ].filter(Boolean) as string[]);
+      if (docRes?.config && !edited.current.has('document')) {
         setDocParserConfig({ ...DEFAULT_DOC_PARSER, ...docRes.config });
       }
-      if (webRes?.config) {
+      if (webRes?.config && !edited.current.has('search')) {
         setWebSearchConfig({ ...DEFAULT_WEB_SEARCH, ...webRes.config });
         setAllowedDomainsText((webRes.config.defaultAllowedDomains ?? []).join(', '));
       }
-      if (voiceRes) {
+      if (voiceRes && !edited.current.has('voice')) {
         setVoiceConfig({ ...DEFAULT_VOICE_CFG, ...voiceRes.config });
         setVoiceEnabledDraft(Boolean(voiceRes.enabled));
       }
-      if (imSt) setImEnabledDraft(Boolean(imSt.enabled));
-      if (a2aSt) setA2aEnabledDraft(Boolean(a2aSt.enabled));
-      if (mcpAppSt) setMcpAppsEnabledDraft(Boolean(mcpAppSt.enabled));
+      if (imSt && !edited.current.has('IM')) setImEnabledDraft(Boolean(imSt.enabled));
+      if (a2aSt && !edited.current.has('A2A')) setA2aEnabledDraft(Boolean(a2aSt.enabled));
+      if (mcpAppSt && !edited.current.has('MCP Apps')) setMcpAppsEnabledDraft(Boolean(mcpAppSt.enabled));
       setW7Summary({
         imChannels: imSt?.channelsCount ?? 0,
         imPendingDrafts: imSt?.pendingDraftsCount ?? 0,
@@ -244,28 +258,37 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       setCapabilitiesLoaded(true);
       setIntegrationsLoaded(true);
     } catch {
+      if (revision.current !== generation) return;
+      setMissing(['document', 'search', 'voice', 'IM', 'A2A', 'MCP Apps']);
       setCapabilitiesLoaded(true);
       setIntegrationsLoaded(true);
     }
   };
 
-  // Sync props ONLY on open transition for activeTab so background settings updates NEVER hijack selected tab
+  // Initialize one draft on opening. Background refresh must never reset edits.
   useEffect(() => {
-    const justOpened = open && !prevOpenRef.current;
+    if (prevOpenRef.current === open) return;
     prevOpenRef.current = open;
-    if (!open) return;
-
-    if (justOpened) {
-      setActiveTab('providers');
-      setProbeError(null);
-      setProbeNotice(null);
-      setCapabilitiesLoaded(false);
-      void loadLocalModels();
-      void loadCapabilities();
+    revision.current++;
+    edited.current.clear();
+    if (!open) {
+      setGateways([]);
+      setProbing(false);
+      return;
     }
+    original.current = settings;
+    setActiveTab('providers');
+    setProbeError(null);
+    setProbeNotice(null);
+    setMissing([]);
+    setCapabilitiesLoaded(false);
+    setIntegrationsLoaded(false);
+    void loadLocalModels();
+    void loadCapabilities();
+    setPrefs(conversationPreferences(settings.conversation));
     setGateways(settings.gateways);
     setRouting(settings.modelRouting);
-    setDailyBudgetUsd(settings.dailyBudgetUsd);
+    setDailyBudgetUsd(String(settings.dailyBudgetUsd));
     setStrictBudget(Boolean(settings.strictBudget));
     setDefaultStrictHonesty(Boolean(settings.defaultStrictHonesty));
     setDefaultPermissionMode(settings.defaultPermissionMode);
@@ -288,6 +311,17 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     ),
   );
 
+  const gatewaysDirty = JSON.stringify(original.current.gateways) !== JSON.stringify(gateways);
+  const routingDirty = JSON.stringify(original.current.modelRouting) !== JSON.stringify(routing);
+  const disabledSource = (key: string) => !capabilitiesLoaded || missing.includes(key);
+  const disabledBridge = (key: string) => !integrationsLoaded || missing.includes(key);
+  const requireCleanRoutes = () => {
+    if (!gatewaysDirty && !routingDirty) return true;
+    setProbeError(locale === 'en' ? 'Save or cancel gateway and role edits before this action.'
+      : '请先保存或取消网关与角色修改，再执行此操作。');
+    return false;
+  };
+
   const handleAddEndpoint = () => {
     const id = `gw-${Date.now().toString(36)}`;
     setGateways((prev) => [
@@ -297,7 +331,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         name: locale === 'en' ? 'Custom Endpoint' : '自定义模型接口',
         baseUrl: 'http://127.0.0.1:11434/v1',
         protocol: 'openai',
-        apiKeys: ['sk-key'],
+        apiKeys: [],
         enabled: true,
         ttlProvider: 'none',
       },
@@ -305,7 +339,11 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   };
 
   const handleUpdateEndpoint = (idx: number, patch: Partial<GatewayEndpoint>) => {
-    setGateways((prev) => prev.map((g, i) => (i === idx ? { ...g, ...patch } : g)));
+    const changed = patch.baseUrl !== undefined || patch.protocol !== undefined || patch.apiKeys !== undefined;
+    setProbeNotice(null);
+    setGateways((prev) => prev.map((g, i) => (i === idx ? {
+      ...g, ...(changed ? { lastError: undefined, latencyMs: undefined, models: [] } : {}), ...patch,
+    } : g)));
   };
 
   const handleRemoveEndpoint = (idx: number) => {
@@ -317,15 +355,27 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     setProbeError(null);
     setProbeNotice(null);
     try {
-      const res = await onProbeModels();
-      if (res.endpoints?.length) setGateways(res.endpoints);
-      if (res.models?.length) setDiscoveredModels(res.models);
-      setProbeNotice(
-        locale === 'en'
-          ? `Probe complete: found ${res.models?.length ?? 0} model(s).`
-          : `探测完成：发现 ${res.models?.length ?? 0} 个可用模型。`,
-      );
-      await loadLocalModels();
+      const generation = revision.current;
+      const res = await onProbeModels(gateways);
+      if (generation !== revision.current) return;
+      // Merge metadata only. New credentials remain in the draft until explicit save.
+      setGateways((current) => current.map((gw) => {
+        const originalDraft = gateways.find((item) => item.id === gw.id);
+        const response = res.endpoints.find((item) => item.id === gw.id);
+        if (!response || originalDraft !== gw) return gw;
+        return { ...gw, baseUrl: response.baseUrl, models: response.models,
+          latencyMs: response.latencyMs, lastError: response.lastError };
+      }));
+      setDiscoveredModels(res.models);
+      const failed = res.endpoints.filter((item) => item.enabled && item.lastError);
+      const count = res.models.length;
+      if (!count || failed.length) {
+        setProbeError(locale === 'en' ? 'Found ' + count + ' models. Check enabled endpoints below.'
+          : '发现 ' + count + ' 个模型。请检查下方已启用的接口。');
+      } else {
+        setProbeNotice(locale === 'en' ? 'Found ' + count + ' model IDs. Select a chat model before saving.'
+          : '已读取 ' + count + ' 个模型 ID。选择对话模型后保存，模型列表不代表调用权限。');
+      }
     } catch (err) {
       setProbeError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -334,13 +384,14 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   };
 
   const handleDiscover = async () => {
-    if (!onDiscoverGateways) return;
+    if (!onDiscoverGateways || !requireCleanRoutes()) return;
     setProbing(true);
     setProbeError(null);
     setProbeNotice(null);
     try {
       const res = await onDiscoverGateways();
-      if (res.endpoints?.length) setGateways(res.endpoints);
+      original.current = { ...original.current, gateways: res.endpoints, modelRouting: res.routing };
+      setGateways(res.endpoints);
       if (res.models?.length) setDiscoveredModels(res.models);
       if (res.routing) setRouting(res.routing);
       setProbeNotice(
@@ -361,13 +412,18 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   };
 
   const handleTogglePlaygroundClick = async () => {
-    if (!onTogglePlayground) return;
+    if (!onTogglePlayground || !requireCleanRoutes()) return;
     setProbing(true);
     setProbeError(null);
     setProbeNotice(null);
     try {
       const next = !settings.localPlaygroundEnabled;
       await onTogglePlayground(next);
+      const saved = await api.getSettings();
+      original.current = { ...original.current, gateways: saved.gateways, modelRouting: saved.modelRouting };
+      setGateways(saved.gateways);
+      setRouting(saved.modelRouting);
+      setDiscoveredModels(saved.gateways.flatMap((gw) => gw.models ?? []));
       setProbeNotice(
         next
           ? locale === 'en'
@@ -432,8 +488,6 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       void loadLogs();
     } else if (nextTab === 'providers') {
       void loadLocalModels();
-    } else if (nextTab === 'capabilities' && !capabilitiesLoaded) {
-      void loadCapabilities();
     }
   };
 
@@ -442,68 +496,60 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     setSaving(true);
     setProbeError(null);
     try {
-      setLocale(selectedLocale);
-      if (capabilitiesLoaded) {
-        const parsedDomains = allowedDomainsText
-          .split(/[\n,]+/)
-          .map((d) => d.trim())
-          .filter(Boolean);
-        await Promise.all([
-          api.saveDocumentParserConfig({
-            mode: docParserConfig.mode,
-            mcpServerId: docParserConfig.mcpServerId?.trim() || undefined,
-            mcpToolName: docParserConfig.mcpToolName?.trim() || undefined,
-            cliCommand: docParserConfig.cliCommand?.trim() || undefined,
-            pinnedVersion: docParserConfig.pinnedVersion?.trim() || undefined,
-            pinnedSha256: docParserConfig.pinnedSha256?.trim() || undefined,
-          }),
-          api.saveWebSearchConfig({
-            mode: webSearchConfig.mode,
-            searxngUrl: webSearchConfig.searxngUrl?.trim() || undefined,
-            mcpServerId: webSearchConfig.mcpServerId?.trim() || undefined,
-            mcpToolName: webSearchConfig.mcpToolName?.trim() || undefined,
-            defaultAllowedDomains: parsedDomains,
-          }),
-          api.saveVoiceConfig({
-            provider: voiceConfig.provider,
-            language: voiceConfig.language,
-            whisperBinaryPath: voiceConfig.whisperBinaryPath,
-            whisperModelPath: voiceConfig.whisperModelPath,
-            sttGatewayId: voiceConfig.sttGatewayId,
-            sttModelId: voiceConfig.sttModelId,
-          }),
-          onToggleGene
-            ? onToggleGene('voice_input', voiceEnabledDraft)
-            : api.patchGene('voice_input', { enabled: voiceEnabledDraft }).then(() => undefined),
-        ]);
+      const en = locale === 'en';
+      const budget = Number(dailyBudgetUsd);
+      if (!dailyBudgetUsd.trim() || !Number.isFinite(budget) || budget < 0 || (budget > 0 && budget < 0.000001)) {
+        setActiveTab('safety');
+        throw new Error(en ? 'Use 0 for unlimited, or at least $0.000001.' : '请输入至少 0.000001 美元，0 表示不限额。');
       }
-
-      if (integrationsLoaded) {
-        const applyGene = (id: string, val: boolean) =>
-          onToggleGene
-            ? onToggleGene(id, val)
-            : api.patchGene(id, { enabled: val }).then(() => undefined);
-        await Promise.all([
-          applyGene('im_bridge', imEnabledDraft),
-          applyGene('a2a_bridge', a2aEnabledDraft),
-          applyGene('mcp_apps', mcpAppsEnabledDraft),
-        ]);
+      try { parseConversation(prefs); } catch {
+        setActiveTab('conversation');
+        throw new Error(en ? 'Check the output limit and compaction threshold.' : '请检查输出上限和压缩阈值。');
       }
-
+      const changed = (key: string) => edited.current.has(key) && !missing.includes(key);
+      if (changed('search') && webSearchConfig.mode === 'mcp' &&
+          (!webSearchConfig.mcpServerId?.trim() || !webSearchConfig.mcpToolName?.trim())) {
+        setActiveTab('capabilities');
+        throw new Error(en ? 'Enter the MCP server ID and search tool name.' : '请填写 MCP 服务 ID 和搜索工具名。');
+      }
+      const applyGene = (id: string, val: boolean) =>
+        onToggleGene ? onToggleGene(id, val) : api.patchGene(id, { enabled: val });
+      if (changed('document')) {
+        await api.saveDocumentParserConfig({
+          ...docParserConfig, cliCommand: docParserConfig.cliCommand?.trim(),
+          mcpServerId: docParserConfig.mcpServerId?.trim(), mcpToolName: docParserConfig.mcpToolName?.trim(),
+          pinnedVersion: docParserConfig.pinnedVersion?.trim(), pinnedSha256: docParserConfig.pinnedSha256?.trim(),
+        });
+      }
+      if (changed('search')) {
+        await api.saveWebSearchConfig({
+          mode: webSearchConfig.mode, searxngUrl: webSearchConfig.searxngUrl?.trim(),
+          mcpServerId: webSearchConfig.mcpServerId?.trim(), mcpToolName: webSearchConfig.mcpToolName?.trim(),
+          defaultAllowedDomains: allowedDomainsText.split(/[\n,，]+/).map((d) => d.trim()).filter(Boolean),
+        });
+      }
+      if (changed('voice')) {
+        await api.saveVoiceConfig(voiceConfig);
+        await applyGene('voice_input', voiceEnabledDraft);
+      }
+      if (changed('IM')) await applyGene('im_bridge', imEnabledDraft);
+      if (changed('A2A')) await applyGene('a2a_bridge', a2aEnabledDraft);
+      if (changed('MCP Apps')) await applyGene('mcp_apps', mcpAppsEnabledDraft);
+      const base = original.current;
+      const patch: Partial<AppSettings> = {};
+      if (budget !== base.dailyBudgetUsd) patch.dailyBudgetUsd = budget;
+      if (strictBudget !== Boolean(base.strictBudget)) patch.strictBudget = strictBudget;
+      if (defaultStrictHonesty !== Boolean(base.defaultStrictHonesty)) patch.defaultStrictHonesty = defaultStrictHonesty;
+      if (defaultPermissionMode !== base.defaultPermissionMode) patch.defaultPermissionMode = defaultPermissionMode;
+      if (piiRedaction !== base.piiRedaction) patch.piiRedaction = piiRedaction;
+      if (selectedLocale !== base.locale) patch.locale = selectedLocale;
+      if (themeMode !== base.themeMode) patch.themeMode = themeMode;
+      if (allowLanRemote !== base.allowLanRemote) patch.allowLanRemote = allowLanRemote;
+      if (JSON.stringify(prefs) !== JSON.stringify(conversationPreferences(base.conversation))) patch.conversation = prefs;
       await onSaveAll({
-        gateways,
-        routing,
-        settings: {
-          locale: selectedLocale,
-          dailyBudgetUsd: Number(dailyBudgetUsd) || 10,
-          strictBudget,
-          defaultStrictHonesty,
-          defaultPermissionMode,
-          piiRedaction,
-          themeMode,
-          allowLanRemote,
-        },
+        gateways: gatewaysDirty ? gateways : undefined, routing: routingDirty ? routing : undefined, settings: patch,
       });
+      if (selectedLocale !== locale) setLocale(selectedLocale);
       onSaveModifiedEnter(draftModifiedEnter);
       onClose();
     } catch (err) {
@@ -526,6 +572,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
 
   const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'providers', label: t.settings.tabProviders, icon: <Server className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    { id: 'conversation', label: locale === 'en' ? 'Conversation' : '对话与执行', icon: <Cpu className="w-3.5 h-3.5" strokeWidth={1.5} /> },
     { id: 'routing', label: t.settings.tabRoles, icon: <GitFork className="w-3.5 h-3.5" strokeWidth={1.5} /> },
     {
       id: 'capabilities',
@@ -605,6 +652,15 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
 
         <form onSubmit={handleSave} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            {(activeTab === 'capabilities' || activeTab === 'integrations') && missing.length > 0 && (
+              <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-[var(--status-warn)]">
+                {locale === 'en' ? 'Unavailable settings will stay unchanged' : '以下设置读取失败，保存时会保留原值'} · {missing.join(', ')}
+                <button type="button" onClick={() => void loadCapabilities()} className="underline cursor-pointer">{locale === 'en' ? 'Retry' : '重新读取'}</button>
+              </div>
+            )}
+            {activeTab === 'conversation' && (
+              <ConversationSettings prefs={prefs} onChange={setPrefs} model={routing.chat.modelId} />
+            )}
             {/* Tab 1: Providers */}
             {activeTab === 'providers' && (
               <section className="space-y-4" data-settings-panel="providers">
@@ -655,18 +711,13 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   </div>
                 )}
 
-                {probeError && (
-                  <div className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-xs text-[var(--status-danger)]">
-                    {probeError}
-                  </div>
-                )}
 
                 <div className="space-y-3">
                   {gateways.map((gw, idx) => {
                     const protocol: GatewayProtocol = gw.protocol ?? 'openai';
                     return (
                       <div
-                        key={gw.id}
+                        key={gw.id} data-gateway={gw.id}
                         className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-3 text-xs"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -704,6 +755,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                             </select>
                             <input
                               type="text"
+                              data-testid="gateway-url"
+                              aria-label={gw.name + ' URL'}
                               value={gw.baseUrl}
                               onChange={(e) =>
                                 handleUpdateEndpoint(idx, { baseUrl: e.target.value })
@@ -747,24 +800,19 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                           </div>
                         )}
 
-                        <div>
-                          <span className="text-[11px] text-[var(--fg-muted)] block mb-1.5">
-                            {t.settings.apiKeysLabel}
-                          </span>
-                          <textarea
-                            rows={2}
-                            value={gw.apiKeys.join('\n')}
-                            onChange={(e) =>
-                              handleUpdateEndpoint(idx, {
-                                apiKeys: e.target.value
-                                  .split(/[\n,]+/)
-                                  .map((k) => k.trim())
-                                  .filter(Boolean),
-                              })
-                            }
-                            className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
-                          />
-                        </div>
+                        <GatewayCredentials endpoint={gw} onChange={(patch) => handleUpdateEndpoint(idx, patch)} />
+                        {gw.enabled && !gw.lastError && !!gw.models?.length && (
+                          <label className="flex flex-wrap items-center gap-2 min-w-0 text-[11px] text-[var(--fg-muted)]">
+                            {locale === 'en' ? 'Default chat model' : '默认对话模型'}
+                            <select data-testid="gateway-chat-model"
+                              className="flex-1 min-w-0 max-w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2 py-1.5 bg-[var(--bg-surface)] text-[var(--fg-primary)]"
+                              value={routing.chat.gatewayId === gw.id ? routing.chat.modelId : ''}
+                              onChange={(e) => setRouting((prev) => ({ ...prev, chat: { gatewayId: gw.id, modelId: e.target.value } }))}>
+                              <option value="" disabled>{locale === 'en' ? 'Choose a chat-capable model' : '选择支持对话的模型'}</option>
+                              {gw.models.map((model) => <option key={model} value={model}>{model}</option>)}
+                            </select>
+                          </label>
+                        )}
 
                         <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-subtle)]/50">
                           <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
@@ -1047,6 +1095,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                           </select>
                           <input
                             type="text"
+                            data-role-model={role}
+                            aria-label={label + ' ID'}
                             list="omni-model-datalist"
                             value={target.modelId}
                             onChange={(e) =>
@@ -1087,7 +1137,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                 </div>
 
                 {/* 1. Document Parser */}
-                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
+                <fieldset disabled={disabledSource('document')} onChangeCapture={() => edited.current.add('document')} className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
                   <div className="font-medium text-[var(--fg-primary)]">
                     {locale === 'en' ? 'Document Parser (Docling MCP / Local CLI)' : '文档解析器（Docling MCP / 本地 CLI）'}
                   </div>
@@ -1181,10 +1231,10 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       />
                     </label>
                   )}
-                </div>
+                </fieldset>
 
                 {/* 2. Web Search Source */}
-                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
+                <fieldset disabled={disabledSource('search')} onChangeCapture={() => edited.current.add('search')} className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
                   <div className="font-medium text-[var(--fg-primary)]">
                     {locale === 'en' ? 'Web Search Source' : '联网搜索源'}
                   </div>
@@ -1231,6 +1281,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                         </span>
                         <input
                           type="text"
+                          data-testid="settings-search-mcp-server" required
                           value={webSearchConfig.mcpServerId ?? ''}
                           onChange={(e) =>
                             setWebSearchConfig((prev) => ({ ...prev, mcpServerId: e.target.value }))
@@ -1241,6 +1292,15 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       </label>
                     )}
                   </div>
+                  {webSearchConfig.mode === 'mcp' && (
+                    <label className="block text-[11px] text-[var(--fg-muted)]">
+                      {locale === 'en' ? 'MCP search tool name' : 'MCP 搜索工具名'}
+                      <input type="text" data-testid="settings-search-mcp-tool" required
+                        value={webSearchConfig.mcpToolName ?? ''} placeholder="web_search"
+                        onChange={(e) => setWebSearchConfig((prev) => ({ ...prev, mcpToolName: e.target.value }))}
+                        className="mt-1 w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] omni-mono" />
+                    </label>
+                  )}
                   <label className="space-y-1 block">
                     <span className="text-[11px] text-[var(--fg-muted)] block">
                       {locale === 'en'
@@ -1256,10 +1316,10 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
                     />
                   </label>
-                </div>
+                </fieldset>
 
                 {/* 3. Voice Input Adapter */}
-                <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
+                <fieldset disabled={disabledSource('voice')} onChangeCapture={() => edited.current.add('voice')} className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="font-medium text-[var(--fg-primary)]">
                       {locale === 'en'
@@ -1388,7 +1448,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       </label>
                     </div>
                   )}
-                </div>
+                </fieldset>
               </section>
             )}
 
@@ -1413,7 +1473,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       type="checkbox"
                       data-testid="settings-im-bridge-toggle"
                       checked={imEnabledDraft}
-                      onChange={(e) => setImEnabledDraft(e.target.checked)}
+                      disabled={disabledBridge('IM')}
+                      onChange={(e) => { edited.current.add('IM'); setImEnabledDraft(e.target.checked); }}
                       className="accent-[var(--accent)] mt-0.5"
                     />
                     <div className="space-y-1 flex-1 min-w-0">
@@ -1442,7 +1503,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       type="checkbox"
                       data-testid="settings-a2a-bridge-toggle"
                       checked={a2aEnabledDraft}
-                      onChange={(e) => setA2aEnabledDraft(e.target.checked)}
+                      disabled={disabledBridge('A2A')}
+                      onChange={(e) => { edited.current.add('A2A'); setA2aEnabledDraft(e.target.checked); }}
                       className="accent-[var(--accent)] mt-0.5"
                     />
                     <div className="space-y-1 flex-1 min-w-0">
@@ -1474,7 +1536,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       type="checkbox"
                       data-testid="settings-mcp-apps-toggle"
                       checked={mcpAppsEnabledDraft}
-                      onChange={(e) => setMcpAppsEnabledDraft(e.target.checked)}
+                      disabled={disabledBridge('MCP Apps')}
+                      onChange={(e) => { edited.current.add('MCP Apps'); setMcpAppsEnabledDraft(e.target.checked); }}
                       className="accent-[var(--accent)] mt-0.5"
                     />
                     <div className="space-y-1 flex-1 min-w-0">
@@ -1513,13 +1576,14 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
 
                 <div className="grid grid-cols-1 min-[640px]:grid-cols-2 min-[820px]:grid-cols-4 gap-3 text-xs">
                   <label className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
-                    <span className="text-[var(--fg-muted)] block">{t.settings.dailyBudgetLabel}</span>
+                    <span className="text-[var(--fg-muted)] block">{t.settings.dailyBudgetLabel} · {locale === 'en' ? '0 = unlimited' : '0 表示不限额'}</span>
                     <input
                       type="number"
                       min={0}
                       step="any"
+                      data-testid="settings-budget" required
                       value={dailyBudgetUsd}
-                      onChange={(e) => setDailyBudgetUsd(Number(e.target.value))}
+                      onChange={(e) => setDailyBudgetUsd(e.target.value)}
                       className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] tabular-nums omni-mono focus:outline-none focus:border-[var(--accent)]"
                     />
                   </label>
@@ -1654,8 +1718,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       </span>
                       <span className="text-[11px] text-[var(--fg-muted)] block">
                         {locale === 'en'
-                          ? 'Automatically halt new model requests once the daily USD budget limit is reached.'
-                          : '达到每日美元预算上限后立即阻断新模型请求，防止意外超额消耗。'}
+                          ? 'Also block unknown model prices. The daily limit estimates text usage across all keys. External services bill separately.'
+                          : '额外拦截价格未知的模型。每日上限按所有密钥合计估算文本费用，外部服务另计。'}
                       </span>
                     </div>
                   </label>
@@ -1827,6 +1891,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
               })()}
           </div>
 
+          {probeError && <div role="alert" className="mx-5 mb-2 px-3 py-2 text-xs max-h-20 overflow-auto break-words text-[var(--status-danger)]">{probeError}</div>}
           <div className="px-5 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-end gap-2 shrink-0">
             {activeTab === 'diagnostics' ? (
               <button
@@ -1847,7 +1912,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || probing}
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-95 disabled:opacity-50 cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" strokeWidth={1.5} />

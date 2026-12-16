@@ -6,10 +6,12 @@ import {
   PLAYGROUND_BASE_URL,
   PLAYGROUND_MODELS,
   PRICING_VERSION,
+  publicGateways,
 } from '../../providers/gateway-pool.js';
 import type { GatewayEndpoint, ModelRole, ModelRoutingConfig } from '../../types.js';
 import {
   assertMasterPrincipal,
+  getRequestPrincipal,
   type DaemonRouteContext,
   HttpRequestError,
   readJsonBody,
@@ -27,7 +29,7 @@ export async function handleGatewayRoutes(
 ): Promise<boolean> {
   // GET /api/gateways
   if (method === 'GET' && pathname === '/api/gateways') {
-    sendJson(res, 200, { gateways: ctx.gatewayPool.getGateways() });
+    sendJson(res, 200, { gateways: publicGateways(ctx.gatewayPool.getGateways()) });
     return true;
   }
 
@@ -43,18 +45,25 @@ export async function handleGatewayRoutes(
     if (!list) {
       throw new HttpRequestError(400, 'gateways array is required');
     }
-    const saved = ctx.gatewayPool.saveGateways(list as GatewayEndpoint[]);
+    const saved = ctx.gatewayPool.saveGateways(ctx.gatewayPool.resolveDrafts(list as GatewayEndpoint[]));
     ctx.safetyGuard.bumpPolicyVersion();
-    sendJson(res, 200, { gateways: saved });
+    sendJson(res, 200, { gateways: publicGateways(saved) });
     return true;
   }
 
-  // GET /api/gateways/models
-  if (method === 'GET' && pathname === '/api/gateways/models') {
-    const probed = await ctx.gatewayPool.probeModels();
+  // POST tests unsaved inputs and never persists credentials, catalogs or routing.
+  if ((method === 'GET' || method === 'POST') && pathname === '/api/gateways/models') {
+    assertMasterPrincipal(req, 'Probe gateways');
+    let drafts: GatewayEndpoint[] | undefined;
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!Array.isArray(body.gateways)) throw new HttpRequestError(400, 'gateways array is required');
+      drafts = ctx.gatewayPool.resolveDrafts(body.gateways as GatewayEndpoint[]);
+    }
+    const probed = await ctx.gatewayPool.probeModels(drafts);
     const modelNames = Array.from(new Set(probed.models.map((m) => m.id)));
     sendJson(res, 200, {
-      endpoints: probed.endpoints,
+      endpoints: publicGateways(probed.endpoints),
       models: modelNames,
       probedModels: probed.models,
     });
@@ -85,7 +94,7 @@ export async function handleGatewayRoutes(
     }
 
     sendJson(res, 200, {
-      endpoints: discovered.endpoints,
+      endpoints: publicGateways(discovered.endpoints),
       models: modelNames,
       probedModels: discovered.models,
       discoveredProviders: discovered.discoveredProviders,
@@ -169,7 +178,7 @@ export async function handleGatewayRoutes(
     const savedSettings = ctx.saveAppSettings({ localPlaygroundEnabled: enabled });
     sendJson(res, 200, {
       enabled,
-      gateways: savedGateways,
+      gateways: publicGateways(savedGateways),
       settings: savedSettings,
     });
     return true;
@@ -265,7 +274,7 @@ export async function handleGatewayRoutes(
 
   // GET /api/settings
   if (method === 'GET' && pathname === '/api/settings') {
-    sendJson(res, 200, ctx.getAppSettings());
+    sendJson(res, 200, ctx.getAppSettings(getRequestPrincipal(req).role === 'master'));
     return true;
   }
 
