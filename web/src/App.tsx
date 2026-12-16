@@ -172,7 +172,12 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   }, [stream.ancestryChain.length, stream.sessionLive.text, pendingRetryId, uiMode]);
 
   const handleDecideApproval: ApprovalBannerProps['onDecide'] = async (id, decision, note) => {
-    await api.decideApproval(id, decision, note);
+    try {
+      const saved = await api.decideApproval(id, decision, note);
+      boot.setApprovals((items) => items.map((approval) => approval.id === id ? saved : approval));
+    } catch (err) {
+      boot.setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
     await boot.refreshBootstrap();
   };
 
@@ -1209,6 +1214,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           if (cs) boot.setColdStart(cs);
         }}
         onProbeModels={api.probeGatewayModels}
+        onCheckFinished={boot.refreshBootstrap}
         onSaveAll={async ({ gateways, routing, settings: patch }) => {
           const merged = await api.saveSettings({ ...patch, gateways, modelRouting: routing });
           boot.setSettings(merged);

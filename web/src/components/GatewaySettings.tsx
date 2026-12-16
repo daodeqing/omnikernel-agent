@@ -53,6 +53,7 @@ export interface GatewaySettingsProps {
   genes?: GeneDefinition[];
   probedModels: string[];
   onToggleGene?: (id: string, enabled: boolean) => Promise<void>;
+  onCheckFinished: () => Promise<void>;
   onProbeModels: (drafts: GatewayEndpoint[]) => Promise<{ endpoints: GatewayEndpoint[]; models: string[] }>;
   onDiscoverGateways?: () => Promise<{
     endpoints: GatewayEndpoint[];
@@ -112,6 +113,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   probedModels,
   onToggleGene,
   onProbeModels,
+  onCheckFinished,
   onDiscoverGateways,
   onTogglePlayground,
   onSaveAll,
@@ -141,6 +143,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [selectedLocale, setSelectedLocale] = useState<AppLocale>(locale);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [probeNotice, setProbeNotice] = useState<string | null>(null);
   const [discoveredModels, setDiscoveredModels] = useState<string[]>(probedModels);
@@ -197,6 +200,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
 
   const prevOpenRef = useRef(false);
   const revision = useRef(0);
+  const formVersion = useRef(0);
   const edited = useRef(new Set<string>());
   const [missing, setMissing] = useState<string[]>([]);
   const original = useRef(settings);
@@ -397,6 +401,37 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       setProbeError(err instanceof Error ? err.message : String(err));
     } finally {
       setProbing(false);
+    }
+  };
+
+  const chatGateway = gateways.find((g) => g.id === routing.chat.gatewayId && g.enabled);
+  const checkReady = chatGateway && chatGateway.baseUrl !== 'omnikernel://playground' && chatCandidate(routing.chat.modelId);
+  const checkDirty = gatewaysDirty || routingDirty || edited.current.has('pricing') ||
+    strictBudget !== Boolean(original.current.strictBudget) || Number(dailyBudgetUsd) !== original.current.dailyBudgetUsd ||
+    JSON.stringify(prefs) !== JSON.stringify(conversationPreferences(original.current.conversation));
+  const checkChat = async () => {
+    if (!chatGateway || !checkReady || checkDirty || checking || probing) return;
+    const generation = revision.current;
+    const change = formVersion.current;
+    const current = () => generation === revision.current && change === formVersion.current;
+    setChecking(true);
+    setProbeError(null);
+    setProbeNotice(null);
+    try {
+      const result = await api.checkChat({
+        gatewayId: chatGateway.id, baseUrl: chatGateway.baseUrl, modelId: routing.chat.modelId,
+      });
+      if (!current()) return;
+      const usage = result.estimatedUsd === null
+        ? (locale === 'en' ? 'Usage not reported' : '网关未返回用量')
+        : (result.promptTokens + result.completionTokens) + ' tokens · ≈ $' + result.estimatedUsd.toFixed(6);
+      setProbeNotice((locale === 'en' ? 'Received text' : '已收到文本回复') + ' · ' + routing.chat.modelId +
+        ' · ' + result.latencyMs + ' ms · ' + usage);
+    } catch (err) {
+      if (current()) setProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChecking(false);
+      await onCheckFinished();
     }
   };
 
@@ -680,7 +715,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
           })}
         </div>
 
-        <form onSubmit={handleSave} onChangeCapture={() => { if (probeError) setProbeError(null); }} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <form onSubmit={handleSave} onChangeCapture={() => { formVersion.current++; if (probeError) setProbeError(null); if (probeNotice) setProbeNotice(null); }} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           <div ref={panel} className="flex-1 overflow-y-auto p-5 space-y-4">
             {(activeTab === 'capabilities' || activeTab === 'integrations') && missing.length > 0 && (
               <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-[var(--status-warn)]">
@@ -707,7 +742,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     {onDiscoverGateways && (
                       <button
                         type="button"
-                        disabled={probing}
+                        disabled={probing || checking}
                         onClick={handleDiscover}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--status-ok)_10%,var(--bg-elevated))] text-[var(--status-ok)] hover:border-[var(--status-ok)] disabled:opacity-50 cursor-pointer"
                       >
@@ -717,7 +752,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     )}
                     <button
                       type="button"
-                      disabled={probing}
+                      disabled={probing || checking}
                       data-testid="probe-drafts"
                       onClick={handleProbe}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
@@ -736,8 +771,24 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   </div>
                 </div>
 
+                {checkReady && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius-md)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-3">
+                    <div className="min-w-0 flex-1 basis-[240px] text-[11px] leading-relaxed text-[var(--fg-muted)]">
+                      <div className="text-xs font-medium text-[var(--fg-primary)] break-all">{chatGateway?.name} · {routing.chat.modelId}</div>
+                      {checkDirty ? (locale === 'en' ? 'Save changes and reopen settings to test.' : '保存更改后重新打开设置即可试发。')
+                        : locale === 'en' ? 'First key only. Fixed prompt, up to 128 output tokens. No history or tools.'
+                        : '只用第一把密钥，发固定短句，最多输出 128 Token。不带历史和工具。'}
+                    </div>
+                    <button type="button" data-testid="check-chat" onClick={() => void checkChat()}
+                      disabled={checkDirty || checking || probing || saving}
+                      className="text-xs px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-50">
+                      {checking ? (locale === 'en' ? 'Checking…' : '试发中…') :
+                        (locale === 'en' ? 'Send test · may cost' : '试发一条 · 可能计费')}
+                    </button>
+                  </div>
+                )}
                 {probeNotice && (
-                  <div className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] text-xs text-[var(--status-ok)]">
+                  <div role="status" data-testid="gateway-notice" className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-ok)] bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] break-all text-xs text-[var(--status-ok)]">
                     {probeNotice}
                   </div>
                 )}
@@ -1061,7 +1112,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     </div>
                     <button
                       type="button"
-                      disabled={probing}
+                      disabled={probing || checking}
                       onClick={handleTogglePlaygroundClick}
                       className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer shrink-0 ${
                         settings.localPlaygroundEnabled
@@ -1965,7 +2016,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving || probing}
+                  disabled={saving || probing || checking}
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-95 disabled:opacity-50 cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" strokeWidth={1.5} />

@@ -73,7 +73,13 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
     cacheHitRate: 0,
   });
   const [coldStart, setColdStart] = useState<ColdStartBreakdown>(DEFAULT_COLD_START);
-  const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const [approvals, replaceApprovals] = useState<ApprovalRecord[]>([]);
+  const approvalRevision = useRef(0);
+  const bootstrapGeneration = useRef(0);
+  const setApprovals = useCallback((next: React.SetStateAction<ApprovalRecord[]>) => {
+    approvalRevision.current++;
+    replaceApprovals(next);
+  }, []);
   const [probedModels, setProbedModels] = useState<string[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [bootstrapReady, setBootstrapReady] = useState(false);
@@ -104,7 +110,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   }, [probedModels, settings, activeSession?.model_id]);
 
   const applyBootstrapData = useCallback(
-    (data: BootstrapPayload) => {
+    (data: BootstrapPayload, authoritative = false) => {
       setSpaces(data.spaces);
       setSessions(data.sessions);
       setGenes(data.genes);
@@ -112,7 +118,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
       setOmarchyPalette(data.omarchyPalette);
       setBudget(data.budget);
       setColdStart(data.coldStart);
-      setApprovals(data.approvals);
+      if (authoritative) replaceApprovals(data.approvals);
 
       applyThemeState(data.settings.themeMode, data.omarchyPalette);
       onSetThemeMode?.(data.settings.themeMode);
@@ -133,10 +139,19 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
     [onSetThemeMode],
   );
 
-  const refreshBootstrap = useCallback(async () => {
+  const refreshBootstrap = useCallback(async (): Promise<void> => {
+    const generation = ++bootstrapGeneration.current;
     try {
-      const boot = await api.getBootstrap();
-      applyBootstrapData(boot);
+      // A tool can request approval again before the previous HTTP refresh
+      // returns. Only apply a snapshot that also covers the latest WS event.
+      let revision: number;
+      let boot: BootstrapPayload;
+      do {
+        revision = approvalRevision.current;
+        boot = await api.getBootstrap();
+        if (generation !== bootstrapGeneration.current) return;
+      } while (revision !== approvalRevision.current);
+      applyBootstrapData(boot, true);
       void setCachedBootstrap(boot);
       setAuthModalOpen(false);
       setBootstrapReady(true);
@@ -151,9 +166,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
             const disc = await api.discoverGateways(true);
             if (disc.models.length > 0) {
               setProbedModels((prev) => Array.from(new Set([...prev, ...disc.models])));
-              const refreshed = await api.getBootstrap();
-              applyBootstrapData(refreshed);
-              void setCachedBootstrap(refreshed);
+              await refreshBootstrap();
             }
           } catch {
             // Silent auto-probe failure on clean first launch
@@ -161,6 +174,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
         })();
       }
     } catch (err) {
+      if (generation !== bootstrapGeneration.current) return;
       if (err instanceof ApiAuthError) {
         setAuthModalOpen(true);
       } else {

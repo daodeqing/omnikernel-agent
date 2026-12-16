@@ -1,3 +1,4 @@
+import { RoleRequestError } from '../../providers/role-request-service.js';
 import { chatCandidate } from '../../model-selection.js';
 import { parseCustomPricing } from '../../model-pricing.js';
 import fs from 'node:fs';
@@ -19,6 +20,8 @@ import {
   readJsonBody,
   sendJson,
 } from './context.js';
+
+const checking = new WeakSet<DaemonRouteContext>();
 
 export async function handleGatewayRoutes(
   ctx: DaemonRouteContext,
@@ -69,6 +72,66 @@ export async function handleGatewayRoutes(
       models: modelNames,
       probedModels: probed.models,
     });
+    return true;
+  }
+
+  // One user-triggered, billed request on the saved route only. Never accept
+  // arbitrary prompts, endpoints or credentials here, or return upstream bodies.
+  if (method === 'POST' && pathname === '/api/gateways/check-chat') {
+    assertMasterPrincipal(req, 'Check chat model');
+    const body = await readJsonBody(req);
+    const settings = ctx.getAppSettings();
+    const chat = settings.modelRouting.chat;
+    const en = settings.locale === 'en';
+    const title = (zh: string, english: string) => en ? english : zh;
+    const target = settings.gateways.find((g) => g.id === chat.gatewayId && g.enabled);
+    if (!target || !chat.modelId || target.baseUrl === PLAYGROUND_BASE_URL ||
+        body.gatewayId !== target.id || body.modelId !== chat.modelId || body.baseUrl !== target.baseUrl) {
+      throw new HttpRequestError(409, title('请先保存明确的网关和对话模型，再重新打开设置。', 'Save a specific gateway and chat model, then reopen settings.'));
+    }
+    if (checking.has(ctx)) throw new HttpRequestError(409, title('正在试发。', 'A check is in progress.'));
+    checking.add(ctx);
+    const started = Date.now();
+    try {
+      const locked = ctx.roleRequestService.resolveLockedTarget({ role: 'chat', allowPlayground: false });
+      if (locked.gatewayId !== target.id || locked.modelId !== chat.modelId) {
+        throw new HttpRequestError(409, title('请核对所选网关和模型 ID。', 'Check the gateway and model ID.'));
+      }
+      const result = await ctx.roleRequestService.executeRoleRequest({
+        role: 'chat', stepId: 'desktop_check', gatewayId: target.id, modelId: chat.modelId,
+        messages: [{ role: 'user', content: 'Reply with only OK.' }], stream: false, maxTokens: 128,
+        locale: settings.locale, singleAttempt: true, allowPlayground: false, signal: AbortSignal.timeout(30_000),
+      });
+      const { content, toolCalls, promptTokens, completionTokens, finishReason } = result.response;
+      if (finishReason === 'length' || toolCalls.length || !content.trim()) {
+        throw new HttpRequestError(422, finishReason === 'length'
+          ? title('已连接，但在试发上限内没有完整回答。', 'Connected, but the test reply was truncated.')
+          : title('网关没有返回可用的文本回答。', 'No usable text from the model.'));
+      }
+      sendJson(res, 200, {
+        ok: true, latencyMs: Math.max(1, Date.now() - started),
+        promptTokens, completionTokens,
+        estimatedUsd: promptTokens + completionTokens > 0 ? result.estimatedUsd : null,
+        budget: ctx.roleRequestService.getBudgetStatus(),
+      });
+    } catch (err) {
+      if (err instanceof HttpRequestError) throw err;
+      const code = err instanceof RoleRequestError ? err.code : '';
+      const status = err instanceof Error && err.message.match(/#key1 HTTP (\d{3})\b/)?.[1];
+      const reason =
+        code === 'DAILY_BUDGET_EXCEEDED' ? title('试发将超过今日预算，未发送。', 'Daily budget would be exceeded. Nothing sent.') :
+        code === 'PRICING_UNKNOWN' ? title('严格预算要求先填写模型价格，未发送。', 'Strict budget requires a price. Nothing sent.') :
+        code === 'MODEL_UNCONFIGURED' ? title('请选择支持对话的模型。', 'Select a chat model.') :
+        status === '401' ? title('请检查第一把密钥。', 'Check the first key.') :
+        status === '403' ? title('服务拒绝访问，请检查模型权限。', 'Access denied. Check model permissions.') :
+        status === '404' ? title('请检查接口地址和模型 ID。', 'Check the endpoint and model ID.') :
+        status === '429' ? title('限流或可用额度不足。', 'Rate limit or insufficient quota.') :
+        title('未收到有效回答，请检查连接和协议。', 'No valid answer. Check the connection and protocol.');
+      throw new HttpRequestError(code === 'DAILY_BUDGET_EXCEEDED' || code === 'PRICING_UNKNOWN' ? 402 : 422,
+        (status ? 'HTTP ' + status + ' · ' : '') + reason);
+    } finally {
+      checking.delete(ctx);
+    }
     return true;
   }
 

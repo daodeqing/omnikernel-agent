@@ -464,6 +464,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   // Mount WebSocket + initial cache + bootstrap sync
   useEffect(() => {
     const token = getAuthToken();
+    let disposed = false;
     const ws = new OmniWsClient();
     wsRef.current = ws;
 
@@ -580,7 +581,10 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         const apr = (payload.approval ?? payload) as ApprovalRecord;
         if (apr?.id) {
           callbacksRef.current.onSetApprovals((prev) => prev.map((x) => (x.id === apr.id ? apr : x)));
-          void callbacksRef.current.onRefreshBootstrap();
+          // The next request may already be pending. The run or the deciding
+          // window will refresh the inbox without racing a second HTTP snapshot.
+          callbacksRef.current.onSetSessions((prev) => prev.map((s) => s.id === apr.session_id
+            ? { ...s, pending_approvals: Math.max(0, (s.pending_approvals ?? 0) - 1) } : s));
         }
         return;
       }
@@ -829,7 +833,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
 
     void (async () => {
       const cached = await getCachedBootstrap();
-      if (cached) {
+      if (disposed) return;
+      if (cached && !callbacksRef.current.bootstrapReady) {
         callbacksRef.current.onApplyBootstrap(cached);
       }
       if (!token) {
@@ -840,6 +845,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     })();
 
     return () => {
+      disposed = true;
       unsubState();
       unsubEvents();
       ws.disconnect();

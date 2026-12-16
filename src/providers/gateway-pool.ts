@@ -651,7 +651,8 @@ export class GatewayPool {
 
       const keys = ep.apiKeys.length > 0 ? ep.apiKeys : [''];
 
-      for (let keyIndex = 0; keyIndex < keys.length; keyIndex += 1) {
+      const attempts = req.singleAttempt ? 1 : keys.length;
+      for (let keyIndex = 0; keyIndex < attempts; keyIndex += 1) {
         if (req.signal?.aborted) {
           throw new DOMException('Aborted', 'AbortError');
         }
@@ -691,6 +692,7 @@ export class GatewayPool {
 
         const startedAt = Date.now();
         let deliveredPartialOutput = false;
+        let accepted = false;
         const wrappedOnDelta = req.onDelta
           ? (d: { text?: string; reasoning?: string }) => {
               if (d.text || d.reasoning) {
@@ -711,7 +713,8 @@ export class GatewayPool {
 
           if (!response.ok) {
             const errBody = await response.text().catch(() => '');
-            const reason = `${ep.id}#key${keyIndex + 1} HTTP ${response.status}: ${cleanError(errBody, keys).slice(0, 200)}`;
+            const reason = `${ep.id}#key${keyIndex + 1} HTTP ${response.status}` +
+              (req.singleAttempt ? '' : ': ' + cleanError(errBody, keys).slice(0, 200));
             attemptErrors.push(reason);
             this.recordEndpointStatus(ep.id, Date.now() - startedAt, reason);
 
@@ -729,6 +732,7 @@ export class GatewayPool {
             throw new InvalidGatewayRequest(reason);
           }
 
+          accepted = true;
           const contentType = (response.headers.get('content-type') || '').toLowerCase();
           let parsed: CompleteChatResponse;
 
@@ -757,6 +761,13 @@ export class GatewayPool {
           return parsed;
         } catch (error) {
           if (error instanceof InvalidGatewayRequest) throw error;
+          if (accepted && !(error instanceof StreamInterruptedError)) {
+            // The provider already accepted the request. A decoding failure is not
+            // grounds to charge another key or to release the budget reservation.
+            throw new StreamInterruptedError('Provider response could not be completed', {
+              partialDelivered: deliveredPartialOutput, unknownUsage: true,
+            });
+          }
           if (req.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
             if (deliveredPartialOutput) {
               throw new StreamInterruptedError('Stream aborted after partial output delivery', {

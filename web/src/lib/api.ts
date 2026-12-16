@@ -791,6 +791,13 @@ export const api = {
     return requestJson('/api/gateways/models', { method: 'POST', body: JSON.stringify({ gateways }) });
   },
 
+  checkChat(target: { gatewayId: string; baseUrl: string; modelId: string }): Promise<{
+    ok: true; latencyMs: number; promptTokens: number; completionTokens: number;
+    estimatedUsd: number | null; budget: BootstrapPayload['budget'];
+  }> {
+    return requestJson('/api/gateways/check-chat', { method: 'POST', body: JSON.stringify(target) });
+  },
+
   discoverGateways(autoAssign = true): Promise<{
     endpoints: GatewayEndpoint[];
     models: string[];

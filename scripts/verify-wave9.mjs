@@ -72,8 +72,10 @@ const fixture = http.createServer(async (req, res) => {
   if (!req.url?.endsWith('/chat/completions')) return json(res, {}, 404);
   posted.push({ ...data, path: req.url, credential: auth(req) });
   const next = replies.shift() ?? {};
+  if (next.httpError) return json(res, { error: 'Echo ' + key }, next.httpError);
+  if (next.invalid) { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{'); }
   const usage = { prompt_tokens: 120, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 10 } };
-  const answer = { role: 'assistant', content: next.tool ? null : 'Desktop fixture answer ' + posted.length,
+  const answer = { role: 'assistant', content: next.tool ? null : next.empty ? '' : 'Desktop fixture answer ' + posted.length,
     ...(next.tool ? { tool_calls: [next.tool] } : {}) };
   if (next.pause) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -394,6 +396,40 @@ async function routingAndSpeech() {
   await assert.rejects(request(model, { gatewayId: undefined }), { code: 'MODEL_UNCONFIGURED' });
   assert.equal(posted.length, prev);
   await select(gatewayId);
+  const chatCheck = '/api/gateways/check-chat';
+  const target = { gatewayId, baseUrl: main.baseUrl, modelId: model };
+  await options([{ ...main, apiKeys: [key, other] }, second]);
+  await api(chatCheck, { ...target, baseUrl: second.baseUrl }, 'POST', 409);
+  await api(chatCheck, { ...target, modelId: 'different' }, 'POST', 409);
+  await api(chatCheck, target, 'POST', 401, 'wrong');
+  await put(cfg, { dailyBudgetUsd: 0.000001, strictBudget: true });
+  await api(chatCheck, target, 'POST', 402);
+  assert.equal(posted.length, prev);
+  await put(cfg, { dailyBudgetUsd: 10 });
+  for (const httpError of [401, 403, 404, 429, 503]) {
+    const count = posted.length;
+    replies.push({ httpError });
+    assert.match(JSON.stringify(await api(chatCheck, target, 'POST', 422)), new RegExp('HTTP ' + httpError));
+    assert.equal(posted.length, count + 1);
+    assert.equal(last().credential, 1);
+    assert.equal(last().path, '/original/chat/completions');
+  }
+  for (const item of [{ empty: true }, { finish: 'length' }, { invalid: true }, { tool: tool('read_file', { path: 'anything' }) }]) {
+    const count = posted.length;
+    replies.push(item);
+    await api(chatCheck, target, 'POST', 422);
+    assert.equal(posted.length, count + 1);
+  }
+  const result = await api(chatCheck, { ...target, messages: ['ignored'], maxTokens: 99999 });
+  assert.ok(result.ok && result.estimatedUsd > 0 && result.latencyMs > 0);
+  assert.equal(result.promptTokens, 120);
+  assert.equal(result.completionTokens, 20);
+  assert.doesNotMatch(JSON.stringify(result), /Desktop fixture/);
+  assert.deepEqual(last().messages, [{ role: 'user', content: 'Reply with only OK.' }]);
+  assert.equal(last().max_completion_tokens, 128);
+  assert.equal(last().tools, undefined);
+  await options([main, second]);
+  console.log('PASS 9.14  saved route, single attempt, privacy, budget preflight, usage and unusable chat responses');
   await request('second/' + model);
   assert.equal(last().path, '/alternative/chat/completions');
   assert.equal(last().model, model);
@@ -779,6 +815,28 @@ process.stdout.write('Offline WAV verified');
   await submit();
   await mic.waitFor({ state: 'hidden' });
   console.log('PASS 9.12  virtual microphone, PCM WAV, local process, chosen gateway and browser language, no auto-send');
+
+  await open();
+  const beforeTest = posted.length;
+  const beforeHistory = daemon.sessionTree.getAncestryChain(sid).length;
+  const testChat = dialog.getByTestId('check-chat');
+  await testChat.click();
+  await dialog.getByTestId('gateway-notice').filter({ hasText: '已收到文本回复' }).waitFor();
+  assert.equal(posted.length, beforeTest + 1);
+  assert.equal(last().credential, 2);
+  assert.equal(last().path, '/final/chat/completions');
+  assert.deepEqual(last().messages, [{ role: 'user', content: 'Reply with only OK.' }]);
+  assert.equal(last().max_completion_tokens, 128);
+  assert.equal(last().tools, undefined);
+  assert.equal(daemon.sessionTree.getAncestryChain(sid).length, beforeHistory);
+  await layout(600);
+  await screenshot('gateway-check-600');
+  await url.fill(provider + '/draft');
+  assert.ok(await testChat.isDisabled());
+  assert.equal(await dialog.getByTestId('gateway-notice').count(), 0);
+  await cancel();
+  await layout(1440);
+  console.log('PASS 9.15  trial message from settings uses saved credentials, excludes history, instructions and tools');
 
   const startCmd = posted.length;
   const beforeCmd = daemon.sessionTree.getAncestryChain(sid).length;

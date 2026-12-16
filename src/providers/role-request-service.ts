@@ -68,6 +68,7 @@ export interface RoleRequestInput {
   responseContext?: Map<string, unknown[]>;
   locale?: AppLocale;
   strictBudget?: boolean;
+  singleAttempt?: boolean;
   allowPlayground?: boolean;
   onDelta?: (d: { text?: string; reasoning?: string }) => void;
   signal?: AbortSignal;
@@ -352,7 +353,8 @@ export class RoleRequestService {
     try {
       const resp = await this.gatewayPool.completeChat({
         gatewayId: locked.gatewayId,
-        pinGateway: locked.pinGateway,
+        pinGateway: input.singleAttempt || locked.pinGateway,
+        singleAttempt: input.singleAttempt,
         model: locked.modelId || undefined,
         messages: input.messages,
         tools: input.tools,

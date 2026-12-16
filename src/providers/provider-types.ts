@@ -28,6 +28,8 @@ export interface CompleteChatRequest {
   gatewayId?: string;
   /** A manually selected endpoint can rotate its own keys, but cannot change destinations. */
   pinGateway?: boolean;
+  /** One explicitly requested connectivity check. No secondary keys or retries. */
+  singleAttempt?: boolean;
   locale?: AppLocale;
   onDelta?: (d: { text?: string; reasoning?: string }) => void;
   signal?: AbortSignal;

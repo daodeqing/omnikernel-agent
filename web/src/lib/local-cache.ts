@@ -104,6 +104,7 @@ export async function getCachedBootstrap(): Promise<BootstrapPayload | null> {
 export async function setCachedBootstrap(payload: BootstrapPayload): Promise<void> {
   const data = {
     ...payload,
+    approvals: [], // Pending actions are live state, never restore stale authorization buttons.
     settings: {
       ...payload.settings, conversation: undefined,
       gateways: payload.settings.gateways.map((ep) => ({ ...ep, apiKeys: [], lastError: undefined })),
