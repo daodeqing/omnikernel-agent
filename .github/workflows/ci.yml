@@ -98,6 +98,9 @@ jobs:
         shell: bash
         run: npm run build
 
+      - name: Inspect settings across a daemon restart
+        run: node scripts/verify-settings-upgrade.mjs
+
       - name: Stage Node and locked Rust PTY helper, then boot isolated payload
         shell: bash
         run: |
