@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Download, FileUp, RotateCcw, Trash2 } from 'lucide-react';
-import type { MemoryRecord, SessionInboxItem, SpaceRecord } from '../../../src/types';
+import type { BootstrapPayload, MemoryRecord, SessionInboxItem, SpaceRecord } from '../../../src/types';
 import { computeAncestryChain } from '../hooks/useSessionStream';
 import { api } from '../lib/api';
 import { Choice, SettingRow, useText } from './SettingRow';
 
 export type DataPage = 'archived'|'storage'|'import'|'data'|'memory';
 export interface LocalData {
+  terminalFamily: BootstrapPayload['terminalFamily'];
+  defaultFolder?: string;
   sessions: SessionInboxItem[];
   activeId: string;
   space?: SpaceRecord;

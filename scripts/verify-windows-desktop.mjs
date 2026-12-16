@@ -202,7 +202,10 @@ try {
   console.log('PASS packaged Windows WebView2: saved-model test, search, broadcast restart, masked send and confirmed exit');
 
   await page.getByTestId('open-settings').click();
+  // This is the first settings open after the broadcast reload. Wait for the lazy module to mount.
+  await page.getByTestId('settings-search').waitFor();
   assert.equal(await page.locator('[data-settings-tab]').count(), 9);
+  assert.equal(await page.locator('.settings-navigation [data-page]').count(), 17);
   await page.locator('[data-settings-tab=shortcuts]').click();
   await page.locator('[data-shortcut=temporary]').selectOption('Alt+7');
   await page.locator('[data-settings-tab=desktop]').click();

@@ -1325,7 +1325,11 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         onClose={() => setGenesOpen(false)}
       />
 
-      {settingsOpen && <React.Suspense fallback={null}><GatewaySettings
+      {settingsOpen && <React.Suspense fallback={
+        <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-[var(--bg-canvas)] text-[var(--fg-muted)]">
+          {locale === 'en' ? 'Opening settings…' : '正在打开设置…'}
+        </div>
+      }><GatewaySettings
         modifiedEnter={modifiedEnter}
         onSaveModifiedEnter={(enabled) => {
           setModifiedEnter(enabled);
@@ -1335,7 +1339,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         open={settingsOpen}
         initialTab={settingsTab}
         onOpenTool={openUtility}
-        localData={{ activeId: boot.activeSessionId, sessions: boot.sessions, space: boot.activeSpace, refresh: boot.refreshBootstrap }}
+        localData={{ activeId: boot.activeSessionId, sessions: boot.sessions, space: boot.activeSpace, refresh: boot.refreshBootstrap,
+          terminalFamily: boot.terminalFamily, defaultFolder: boot.spaces.find(s => s.id === 'default-space')?.workspace_path ?? undefined }}
         settings={boot.settings}
         genes={boot.genes}
         probedModels={boot.availableModels}

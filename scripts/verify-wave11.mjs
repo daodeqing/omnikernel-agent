@@ -401,7 +401,23 @@ async function projectAndChat() {
   assert.equal(await id('home-suggestions').count(),0);
   fs.writeFileSync(path.join(workspaceDir,'README.md'),'not sent');
   fs.writeFileSync(path.join(workspaceDir,'package.json'),'{}');
-  await open();
+  // A slow storage query must not make an unrelated keyboard destination unfocusable.
+  const disk = Promise.withResolvers();
+  const delayedStorage = async route => { await disk.promise; await route.continue(); };
+  await page.route('**/api/desktop/storage', delayedStorage);
+  const windows = process.platform === 'win32';
+  const shell = windows ? 'cmd' : 'sh';
+  try {
+    await open('configuration');
+    const finder = id('settings-search');
+    await finder.fill('集成终端 Shell');
+    await finder.press('Enter');
+    await page.waitForFunction(() => document.activeElement?.matches('[data-desktop=terminalShell]'));
+    await desktop('terminalShell').selectOption(shell);
+  } finally {
+    disk.resolve();
+    await page.unroute('**/api/desktop/storage', delayedStorage);
+  }
   assert.equal(await id('launch-at-login').count(),0,'Login items belong only to the real desktop');
   assert.equal(await id('allow-plugins').isChecked(),true);
   await id('allow-plugins').uncheck();
@@ -427,6 +443,15 @@ async function projectAndChat() {
   await pageTab('conversation');
   await id('allow-local-search').uncheck();
   await save();
+  assert.equal((await settings()).desktop.terminalShell,shell);
+  const { pty } = await api('/api/pty/sessions',{ sessionId:'default-session' },201);
+  try {
+    assert.equal(pty.processAlive,true);
+    assert.equal(pty.shell, windows ? 'cmd.exe' : '/bin/sh');
+  } finally {
+    await api('/api/pty/sessions/' + pty.ptyId + '/close',{});
+  }
+  console.log('PASS 11.11 Shell search without storage response, saved preference and new terminal', pty.shell);
   assert.equal((await daemon.extensionManager.runCommand('sample')).found,false);
   assert.deepEqual((await api('/api/extensions')).extensions,[]);
   await api('/api/extensions/reload',{},403);

@@ -71,6 +71,7 @@ export async function handleSessionRoutes(
       genes: ctx.geneCatalog.listGenes(),
       settings: ctx.getAppSettings(getRequestPrincipal(req).role === 'master'),
       omarchyPalette: ctx.omarchyWatcher.getCurrentPalette(),
+      terminalFamily: process.platform === 'win32' ? 'windows' : 'posix',
       budget: ctx.agentLoop.getBudgetStatus(),
       coldStart: ctx.toolRegistry.getColdStartBreakdown(),
       approvals: ctx.safetyGuard.listPending(),

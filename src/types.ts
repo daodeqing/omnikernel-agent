@@ -765,6 +765,7 @@ export interface AppSettings {
 }
 
 export interface BootstrapPayload {
+  terminalFamily?: 'windows' | 'posix';
   spaces: SpaceRecord[];
   sessions: SessionInboxItem[];
   genes: GeneDefinition[];

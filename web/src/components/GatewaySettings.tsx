@@ -1812,7 +1812,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             {/* Tab 5: Safety, Theme & Language */}
             {primary && activeTab === 'safety' && (
               <section className="setting-groups" data-settings-panel="safety">
-                <GeneralSettings login={loginDraft ?? login} changeLogin={setLoginDraft}
+                <GeneralSettings terminalFamily={localData.terminalFamily} defaultFolder={localData.defaultFolder}
+                  login={loginDraft ?? login} changeLogin={setLoginDraft}
                   plugins={plugins ?? !!genes.find(g => g.id === 'ts_extensions')?.enabled} changePlugins={setPlugins}
                   gateway={chatGateway} model={routing.chat.modelId} value={desktop} onChange={setDesktop} language={selectedLocale}
                   setLanguage={setSelectedLocale} modified={draftModifiedEnter} changeModified={setDraftModifiedEnter}

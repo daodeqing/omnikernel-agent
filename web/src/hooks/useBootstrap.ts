@@ -64,6 +64,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   });
   const [genes, setGenes] = useState<GeneDefinition[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [terminalFamily, setTerminalFamily] = useState<BootstrapPayload['terminalFamily']>();
   const [omarchyPalette, setOmarchyPalette] = useState<OmarchyPalette | null>(null);
   const [budget, setBudget] = useState<BootstrapPayload['budget']>({
     dailyBudgetUsd: 10,
@@ -118,6 +119,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
       setSessions(data.sessions);
       setGenes(data.genes);
       setSettings(data.settings);
+      setTerminalFamily(data.terminalFamily);
       setOmarchyPalette(data.omarchyPalette);
       setBudget(data.budget);
       setColdStart(data.coldStart);
@@ -307,6 +309,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
     settings,
     setSettings,
     omarchyPalette,
+    terminalFamily,
     setOmarchyPalette,
     budget,
     setBudget,

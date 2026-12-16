@@ -1,15 +1,14 @@
-import { useEffect, useState } from 'react';
-import type { GatewayEndpoint, AppLocale, ConversationPreferences, DesktopPreferences, PermissionMode } from '../../../src/types';
+import type { BootstrapPayload, GatewayEndpoint, AppLocale, ConversationPreferences, DesktopPreferences, PermissionMode } from '../../../src/types';
 import { effortLevels } from '../../../src/conversation-preferences';
-import { api } from '../lib/api';
 import { DirectoryField } from './ProjectDialog';
 import { FollowupSetting } from './ConversationSettings';
 import { effortLabel } from './SessionControls';
 import { SpeedSetting } from './SpeedSetting';
 import { Choice, SettingRow, Toggle, useText } from './SettingRow';
 
-export function GeneralSettings({ value, onChange, language, setLanguage, modified, changeModified,
+export function GeneralSettings({ terminalFamily, defaultFolder, value, onChange, language, setLanguage, modified, changeModified,
   permission, setPermission, prefs, setPrefs, gateway, model, plugins, changePlugins, login, changeLogin }: {
+  terminalFamily: BootstrapPayload['terminalFamily']; defaultFolder?: string;
   plugins: boolean; changePlugins: (v: boolean) => void;
   login?: boolean | 'error'; changeLogin: (v: boolean) => void;
   gateway?: GatewayEndpoint; model: string;
@@ -20,12 +19,7 @@ export function GeneralSettings({ value, onChange, language, setLanguage, modifi
   prefs: ConversationPreferences; setPrefs: (v: ConversationPreferences) => void;
 }) {
   const l = useText();
-  const [info, setInfo] = useState<Awaited<ReturnType<typeof api.desktopStorage>>>();
-  useEffect(() => {
-    let active = true;
-    void api.desktopStorage().then(item => { if (active) setInfo(item); }).catch(() => {});
-    return () => { active = false; };
-  }, []);
+  // The Shell picker must be ready for keyboard focus even while disk usage is loading.
   const update = (patch: Partial<DesktopPreferences>) => onChange({ ...value, ...patch });
   const levels = value.reasoningLevels ?? effortLevels;
   const toggle = (key: keyof DesktopPreferences, title: string, help: string) =>
@@ -62,7 +56,7 @@ export function GeneralSettings({ value, onChange, language, setLanguage, modifi
     <div>
       <h3>{l('常规','General')}</h3>
       <SettingRow title={folder} stack help={l('选择项目外新建聊天的文件存储位置。留空使用默认工作区。','Where new standalone chats work with files. Leave empty for the default workspace.')}>
-        <DirectoryField label={folder} placeholder={info?.defaultFolder || l('默认工作区','Default workspace')}
+        <DirectoryField label={folder} placeholder={defaultFolder || l('默认工作区','Default workspace')}
           value={value.independentFolder ?? ''} onChange={independentFolder => update({ independentFolder })} />
       </SettingRow>
       {login !== undefined && <SettingRow title={fileLocation}
@@ -72,8 +66,8 @@ export function GeneralSettings({ value, onChange, language, setLanguage, modifi
           onChange={v => update({fileLocation: v === 'manager' ? 'manager' : 'app'})}/>
       </SettingRow>}
       <SettingRow title={shell} help={l('用于新建的终端。不会更改智能体执行命令的权限。','For new terminals. Does not change agent permissions.')}>
-        <Choice title={shell} desktop="terminalShell" value={value.terminalShell} disabled={!info}
-          options={info?.platform === 'win32'
+        <Choice title={shell} desktop="terminalShell" value={value.terminalShell} disabled={!terminalFamily}
+          options={terminalFamily === 'windows'
             ? [['default',l('系统默认','System')],['powershell','Windows PowerShell'],['cmd','cmd.exe']]
             : [['default',l('系统默认','System')],['sh','/bin/sh'],['bash','/bin/bash']]}
           onChange={v => update({ terminalShell: v as DesktopPreferences['terminalShell'] })}/>
