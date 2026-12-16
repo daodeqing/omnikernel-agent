@@ -1,3 +1,4 @@
+import { chatCandidate } from '../../model-selection.js';
 import { parseCustomPricing } from '../../model-pricing.js';
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -80,18 +81,15 @@ export async function handleGatewayRoutes(
     const modelNames = Array.from(new Set(discovered.models.map((m) => m.id)));
 
     let routing = ctx.orchestrator.getModelRouting();
-    if (autoAssign && discovered.models.length > 0) {
-      const first = discovered.models[0];
-      const second = discovered.models[1] ?? first;
-      const patch: Partial<ModelRoutingConfig> = {};
-      if (!routing.chat.modelId) patch.chat = { gatewayId: first.gatewayId, modelId: first.id };
-      if (!routing.planner.modelId) patch.planner = { gatewayId: first.gatewayId, modelId: first.id };
-      if (!routing.executor.modelId) patch.executor = { gatewayId: first.gatewayId, modelId: first.id };
-      if (!routing.reviewer.modelId) patch.reviewer = { gatewayId: second.gatewayId, modelId: second.id };
-      if (!routing.judge.modelId) patch.judge = { gatewayId: second.gatewayId, modelId: second.id };
-      if (Object.keys(patch).length > 0) {
-        routing = ctx.orchestrator.saveModelRouting(patch);
-      }
+    // Do not silently select a second model for judging, or replace an
+    // explicitly configured endpoint while the user is entering its model ID.
+    const candidates = discovered.models.filter((m) => chatCandidate(m.id));
+    const first = candidates.find((m) => m.gatewayId === routing.chat.gatewayId) ??
+      (!routing.chat.gatewayId || routing.chat.gatewayId === 'default-8317' &&
+        discovered.endpoints.some((ep) => ep.id === 'default-8317' && ep.enabled &&
+          ep.baseUrl === 'http://127.0.0.1:8317/v1') ? candidates[0] : undefined);
+    if (autoAssign && first && !routing.chat.modelId) {
+      routing = ctx.orchestrator.saveModelRouting({ chat: { gatewayId: first.gatewayId, modelId: first.id } });
     }
 
     sendJson(res, 200, {
@@ -168,7 +166,7 @@ export async function handleGatewayRoutes(
         'judge',
       ] as ModelRole[]) {
         if (routing[role]?.gatewayId === 'local-playground') {
-          patch[role] = { gatewayId: 'default-8317', modelId: '' };
+          patch[role] = { gatewayId: '', modelId: '' };
         }
       }
       if (Object.keys(patch).length > 0) {

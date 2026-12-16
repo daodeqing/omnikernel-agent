@@ -96,7 +96,10 @@ export class HandoffManager {
     }
 
     const constraints: string[] = [];
-    if (space?.memory_bank_md) {
+    const memoryEnabled = this.db.getSetting<{ conversation?: { memoryTools?: boolean } }>(
+      'settings', {},
+    ).conversation?.memoryTools !== false;
+    if (memoryEnabled && space?.memory_bank_md) {
       const lines = space.memory_bank_md
         .split(/\r?\n/)
         .map((l) => l.replace(/^[-*#>\s]+/, '').trim())

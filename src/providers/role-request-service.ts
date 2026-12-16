@@ -10,7 +10,9 @@ import type {
   ModelRoutingConfig,
   UsageRoleTag,
 } from '../types.js';
+import { chatCandidate } from '../model-selection.js';
 import {
+  isLoopbackGatewayUrl,
   computeUsageMicroUsd,
   type CustomPricingMap,
   type GatewayPool,
@@ -173,6 +175,7 @@ export class RoleRequestService {
   }): {
     gatewayId?: string;
     modelId: string;
+    pinGateway: boolean;
     pricing: ModelPricing;
     isPlayground: boolean;
     resolvedRole: ModelRole;
@@ -199,29 +202,35 @@ export class RoleRequestService {
       chatRoute?.modelId?.trim() ||
       '';
 
-    const enabledGateways = this.gatewayPool
-      .getGateways()
-      .filter((g) => g.enabled && g.baseUrl.length > 0);
+    const gateways = this.gatewayPool.getGateways();
+    const enabledGateways = gateways.filter((g) => g.enabled && g.baseUrl.length > 0);
 
     // Support explicit "<gatewayId>/<modelId>" syntax
     if (modelId.includes('/')) {
       const slashIdx = modelId.indexOf('/');
       const maybeGw = modelId.slice(0, slashIdx);
-      if (enabledGateways.some((g) => g.id === maybeGw)) {
+      if (gateways.some((g) => g.id === maybeGw)) {
         gatewayId = maybeGw;
         modelId = modelId.slice(slashIdx + 1);
       }
     }
 
-    const matchedGateway =
-      (gatewayId ? enabledGateways.find((g) => g.id === gatewayId) : undefined) ??
-      (modelId
-        ? enabledGateways.find((g) => Array.isArray(g.models) && g.models.includes(modelId))
-        : undefined) ??
-      enabledGateways[0];
-
-    if (!modelId && matchedGateway?.models && matchedGateway.models.length > 0) {
-      modelId = matchedGateway.models[0];
+    const demo = modelId.startsWith('omnikernel-playground');
+    if (demo) gatewayId = enabledGateways.find((g) => g.baseUrl === PLAYGROUND_BASE_URL)?.id;
+    const matching = enabledGateways.filter((g) => g.models?.includes(modelId));
+    if (!gatewayId && matching.length > 1 && modelId) {
+      throw new RoleRequestError('MODEL_UNCONFIGURED', 'Multiple gateways offer this model. Select a gateway in Settings.');
+    }
+    const matchedGateway = gatewayId
+      ? enabledGateways.find((g) => g.id === gatewayId) : matching[0] ?? enabledGateways[0];
+    if (!matchedGateway || (demo && matchedGateway.baseUrl !== PLAYGROUND_BASE_URL)) {
+      throw new RoleRequestError('MODEL_UNCONFIGURED', 'Selected gateway is disabled or no longer available. Check Settings.');
+    }
+    if (!modelId && isLoopbackGatewayUrl(matchedGateway.baseUrl)) {
+      modelId = matchedGateway.models?.find(chatCandidate) ?? '';
+    }
+    if (!modelId || !chatCandidate(modelId)) {
+      throw new RoleRequestError('MODEL_UNCONFIGURED', 'Choose a chat model in Settings before sending.');
     }
 
     const isPlayground =
@@ -238,7 +247,8 @@ export class RoleRequestService {
     const pricing = resolveModelPricing(modelId, this.getCustomPricing());
 
     return {
-      gatewayId: matchedGateway?.id ?? gatewayId,
+      gatewayId: matchedGateway.id,
+      pinGateway: Boolean(gatewayId),
       modelId,
       pricing,
       isPlayground,
@@ -331,6 +341,7 @@ export class RoleRequestService {
     try {
       const resp = await this.gatewayPool.completeChat({
         gatewayId: locked.gatewayId,
+        pinGateway: locked.pinGateway,
         model: locked.modelId || undefined,
         messages: input.messages,
         tools: input.tools,

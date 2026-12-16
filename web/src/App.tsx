@@ -8,6 +8,7 @@ import type {
   UiMode,
 } from '../../src/types';
 import { api, setAuthToken, type MobilePairingInfo } from './lib/api';
+import { chatOptions } from '../../src/model-selection';
 import { I18nProvider, localizeDefaultName, useI18n } from './lib/i18n';
 import { applyThemeState } from './lib/ws-client';
 import { useBootstrap } from './hooks/useBootstrap';
@@ -187,7 +188,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     setHandoffOpen(true);
     setHandoffLoading(true);
     try {
-      const draft = await api.draftHandoff(boot.activeSessionId, boot.availableModels[0]);
+      const draft = await api.draftHandoff(boot.activeSessionId, boot.activeSession?.model_id || boot.settings.modelRouting.chat.modelId || undefined);
       setHandoffDraft(draft);
     } catch (err) {
       boot.setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -548,6 +549,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     );
 
   const composerPreferences = {
+    defaultModelId: boot.settings.modelRouting.chat.modelId,
     waitingForRetry: Boolean(pendingRetryId),
     modifiedEnter,
     busySendMode: boot.settings.conversation?.busySendMode,
@@ -597,14 +599,21 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const realGateways = boot.settings.gateways.filter(
     (g) => g.enabled && g.baseUrl !== 'omnikernel://playground',
   );
-  const hasRealModel = realGateways.some((g) => (g.models?.length ?? 0) > 0) ||
-    Boolean(boot.settings.modelRouting.chat?.modelId && !boot.settings.localPlaygroundEnabled);
+  const chatRoute = boot.settings.modelRouting.chat;
+  const composerModels = chatOptions(boot.settings.gateways, chatRoute);
+  const activeModelId = boot.activeSession?.model_id || chatRoute.modelId || '';
+  const prefix = activeModelId.includes('/') ? activeModelId.split('/')[0] : '';
+  const selectedId = boot.settings.gateways.some((g) => g.id === prefix) ? prefix : chatRoute.gatewayId;
+  const selectedGateway = selectedId
+    ? realGateways.find((g) => g.id === selectedId)
+    : realGateways.find((g) => g.models?.includes(activeModelId)) ?? realGateways[0];
+  const hasRealModel = Boolean(selectedGateway && activeModelId && !activeModelId.startsWith('omnikernel-playground'));
   const gatewayLabel = (() => {
-    const first = realGateways[0];
+    const first = selectedGateway;
     if (!first) return '';
     try {
       const u = new URL(first.baseUrl);
-      return u.port || u.hostname;
+      return u.host;
     } catch {
       return first.name;
     }
@@ -674,31 +683,30 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
   const activePermissionMode =
     boot.activeSession?.permission_mode ?? boot.settings.defaultPermissionMode;
-  const activeModelId =
-    boot.activeSession?.model_id || boot.settings.modelRouting.chat?.modelId || '';
 
-  const onChangePermission = async (mode: PermissionMode) => {
-    if (!boot.activeSessionId) return;
-    boot.setSessions((prev) =>
-      prev.map((s) =>
-        s.id === boot.activeSessionId ? { ...s, permission_mode: mode } : s,
-      ),
-    );
-    await api.updateSession(boot.activeSessionId, { permission_mode: mode });
+  const saveSessionChoice = async (patch: { permission_mode?: PermissionMode; model_id?: string | null }) => {
+    const id = boot.activeSessionId;
+    if (!id) return;
+    try {
+      const saved = await api.updateSession(id, patch);
+      boot.setSessions((prev) => prev.map((s) => s.id === id ? {
+        ...s, ...(patch.permission_mode !== undefined ? { permission_mode: saved.permission_mode } : {}),
+        ...(patch.model_id !== undefined ? { model_id: saved.model_id } : {}),
+      } : s));
+    } catch (err) {
+      boot.setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
   };
-
-  const onChangeModel = async (modelId: string) => {
-    if (!boot.activeSessionId) return;
-    boot.setSessions((prev) =>
-      prev.map((s) => (s.id === boot.activeSessionId ? { ...s, model_id: modelId } : s)),
-    );
-    await api.updateSession(boot.activeSessionId, { model_id: modelId });
-  };
+  const onChangePermission = (mode: PermissionMode) => saveSessionChoice({ permission_mode: mode });
+  const onChangeModel = (id: string) => saveSessionChoice({ model_id: id || null });
 
   const onTogglePii = async () => {
-    const next = !boot.settings.piiRedaction;
-    boot.setSettings((prev) => ({ ...prev, piiRedaction: next }));
-    await api.saveSettings({ piiRedaction: next });
+    try {
+      boot.setSettings(await api.saveSettings({ piiRedaction: !boot.settings.piiRedaction }));
+      await boot.refreshBootstrap();
+    } catch (err) {
+      boot.setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const inspectorSharedProps = {
@@ -865,8 +873,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           onChangeAttachments={stream.setComposerAttachments}
           permissionMode={activePermissionMode}
           onChangePermissionMode={onChangePermission}
-          modelId={activeModelId}
-          availableModels={boot.availableModels}
+          modelId={boot.activeSession?.model_id || ''}
+          availableModels={composerModels}
           onChangeModel={onChangeModel}
           piiRedaction={boot.settings.piiRedaction}
           onTogglePii={onTogglePii}
@@ -1113,8 +1121,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   isRunning={stream.isRunning}
                   permissionMode={activePermissionMode}
                   onChangePermissionMode={onChangePermission}
-                  modelId={activeModelId}
-                  availableModels={boot.availableModels}
+                  modelId={boot.activeSession?.model_id || ''}
+                  availableModels={composerModels}
                   onChangeModel={onChangeModel}
                   piiRedaction={boot.settings.piiRedaction}
                   onTogglePii={onTogglePii}

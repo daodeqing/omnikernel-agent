@@ -26,6 +26,8 @@ export interface CompleteChatRequest {
   /** Kept in memory only for a single reasoning/tool loop. Never serialized to other providers. */
   responseContext?: Map<string, unknown[]>;
   gatewayId?: string;
+  /** A manually selected endpoint can rotate its own keys, but cannot change destinations. */
+  pinGateway?: boolean;
   locale?: AppLocale;
   onDelta?: (d: { text?: string; reasoning?: string }) => void;
   signal?: AbortSignal;

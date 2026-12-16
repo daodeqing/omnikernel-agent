@@ -1,3 +1,4 @@
+import { chatCandidate } from '../model-selection.js';
 import { type CustomPricingMap, standardRate } from '../model-pricing.js';
 import { buildResponsesPayload, readResponses } from './responses-adapter.js';
 import type { AppConfig } from '../config.js';
@@ -134,7 +135,7 @@ export function estimateUsageUsd(
   return Number((promptCost + cachedPromptCost + completionCost).toFixed(6));
 }
 
-function isLoopbackGatewayUrl(baseUrl: string): boolean {
+export function isLoopbackGatewayUrl(baseUrl: string): boolean {
   if (baseUrl === PLAYGROUND_BASE_URL) return true;
   try {
     const u = new URL(baseUrl);
@@ -180,6 +181,7 @@ export function resolveEndpointProtocol(
 }
 
 export class GatewayDraftError extends Error {}
+class InvalidGatewayRequest extends Error {}
 
 function cleanError(message: string, keys: string[]): string {
   let result = message;
@@ -227,12 +229,13 @@ export class GatewayPool {
 
     fallbacks.forEach((rawUrl, index) => {
       const normalized = normalizeBaseUrl(rawUrl);
-      if (!normalized) return;
+      if (!URL.canParse(normalized) || !URL.canParse(primaryUrl)) return;
       gateways.push({
         id: `fallback-${index + 1}`,
         name: `Fallback Gateway ${index + 1}`,
         baseUrl: normalized,
-        apiKeys: [defaultKey],
+        apiKeys: /^https?:\/\//i.test(normalized) && new URL(normalized).origin === new URL(primaryUrl).origin
+          ? [defaultKey] : [],
         enabled: true,
         models: [],
       });
@@ -461,7 +464,7 @@ export class GatewayPool {
         id: 'default-8317',
         name: 'Local CLIProxyAPI (8317)',
         baseUrl: 'http://127.0.0.1:8317/v1',
-        key: this.config.defaultApiKey || 'sk-local-gateway',
+        key: 'sk-local-gateway',
       },
       {
         id: 'ollama-11434',
@@ -477,13 +480,15 @@ export class GatewayPool {
     for (const spec of candidateSpecs) {
       const normalized = normalizeBaseUrl(spec.baseUrl);
       const already = nextGateways.find((g) => normalizeBaseUrl(g.baseUrl) === normalized);
-      if (already) continue;
+      if (already || nextGateways.some((g) => g.id === spec.id)) continue;
       try {
         const res = await fetch(`${normalized}/models`, {
           method: 'GET',
           headers: spec.key ? { Authorization: `Bearer ${spec.key}` } : {},
+          redirect: 'error',
           signal: AbortSignal.timeout(700),
         });
+        await res.body?.cancel().catch(() => {});
         if (res.ok) {
           nextGateways.push({
             id: spec.id,
@@ -493,24 +498,23 @@ export class GatewayPool {
             enabled: true,
             models: [],
           });
-          discoveredProviders.push(spec.name);
         }
       } catch {
         // Not running locally; ignore cleanly
       }
     }
 
-    if (discoveredProviders.length > 0) {
-      this.saveGateways(nextGateways);
-    }
-
-    const local = this.getGateways().filter((ep) => isLoopbackGatewayUrl(ep.baseUrl) && ep.baseUrl !== PLAYGROUND_BASE_URL);
+    const local = nextGateways.filter((ep) => isLoopbackGatewayUrl(ep.baseUrl) && ep.baseUrl !== PLAYGROUND_BASE_URL);
     const probed = await this.probeModels(local);
     const latest = this.getGateways();
-    probed.endpoints = this.saveGateways(latest.map((ep) => {
-      const i = local.findIndex((before) => before.id === ep.id && JSON.stringify(before) === JSON.stringify(ep));
-      return i === -1 ? ep : probed.endpoints[i];
-    }));
+    // Never restore outdated endpoints or assign a model against a stale discovery.
+    if (JSON.stringify(existing) !== JSON.stringify(latest)) {
+      return { endpoints: latest, models: [], discoveredProviders: [] };
+    }
+    const found = new Map(probed.endpoints.map((ep) => [ep.id, ep]));
+    probed.endpoints = this.saveGateways(nextGateways
+      .filter((ep) => existing.includes(ep) || (found.get(ep.id)?.models?.length ?? 0) > 0)
+      .map((ep) => found.get(ep.id) ?? ep));
     for (const ep of probed.endpoints) {
       if (isLoopbackGatewayUrl(ep.baseUrl) && ep.baseUrl !== PLAYGROUND_BASE_URL && !ep.lastError && ep.enabled && ep.models && ep.models.length > 0) {
         if (!discoveredProviders.includes(ep.name)) {
@@ -535,13 +539,13 @@ export class GatewayPool {
 
     let requestedGatewayId = req.gatewayId?.trim() || undefined;
     let effectiveModel = req.model?.trim() || '';
-    let hasExplicitPrefixGateway = false;
+    let hasExplicitPrefixGateway = req.pinGateway === true;
 
     // Support explicit "<gatewayId>/<modelId>" prefix ONLY when prefix matches a configured gateway id
-    if (effectiveModel.includes('/')) {
+    if (!req.pinGateway && effectiveModel.includes('/')) {
       const slashIdx = effectiveModel.indexOf('/');
       const maybeGw = effectiveModel.slice(0, slashIdx);
-      if (enabledGateways.some((g) => g.id === maybeGw)) {
+      if (allGateways.some((g) => g.id === maybeGw)) {
         requestedGatewayId = maybeGw;
         hasExplicitPrefixGateway = true;
         effectiveModel = effectiveModel.slice(slashIdx + 1);
@@ -556,6 +560,9 @@ export class GatewayPool {
       }
     }
 
+    if (requestedGatewayId && !enabledGateways.some((g) => g.id === requestedGatewayId)) {
+      throw new Error('Selected gateway unavailable. Choose an enabled gateway in Settings.');
+    }
     if (!hasExplicitPrefixGateway && effectiveModel) {
       const currentTarget = requestedGatewayId
         ? enabledGateways.find((g) => g.id === requestedGatewayId)
@@ -634,7 +641,7 @@ export class GatewayPool {
         continue;
       }
 
-      const modelToUse = effectiveModel || ep.models?.[0] || '';
+      const modelToUse = effectiveModel || (isLoopbackGatewayUrl(ep.baseUrl) && ep.models?.find(chatCandidate)) || '';
       if (!modelToUse) {
         const reason = `No model configured for gateway "${ep.name}". Probe models or specify a model ID in Settings.`;
         attemptErrors.push(`${ep.id}: ${reason}`);
@@ -718,7 +725,8 @@ export class GatewayPool {
             ) {
               continue;
             }
-            throw new Error(reason);
+            // A bad request stays bad with the next key.
+            throw new InvalidGatewayRequest(reason);
           }
 
           const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -748,6 +756,7 @@ export class GatewayPool {
           this.recordEndpointStatus(ep.id, Date.now() - startedAt, undefined);
           return parsed;
         } catch (error) {
+          if (error instanceof InvalidGatewayRequest) throw error;
           if (req.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
             if (deliveredPartialOutput) {
               throw new StreamInterruptedError('Stream aborted after partial output delivery', {

@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { GeneCatalog } from '../genes/gene-catalog.js';
-import type { GatewayPool } from '../providers/gateway-pool.js';
+import { canTranscribe } from '../model-selection.js';
+import { resolveEndpointProtocol, type GatewayPool } from '../providers/gateway-pool.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type {
   StreamEventType,
@@ -172,13 +173,16 @@ export class VoiceInputAdapter {
     return next;
   }
 
+  private transcriptionGateway(id?: string) {
+    if (!id) return undefined;
+    return this.gatewayPool.getGateways().find((g) => g.id === id && canTranscribe(g) &&
+      resolveEndpointProtocol(g, g.apiKeys[0]) === 'openai');
+  }
+
   getStatus(): VoiceInputStatus {
     const cfg = this.getConfig();
     const detectedWhisper = detectWhisperBinary(cfg.whisperBinaryPath);
-    const gateways = this.gatewayPool.getGateways();
-    const sttGateway =
-      gateways.find((g) => g.id === cfg.sttGatewayId && g.enabled) ??
-      gateways.find((g) => g.enabled && !g.baseUrl.startsWith('playground://'));
+    const sttGateway = this.transcriptionGateway(cfg.sttGatewayId);
 
     return {
       enabled: this.geneCatalog.isEnabled('voice_input'),
@@ -342,15 +346,12 @@ export class VoiceInputAdapter {
     }
 
     // provider === 'openai_stt'
-    const gateways = this.gatewayPool.getGateways();
-    const gw =
-      gateways.find((g) => g.id === cfg.sttGatewayId && g.enabled) ??
-      gateways.find((g) => g.enabled && !g.baseUrl.startsWith('playground://'));
+    const gw = this.transcriptionGateway(cfg.sttGatewayId);
     if (!gw) {
       throw new VoiceAdapterError(
         422,
         'STT_GATEWAY_UNCONFIGURED',
-        'No enabled OpenAI-compatible gateway configured for /audio/transcriptions',
+        'Select an enabled OpenAI-compatible gateway for speech in Settings. No audio was sent.',
       );
     }
 
@@ -373,17 +374,23 @@ export class VoiceInputAdapter {
       method: 'POST',
       headers,
       body: form,
+      redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
+    }).catch(() => {
+      throw new VoiceAdapterError(502, 'STT_UPSTREAM_ERROR', 'Speech gateway unavailable or timed out.');
     });
     if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
+      await res.body?.cancel().catch(() => {});
       throw new VoiceAdapterError(
         502,
         'STT_UPSTREAM_ERROR',
-        `OpenAI STT upstream HTTP ${res.status}: ${errBody.slice(0, 240)}`,
+        `OpenAI STT upstream HTTP ${res.status}`,
       );
     }
-    const json = (await res.json()) as { text?: string };
+    const json = (await res.json().catch(() => null)) as { text?: unknown } | null;
+    if (typeof json?.text !== 'string' || !json.text.trim()) {
+      throw new VoiceAdapterError(502, 'STT_EMPTY', 'Speech gateway returned no transcript.');
+    }
     return {
       text: String(json.text || '').trim(),
       draftOnly: true,

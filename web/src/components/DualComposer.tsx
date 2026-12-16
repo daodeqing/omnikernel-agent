@@ -34,6 +34,7 @@ import { useI18n } from '../lib/i18n';
 import type { SideQuestion } from '../hooks/useSessionStream';
 
 export interface ComposerPreferences {
+  defaultModelId?: string;
   waitingForRetry: boolean;
   modifiedEnter: boolean;
   busySendMode?: 'queue' | 'inject';
@@ -130,6 +131,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   sessionId,
   spaceId,
   compact = false,
+  defaultModelId,
   waitingForRetry,
   modifiedEnter,
   busySendMode = 'inject',
@@ -1031,19 +1033,15 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
               <select
                 value={modelId}
+                data-testid="session-model"
                 onChange={(e) => onChangeModel(e.target.value)}
                 aria-label={t.composer.modelSelectLabel}
                 className="min-w-0 flex-1 max-w-[160px] px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)]"
               >
-                {modelList.length === 0 ? (
-                  <option value="">{t.composer.noModelOption}</option>
-                ) : (
-                  modelList.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))
-                )}
+                <option value="">{defaultModelId
+                  ? (locale === 'en' ? 'Default · ' : '默认 · ') + defaultModelId
+                  : t.composer.noModelOption}</option>
+                {modelList.map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
             </div>
 
@@ -1082,19 +1080,15 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
               <select
                 value={modelId}
+                data-testid="session-model"
                 onChange={(e) => onChangeModel(e.target.value)}
                 aria-label={t.composer.modelSelectLabel}
                 className="omni-model-choice max-w-[126px] min-w-[80px] px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)] shrink-0"
               >
-                {modelList.length === 0 ? (
-                  <option value="">{t.composer.noModelOption}</option>
-                ) : (
-                  modelList.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))
-                )}
+                <option value="">{defaultModelId
+                  ? (locale === 'en' ? 'Default · ' : '默认 · ') + defaultModelId
+                  : t.composer.noModelOption}</option>
+                {modelList.map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
 
               <button

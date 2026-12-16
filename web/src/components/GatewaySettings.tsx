@@ -39,6 +39,7 @@ import type {
 import { api } from '../lib/api';
 import { conversationPreferences, parseConversation } from '../../../src/conversation-preferences';
 import { ConversationSettings } from './ConversationSettings';
+import { canTranscribe, chatCandidate } from '../../../src/model-selection';
 import { ModelPrices, priceDrafts, readPrices } from './ModelPrices';
 import { GatewayCredentials } from './GatewayCredentials';
 import { useI18n } from '../lib/i18n';
@@ -510,6 +511,11 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         throw new Error(en ? 'Check the output limit and compaction threshold.' : '请检查输出上限和压缩阈值。');
       }
       const changed = (key: string) => edited.current.has(key) && !missing.includes(key);
+      if (changed('voice') && voiceEnabledDraft && voiceConfig.provider === 'openai_stt' &&
+          !gateways.some((g) => canTranscribe(g) && g.id === voiceConfig.sttGatewayId)) {
+        setActiveTab('capabilities');
+        throw new Error(en ? 'Select an enabled speech gateway before using transcription.' : '请指定已启用的转写网关，录音只会发往所选网关。');
+      }
       let customPricing: AppSettings['customPricing'];
       if (changed('pricing')) {
         try { customPricing = readPrices(prices); } catch {
@@ -822,7 +828,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                               value={routing.chat.gatewayId === gw.id ? routing.chat.modelId : ''}
                               onChange={(e) => setRouting((prev) => ({ ...prev, chat: { gatewayId: gw.id, modelId: e.target.value } }))}>
                               <option value="" disabled>{locale === 'en' ? 'Choose a chat-capable model' : '选择支持对话的模型'}</option>
-                              {gw.models.map((model) => <option key={model} value={model}>{model}</option>)}
+                              {gw.models.filter(chatCandidate).map((model) => <option key={model} value={model}>{model}</option>)}
                             </select>
                           </label>
                         )}
@@ -1086,6 +1092,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                         </div>
                         <div className="flex items-center gap-2">
                           <select
+                            data-role-gateway={role}
                             value={target.gatewayId ?? ''}
                             aria-label={label}
                             onChange={(e) =>
@@ -1093,15 +1100,17 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                                 ...prev,
                                 [role]: {
                                   ...prev[role],
-                                  gatewayId: e.target.value || undefined,
+                                  gatewayId: e.target.value,
                                 },
                               }))
                             }
                             className="w-36 px-2 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] focus:outline-none focus:border-[var(--accent)]"
                           >
-                            <option value="">{t.settings.autoSelect}</option>
+                            <option value="">{role === 'chat' ? (locale === 'en' ? 'Match model' : '按模型匹配') : t.settings.autoSelect}</option>
+                            {target.gatewayId && !gateways.some((g) => g.id === target.gatewayId) &&
+                              <option disabled value={target.gatewayId}>{locale === 'en' ? 'Unavailable' : '原网关不可用'}</option>}
                             {gateways.map((g) => (
-                              <option key={g.id} value={g.id}>
+                              <option key={g.id} value={g.id} disabled={!g.enabled}>
                                 {g.name}
                               </option>
                             ))}
@@ -1431,14 +1440,17 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                           {locale === 'en' ? 'STT Gateway' : 'STT 网关'}
                         </span>
                         <select
+                          data-testid="settings-voice-gateway"
                           value={voiceConfig.sttGatewayId}
                           onChange={(e) =>
                             setVoiceConfig((prev) => ({ ...prev, sttGatewayId: e.target.value }))
                           }
                           className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                         >
-                          <option value="">{t.settings.autoSelect}</option>
-                          {gateways.map((g) => (
+                          <option value="">{locale === 'en' ? 'Select speech gateway' : '请选择转写网关'}</option>
+                          {voiceConfig.sttGatewayId && !gateways.some((g) => g.id === voiceConfig.sttGatewayId && canTranscribe(g)) &&
+                            <option disabled value={voiceConfig.sttGatewayId}>{locale === 'en' ? 'Unavailable' : '原网关不可用'}</option>}
+                          {gateways.filter(canTranscribe).map((g) => (
                             <option key={g.id} value={g.id}>
                               {g.name}
                             </option>

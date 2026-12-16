@@ -21,6 +21,7 @@ const sid = 'default-session';
 const key = randomUUID(), other = randomUUID();
 const model = 'gpt-5.4-mini';
 const gatewayId = 'w9';
+const audioRequests = [];
 const posted = [], probes = [], rpcCalls = [], responses = [], replies = [];
 const cfg = '/api/settings';
 let base, provider, browser, unpause, page;
@@ -36,6 +37,16 @@ const json = (res, result, code = 200) => {
 const fixture = http.createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
+  if (req.url?.endsWith('/audio/transcriptions')) {
+    const bytes = Buffer.concat(chunks);
+    audioRequests.push({ path: req.url, credential: auth(req), wav: bytes.indexOf('RIFF'), language: bytes.includes('fr\r\n') });
+    if (req.url.startsWith('/deny-stt/')) return json(res, { message: 'Echo ' + key }, 401);
+    if (req.url.startsWith('/move-stt/')) {
+      res.writeHead(307, { Location: '/elsewhere/audio/transcriptions' });
+      return res.end();
+    }
+    return json(res, { text: 'Transcribed in desktop fixture' });
+  }
   const data = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
   if (req.url === '/mcp') {
     const send = (result) => json(res, { jsonrpc: '2.0', id: data.id ?? 1, result });
@@ -368,6 +379,71 @@ async function actions(defaultPrefs) {
   console.log('PASS 9.6  memory discovery, execution, history filtering, turn reset, queued attachments and private queue metadata');
 }
 
+async function routingAndSpeech() {
+  const main = route(provider + '/original');
+  const second = { ...route(provider + '/alternative', other), id: 'second' };
+  const options = async (list) => put('/api/gateways', { gateways: list });
+  const prev = posted.length;
+  await options([main, { ...second, enabled: false }]);
+  await assert.rejects(request(model, { gatewayId: 'second' }), { code: 'MODEL_UNCONFIGURED' });
+  await assert.rejects(request('second/' + model), { code: 'MODEL_UNCONFIGURED' });
+  await assert.rejects(request('whisper-1'), { code: 'MODEL_UNCONFIGURED' });
+  await options([main, second]);
+  await select('');
+  assert.equal((await api('/api/routing')).chat.gatewayId, undefined);
+  await assert.rejects(request(model, { gatewayId: undefined }), { code: 'MODEL_UNCONFIGURED' });
+  assert.equal(posted.length, prev);
+  await select(gatewayId);
+  await request('second/' + model);
+  assert.equal(last().path, '/alternative/chat/completions');
+  assert.equal(last().model, model);
+  await put('/api/routing', { reviewer: { gatewayId: 'second', modelId: model } });
+  await put('/api/routing', { reviewer: { gatewayId: '', modelId: model } });
+  await request(model, { role: 'reviewer', gatewayId: undefined });
+  assert.equal(last().path, '/original/chat/completions');
+  await put('/api/routing', { reviewer: { gatewayId: '', modelId: '' } });
+  await options([{ ...main, baseUrl: 'https://api.openai.com', models: ['whisper-1', model] }]);
+  await select(gatewayId, '');
+  assert.throws(() => daemon.roleRequestService.resolveLockedTarget({ role: 'chat' }), { code: 'MODEL_UNCONFIGURED' });
+  const observed = [];
+  globalThis.fetch = async (url, init) => {
+    observed.push(String(url));
+    assert.ok(!JSON.stringify(init).includes(key));
+    return Response.json({ data: [{ id: model }] });
+  };
+  try {
+    await options([{ ...main, id: 'default-8317', baseUrl: 'https://api.openai.com' }]);
+    const discovered = await api('/api/gateways/discover', { autoAssign: false });
+    const ids = discovered.endpoints.map((e) => e.id);
+    assert.equal(ids.length, new Set(ids).size);
+    assert.deepEqual(ids.sort(), ['default-8317', 'ollama-11434']);
+    assert.ok(observed.length && observed.every((u) => u.startsWith('http://127.0.0.1:11434/')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  await select(gatewayId);
+  await options([main, { ...second, enabled: false }]);
+  await api('/api/genes/voice_input', { enabled: true }, 'PATCH');
+  const sample = { audioBase64: Buffer.from('fixture data').toString('base64'), mimeType: 'audio/wav' };
+  const stt = '/api/voice/transcribe';
+  for (const sttGatewayId of ['second', 'missing', '']) {
+    await put('/api/voice/config', { provider: 'openai_stt', sttGatewayId });
+    assert.equal((await api('/api/voice/status')).adapters.openaiStt.configured, false);
+    assert.equal((await api(stt, sample, 'POST', 422)).code, 'STT_GATEWAY_UNCONFIGURED');
+  }
+  assert.equal(audioRequests.length, 0);
+  await put('/api/voice/config', { sttGatewayId: gatewayId });
+  for (const sub of ['/deny-stt', '/move-stt']) {
+    await options([route(provider + sub), second]);
+    assert.equal((await api(stt, sample, 'POST', 502)).code, 'STT_UPSTREAM_ERROR');
+  }
+  assert.deepEqual(audioRequests.map((r) => r.path), ['/deny-stt/audio/transcriptions', '/move-stt/audio/transcriptions']);
+  await options([main]);
+  await put('/api/voice/config', { provider: 'web_speech', sttGatewayId: '' });
+  await api('/api/genes/voice_input', { enabled: false }, 'PATCH');
+  console.log('PASS 9.10  pinned and inherited gateway, duplicate IDs, no implicit remote model, isolated speech and redirects');
+}
+
 async function desktop(defaultPrefs) {
   const executablePath = process.env.CHROME_PATH ?? chromium.executablePath();
   browser = await chromium.launch({ executablePath, headless: true, args: ['--disable-dev-shm-usage', '--disable-gpu'] });
@@ -605,6 +681,7 @@ try {
   base = 'http://127.0.0.1:' + port;
   const defaults = await contracts();
   await actions(defaults);
+  await routingAndSpeech();
   if (!process.argv.includes('--service-only')) await desktop(defaults);
   console.log('Wave 9 verified');
 } catch (err) {
