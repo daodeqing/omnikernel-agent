@@ -68,8 +68,13 @@ jobs:
       - name: Install Chinese fonts for Linux screenshots
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y fonts-noto-cjk
+          # Only Ubuntu packages are needed. Unrelated runner feeds can fail independently.
+          source_list=/etc/apt/sources.list.d/ubuntu.sources
+          if [[ ! -s "$source_list" ]]; then source_list=/etc/apt/sources.list; fi
+          test -s "$source_list"
+          apt_options=(-o "Dir::Etc::sourcelist=$source_list" -o "Dir::Etc::sourceparts=-" -o Acquire::Retries=3)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y fonts-noto-cjk
 
       - name: Install pinned Chromium for browser regressions
         shell: bash
