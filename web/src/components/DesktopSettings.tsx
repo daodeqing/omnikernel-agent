@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { RotateCcw, Volume2 } from 'lucide-react';
 import type { DesktopColors, DesktopPreferences, ThemeMode } from '../../../src/types';
-import { desktopDefaults } from '../../../src/desktop-preferences';
+import { desktopDefaults, isFontKey } from '../../../src/desktop-preferences';
 import { noticePermission, playNoticeTone, showSystemNotice } from '../lib/desktop-notices';
-import { schemeColors } from '../lib/desktop-theme';
+import { codeFonts, interfaceFonts, schemeColors, withModeFonts } from '../lib/desktop-theme';
 import { SettingRow, Toggle, Choice, useText } from './SettingRow';
 
 type Props = {
@@ -29,9 +29,11 @@ export function validPalettes(value: DesktopPreferences) {
   });
 }
 
-function Palette({ value, theme, onChange }: Props) {
+function Palette({ value, dark, setDark, onChange }: Pick<Props, 'value'|'onChange'> & {
+  dark: boolean; setDark: (dark: boolean) => void;
+}) {
   const l = useText();
-  const [dark, setDark] = useState(theme === 'dark' || (theme !== 'light' && document.documentElement.dataset.theme !== 'light'));
+  const fonts = withModeFonts(value, dark);
   const key = dark ? 'darkColors' : 'lightColors';
   const merged = { ...schemeColors(dark), ...value[key] };
   const presets = [['base', l('默认','Default')], ['paper', l('纸张','Paper')], ['sea', l('海洋','Ocean')]];
@@ -54,14 +56,14 @@ function Palette({ value, theme, onChange }: Props) {
   ] as const;
   return <>
     <SettingRow title={l('分别设置浅色和深色模式','Separate light and dark modes')}
-      help={l('开启后可以分别选主题和强调色。背景和前景始终按模式保存。','Choose different presets and accents. Background and text colors are always saved per mode.')}>
+      help={l('分别选择主题、颜色、字体和字号。关闭后使用共用字体，保留各模式的字体设置。','Choose themes, colors, fonts and sizes separately. Turn off to use shared fonts without losing either set.')}>
       <Toggle title={l('分别设置浅色和深色模式','Separate light and dark modes')} desktop="splitPalette"
         checked={!!value.splitPalette} change={splitPalette => onChange({ ...value, splitPalette })}/>
     </SettingRow>
-    <SettingRow title={l('编辑配色','Edit palette')} help={l('预览其他模式不会改变当前颜色模式。','Preview without changing your current color mode.')}>
+    <SettingRow title={value.splitPalette ? l('编辑颜色和字体','Edit colors and fonts') : l('编辑配色','Edit palette')} help={l('预览其他模式不会改变当前颜色模式。','Preview without changing your current color mode.')}>
       <div className="chip-filter">
-        <button type="button" aria-pressed={!dark} onClick={() => setDark(false)}>{l('浅色','Light')}</button>
-        <button type="button" aria-pressed={dark} onClick={() => setDark(true)}>{l('深色','Dark')}</button>
+        <button type="button" data-testid="edit-light" aria-pressed={!dark} onClick={() => setDark(false)}>{l('浅色','Light')}</button>
+        <button type="button" data-testid="edit-dark" aria-pressed={dark} onClick={() => setDark(true)}>{l('深色','Dark')}</button>
       </div>
     </SettingRow>
     <SettingRow title={l('主题','Theme')} help={l('先选择一个预设，再调整颜色和字体','Start with a preset, then customize colors and fonts')}>
@@ -80,10 +82,13 @@ function Palette({ value, theme, onChange }: Props) {
         {merged[field].toUpperCase()}</label>
     </SettingRow>)}
     <div className="palette-preview" style={{ background: merged.background, color: merged.foreground }}>
-      <span style={{ fontSize: value.interfaceSize, fontWeight: value.interfaceWeight === 'bold' ? 600 : value.interfaceWeight === 'medium' ? 500 : 400 }}>
+      <span style={{ fontSize: fonts.interfaceSize, fontFamily: interfaceFonts[fonts.interfaceFont ?? 'system'],
+        fontWeight: fonts.interfaceWeight === 'bold' ? 600 : fonts.interfaceWeight === 'medium' ? 500 : 400 }}>
         {l('聊天','Chat')}
-      </span><span data-testid="font-preview" style={{ fontSize: value.chatFontSize }}>{l('对话正文示例 Aa','Chat text Aa')}</span>
-      <code style={{ fontSize: value.codeSize, color: merged.accent }}>print("Hello")</code>
+      </span><span data-testid="font-preview" style={{ fontSize: fonts.chatFontSize, fontFamily: interfaceFonts[fonts.contentFont ?? 'system'] }}>
+        {l('对话正文示例 Aa','Chat text Aa')}
+      </span>
+      <code style={{ fontSize: fonts.codeSize, fontFamily: codeFonts[fonts.codeFont ?? 'system'], color: merged.accent }}>print("Hello")</code>
     </div>
     {!validPalettes(value) && <p role="alert">{l('前景和背景过于接近，请调整颜色后保存。','Choose more distinct foreground and background colors before saving.')}</p>}
   </>;
@@ -94,6 +99,16 @@ export function DesktopSettings({ value, onChange, theme, onTheme, notifications
   const [permission, setPermission] = useState(noticePermission);
   const [feedback, setFeedback] = useState('');
   const update = (patch: Partial<DesktopPreferences>) => onChange({ ...value, ...patch });
+  const [preview, setPreview] = useState<boolean>();
+  const dark = preview ?? (theme === 'dark' || (theme === 'system' && !window.matchMedia('(prefers-color-scheme: light)').matches));
+  const split = theme !== 'omarchy' && value.splitPalette;
+  const fields = split ? withModeFonts(value, dark) : value;
+  const changeField = (key: keyof DesktopPreferences, choice: string | number) => {
+    if (split && isFontKey(key)) {
+      const group = dark ? 'darkFonts' : 'lightFonts';
+      update({ [group]: { ...value[group], [key]: choice } });
+    } else update({ [key]: choice });
+  };
   const enableSystem = async () => {
     try {
       if (noticePermission() === 'default') await Notification.requestPermission();
@@ -113,12 +128,12 @@ export function DesktopSettings({ value, onChange, theme, onTheme, notifications
       <Toggle title={title} desktop={key} checked={Boolean(value[key])} change={checked => update({ [key]: checked })} />
     </SettingRow>;
   const select = (key: keyof DesktopPreferences, title: string, options: [string,string][], help?: string) =>
-    <SettingRow title={title} help={help}><Choice title={title} desktop={key} value={String(value[key])} options={options}
-      onChange={v => update({ [key]: v })}/></SettingRow>;
+    <SettingRow title={title} help={help}><Choice title={title} desktop={key} value={String(fields[key])} options={options}
+      onChange={v => changeField(key, v)}/></SettingRow>;
   const size = (key: 'interfaceSize'|'codeSize'|'chatFontSize', title: string, min: number, max: number) =>
-    <SettingRow title={title}><Choice title={title} desktop={key} value={value[key]}
+    <SettingRow title={title}><Choice title={title} desktop={key} value={fields[key]}
       options={Array.from({ length: max - min + 1 }, (_,i) => [i+min, (i+min) + ' px'])}
-      onChange={v => update({ [key]: Number(v) })}/></SettingRow>;
+      onChange={v => changeField(key, Number(v))}/></SettingRow>;
   const slider = (key: 'alertVolume'|'contrast', title: string, help?: string) =>
     <SettingRow title={title} help={help}><input type="range" aria-label={title} data-desktop={key} min={0} max={100}
       value={value[key]} onChange={e => update({ [key]: e.target.valueAsNumber })}/><output>{value[key]}</output></SettingRow>;
@@ -133,14 +148,14 @@ export function DesktopSettings({ value, onChange, theme, onTheme, notifications
           : l('使用浅色或深色模式，或跟随系统设置','Choose light, dark or system appearance')}>
           <Choice title={l('颜色模式','Color mode')} testId="settings-theme" value={theme}
             options={[['system',l('跟随系统','System')],['light',l('浅色','Light')],['dark',l('深色','Dark')],['omarchy','Omarchy']]}
-            onChange={v => onTheme(v as ThemeMode)} />
+            onChange={v => { setPreview(undefined); onTheme(v as ThemeMode); }} />
         </SettingRow>
-        {theme !== 'omarchy' && <Palette key={theme} {...{ value, theme, onChange, onTheme }} />}
+        {theme !== 'omarchy' && <Palette value={value} onChange={onChange} dark={dark} setDark={setPreview} />}
         {slider('contrast',l('对比度','Contrast'),l('调整次要文字和控件的对比度。','Adjust secondary text and borders.'))}
         {toggle('highContrast',l('提高对比度','Increase contrast'),l('优先突出文字、边框和键盘焦点。','Override the slider for stronger borders, text and focus rings.'))}
       </div>
       <div>
-        <h3>{l('字体','Fonts')}</h3>
+        <h3>{l('字体','Fonts')}{split && (dark ? l(' · 深色',' · Dark') : l(' · 浅色',' · Light'))}</h3>
         {select('interfaceFont',l('字体','Interface font'), fonts,l('设置菜单和控件的字体','Font for menus and controls'))}
         {select('interfaceWeight',l('界面字体样式','Interface font style'),[['normal',l('常规','Regular')],['medium',l('中等','Medium')],['bold',l('加粗','Bold')]])}
         {size('interfaceSize',l('界面字号','Interface font size'),12,18)}
@@ -200,6 +215,7 @@ export function DesktopSettings({ value, onChange, theme, onTheme, notifications
       <p>{l('通知不包含对话内容。主播模式下静音。','Alerts contain no chat text. Muted during broadcasts.')}</p>
     </div>
     {!notificationsOnly && <div><button className="desk-button" type="button" data-testid="desktop-reset" onClick={() => {
+      setPreview(undefined);
       onTheme('system');
       const { shortcuts, startup, autoArchiveDays, independentFolder, terminalShell, localName, reasoningLevels, contextMeter } = value;
       onChange({ ...desktopDefaults, ...(shortcuts ? { shortcuts } : {}), startup, autoArchiveDays, independentFolder, terminalShell, localName, reasoningLevels, contextMeter,

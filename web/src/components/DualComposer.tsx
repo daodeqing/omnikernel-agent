@@ -175,7 +175,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   voiceInputEnabled = false,
   queuedItems,
   onCancelQueued,
-  onSend,
+  onSend: submit,
   onAbort,
   onForkLatest,
   onOpenHandoff,
@@ -383,10 +383,43 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   const hasUploadingAttachment = attachments.some(
     (a) => a.uploadStage === 'uploading' || a.uploadStage === 'parsing',
   );
-  const canSend =
+  const validDraft =
     (value.trim().length > 0 || attachments.some((a) => a.uploadStage !== 'error')) &&
     (sideMode ? !(sideQuestion && !sideQuestion.answer && !sideQuestion.error) : !hasUploadingAttachment) &&
-    !disabled && !reasoning.busy;
+    !disabled;
+  // Wait for the exact draft the user submitted. The render after the PATCH
+  // provides the updated session to submit(), including a cleared override.
+  const [pending, setPending] = useState<{
+    sessionId?: string; value: string; attachments: AttachmentInput[]; mode: SendMode;
+    isRunning: boolean; mustQueue: boolean; piiRedaction: boolean; strictHonesty: boolean; deadline: number;
+  }>();
+  const [waitExpired, setWaitExpired] = useState(false);
+  useEffect(() => { setWaitExpired(false); }, [value, sessionId, attachments]);
+  const canSend = validDraft && !pending;
+  const onSend = (mode: SendMode) => {
+    if (!canSend) return;
+    setWaitExpired(false);
+    if (!reasoning.busy) return submit(mode);
+    setPending({ sessionId, value, attachments, mode, isRunning, mustQueue, piiRedaction, strictHonesty, deadline: Date.now() + 10_000 });
+  };
+  useEffect(() => {
+    if (!pending) return;
+    if (!validDraft || sessionId !== pending.sessionId || value !== pending.value || attachments !== pending.attachments ||
+        isRunning !== pending.isRunning || mustQueue !== pending.mustQueue || piiRedaction !== pending.piiRedaction ||
+        strictHonesty !== pending.strictHonesty) {
+      setPending(undefined);
+      return;
+    }
+    const expire = () => { setPending(undefined); setWaitExpired(true); };
+    const remaining = pending.deadline - Date.now();
+    if (remaining <= 0) return expire();
+    if (reasoning.busy) {
+      const timer = window.setTimeout(expire, remaining);
+      return () => window.clearTimeout(timer);
+    }
+    setPending(undefined);
+    if (reasoning.confirmed) submit(pending.mode);
+  }, [pending, validDraft, sessionId, value, attachments, isRunning, mustQueue, piiRedaction, strictHonesty, reasoning.busy, reasoning.confirmed, submit]);
 
   const patchAttachmentById = (
     localId: string,
@@ -504,6 +537,11 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     ? previousPrompts.find(p => p.length > value.length && p.startsWith(value)) : undefined;
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (pending && e.key === 'Escape') {
+      e.preventDefault();
+      setPending(undefined);
+      return;
+    }
     const key = shortcutKey(e.nativeEvent);
     if (key && bindings && (key === bindings.send || key === bindings.queue || key === bindings.steer)) {
       e.preventDefault();
@@ -871,6 +909,18 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
       {commandNotice && <div role="status" data-testid="command-notice"
         className="mb-2 px-2 py-1 text-xs break-words text-[var(--fg-muted)]">{commandNotice}</div>}
+      {waitExpired && <div data-testid="send-wait-expired" role="status"
+        className="mb-2 px-2 py-1 text-xs break-words text-[var(--status-warn)]">
+        {locale === 'en' ? 'Save took too long. Message not sent. Check the selection before sending again.'
+          : '保存用时过长，消息未发送。请核对选择后重新发送。'}
+      </div>}
+      {pending && <div data-testid="send-after-save" role="status"
+        className="mb-2 flex items-center justify-between gap-2 text-xs text-[var(--fg-muted)]">
+        {locale === 'en' ? 'Waiting for settings to save before sending…' : '正在保存选择，完成后发送…'}
+        <button type="button" className="desk-button" onClick={() => setPending(undefined)}>
+          {locale === 'en' ? 'Cancel send' : '取消发送'}
+        </button>
+      </div>}
       {/* Voice Error Notice */}
       {voiceError && (
         <div className="mb-2 px-3 py-1.5 rounded-xl border border-[var(--status-warn)]/40 bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] flex items-center justify-between gap-2 text-[11px] text-[var(--status-warn)]">
@@ -1010,7 +1060,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               </button>
               <button
                 type="button"
-                onClick={cyclePermission}
+                onClick={cyclePermission} disabled={reasoning.busy}
                 title={permissionLabels[permissionMode]}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   permissionMode === 'auto'
@@ -1094,7 +1144,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               <button
                 type="button"
                 onClick={onProposePlan}
-                disabled={disabled || isRunning || sideMode || skillMode}
+                disabled={disabled || reasoning.busy || isRunning || sideMode || skillMode}
                 title={t.composer.planTitle}
                 className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >

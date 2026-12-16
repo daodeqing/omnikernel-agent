@@ -15,6 +15,7 @@ export interface ReasoningControls {
   onChange: (value: ReasoningEffort | null) => void;
   onSettings: () => void;
   busy: boolean;
+  confirmed: boolean;
   context?: { used: number; limit: number };
 }
 

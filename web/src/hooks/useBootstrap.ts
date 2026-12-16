@@ -78,11 +78,16 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   });
   const [coldStart, setColdStart] = useState<ColdStartBreakdown>(DEFAULT_COLD_START);
   const [approvals, replaceApprovals] = useState<ApprovalRecord[]>([]);
-  const approvalRevision = useRef(0);
+  const snapshotRevision = useRef(0);
   const bootstrapGeneration = useRef(0);
   const setApprovals = useCallback((next: React.SetStateAction<ApprovalRecord[]>) => {
-    approvalRevision.current++;
+    snapshotRevision.current++;
     replaceApprovals(next);
+  }, []);
+  const updateSessionChoice = useCallback((change: (prev: SessionInboxItem[]) => SessionInboxItem[]) => {
+    // A bootstrap fetched before the PATCH returned can still hold the old model.
+    snapshotRevision.current++;
+    setSessions(change);
   }, []);
   const [probedModels, setProbedModels] = useState<string[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -147,15 +152,14 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   const refreshBootstrap = useCallback(async (): Promise<void> => {
     const generation = ++bootstrapGeneration.current;
     try {
-      // A tool can request approval again before the previous HTTP refresh
-      // returns. Only apply a snapshot that also covers the latest WS event.
+      // A new approval or an acknowledged chat preference can invalidate a snapshot in flight.
       let revision: number;
       let boot: BootstrapPayload;
       do {
-        revision = approvalRevision.current;
+        revision = snapshotRevision.current;
         boot = await api.getBootstrap();
         if (generation !== bootstrapGeneration.current) return;
-      } while (revision !== approvalRevision.current);
+      } while (revision !== snapshotRevision.current);
       applyBootstrapData(boot, true);
       void setCachedBootstrap(boot);
       setAuthModalOpen(false);
@@ -302,6 +306,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
     setActiveSpaceId,
     sessions,
     setSessions,
+    updateSessionChoice,
     activeSessionId,
     setActiveSessionId,
     genes,

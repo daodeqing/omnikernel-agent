@@ -688,13 +688,19 @@ export interface ConversationPreferences {
   swarmTurns: number;
 }
 
-export interface DesktopPreferences {
+export interface DesktopFonts {
+  chatFontSize: number;
   interfaceSize?: number;
   codeSize?: number;
   interfaceFont?: 'system' | 'sans' | 'serif' | 'mono';
   contentFont?: 'system' | 'sans' | 'serif' | 'mono';
   codeFont?: 'system' | 'consolas' | 'jetbrains' | 'cascadia';
   interfaceWeight?: 'normal' | 'medium' | 'bold';
+}
+
+export interface DesktopPreferences extends DesktopFonts {
+  lightFonts?: Partial<DesktopFonts>;
+  darkFonts?: Partial<DesktopFonts>;
   motion?: 'system' | 'reduce' | 'full';
   pointerCursor?: boolean;
   spellcheck?: boolean;
@@ -729,7 +735,6 @@ export interface DesktopPreferences {
   highContrast: boolean;
   broadcast: boolean;
   blockKeyPaste: boolean;
-  chatFontSize: number;
   wideChat: boolean;
   followReplies: boolean;
   collapseCode: boolean;

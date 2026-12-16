@@ -15,7 +15,7 @@ import { BroadcastView } from './components/BroadcastView';
 import { useDesktopAlerts } from './hooks/useDesktopAlerts';
 import { chatOptions, PLAYGROUND_BASE_URL } from '../../src/model-selection';
 import { I18nProvider, localizeDefaultName, useI18n } from './lib/i18n';
-import { workspaceStyles } from './lib/desktop-theme';
+import { withModeFonts, workspaceStyles } from './lib/desktop-theme';
 import { containsCredential } from './lib/credential-guard';
 import { applyThemeState } from './lib/ws-client';
 import { useProjectNavigation } from './hooks/useProjectNavigation';
@@ -56,7 +56,13 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     return window.location.pathname.startsWith('/mobile') || params.get('view') === 'mobile';
   }, []);
 
-  const desktop = useMemo(() => desktopPreferences(boot.settings.desktop), [boot.settings.desktop]);
+  const [systemLight, setSystemLight] = useState(() => window.matchMedia('(prefers-color-scheme: light)').matches);
+  const { themeMode } = boot.settings;
+  const desktop = useMemo(() => {
+    const prefs = desktopPreferences(boot.settings.desktop);
+    return themeMode === 'omarchy' ? prefs
+      : withModeFonts(prefs, themeMode === 'dark' || (themeMode === 'system' && !systemLight));
+  }, [boot.settings.desktop, themeMode, systemLight]);
   // Never reveal a protected window because another window changed a setting.
   const [shield, setShield] = useState(false);
   const presenting = !isMobileRoute && (shield || desktop.broadcast);
@@ -74,7 +80,10 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   useEffect(() => {
     if (!boot.bootstrapReady || boot.settings.themeMode !== 'system') return;
     const system = window.matchMedia('(prefers-color-scheme: light)');
-    const update = () => applyThemeState('system');
+    const update = () => {
+      setSystemLight(system.matches);
+      applyThemeState('system');
+    };
     update();
     system.addEventListener('change', update);
     return () => system.removeEventListener('change', update);
@@ -327,7 +336,10 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const previousPrompts = useMemo(() => desktop.predictions ? stream.ancestryChain
     .filter(m => m.role === 'user' && m.content.length <= 300 && !containsCredential(m.content) && !m.content.startsWith('/'))
     .map(m => m.content).slice(-25).reverse() : [], [stream.ancestryChain, desktop.predictions]);
-  const [savingChoice, setSavingChoice] = useState(false);
+  type SaveStatus = 'saving' | 'saved' | 'failed';
+  const [choiceSaves, setChoiceSaves] = useState<Record<string, SaveStatus>>({});
+  const choiceSave = choiceSaves[boot.activeSessionId];
+  const savingChoice = choiceSave === 'saving';
   const context = useMemo(() => desktop.contextMeter ? ({
     used: stream.ancestryChain.reduce((sum, m) => sum + Math.ceil((m.content.length + 12) / 3.5), 0),
     limit: boot.settings.conversation?.compactAtTokens ?? defaultConversation.compactAtTokens,
@@ -689,16 +701,19 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const saveSessionChoice = async (patch: { permission_mode?: PermissionMode; model_id?: string | null; reasoning_effort?: ReasoningEffort | null }) => {
     const id = boot.activeSessionId;
     if (!id || savingChoice) return;
-    setSavingChoice(true);
+    const mark = (status: SaveStatus) => setChoiceSaves(prev => ({ ...prev, [id]: status }));
+    mark('saving');
     try {
       const saved = await api.updateSession(id, patch);
-      boot.setSessions((prev) => prev.map((s) => s.id === id ? {
+      boot.updateSessionChoice((prev) => prev.map((s) => s.id === id ? {
         ...s, reasoning_effort: saved.reasoning_effort, ...(patch.permission_mode !== undefined ? { permission_mode: saved.permission_mode } : {}),
         ...(patch.model_id !== undefined ? { model_id: saved.model_id } : {}),
       } : s));
+      mark('saved');
     } catch (err) {
+      mark('failed');
       boot.setErrorBanner(err instanceof Error ? err.message : String(err));
-    } finally { setSavingChoice(false); }
+    }
   };
   const onChangePermission = (mode: PermissionMode) => saveSessionChoice({ permission_mode: mode });
   const onChangeModel = (id: string) => saveSessionChoice({ model_id: id || null });
@@ -711,6 +726,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     smartPunctuation: desktop.smartPunctuation,
     reasoning: {
       busy: savingChoice, context,
+      confirmed: choiceSave === 'saved',
       persistent: !!boot.settings.conversation?.persistent && !presenting && !stream.memoryDisabledForTurn &&
         supportsPersistent(chosenProvider, forced ? chosenModel.slice(forced.id.length + 1) : chosenModel),
       tier: requestedTier(boot.settings.conversation?.speed, chosenProvider, forced ? chosenModel.slice(forced.id.length + 1) : chosenModel),

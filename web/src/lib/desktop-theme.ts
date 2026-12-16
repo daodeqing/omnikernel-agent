@@ -1,18 +1,23 @@
 import type { CSSProperties } from 'react';
 import type { DesktopPreferences, DesktopColors } from '../../../src/types';
 
-const interfaceFonts = {
+export const interfaceFonts = {
   system: 'system-ui, "Microsoft YaHei UI", sans-serif',
   sans: 'Inter, "Noto Sans CJK SC", "Microsoft YaHei", Arial, sans-serif',
   serif: 'Georgia, "Noto Serif CJK SC", "Songti SC", SimSun, serif',
   mono: 'ui-monospace, Consolas, monospace',
 };
-const codeFonts = {
+export const codeFonts = {
   system: 'ui-monospace, SFMono-Regular, Consolas, monospace',
   consolas: 'Consolas, monospace',
   jetbrains: '"JetBrains Mono", Consolas, monospace',
   cascadia: '"Cascadia Code", "Cascadia Mono", Consolas, monospace',
 };
+
+// Shared fonts provide defaults for older settings and for any unset fields.
+export function withModeFonts(prefs: DesktopPreferences, dark: boolean) {
+  return prefs.splitPalette ? { ...prefs, ...(dark ? prefs.darkFonts : prefs.lightFonts) } : prefs;
+}
 
 export function paletteTokens(prefs: DesktopPreferences, dark: boolean) {
   const colors = dark ? prefs.darkColors : prefs.lightColors;
