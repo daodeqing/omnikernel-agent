@@ -6,6 +6,15 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      openai_check:
+        description: Optional fixed OpenAI check (probe is unauthenticated, single can incur a charge)
+        type: choice
+        options:
+          - 'off'
+          - probe
+          - single
+        default: 'off'
 
 permissions:
   contents: read
@@ -106,6 +115,10 @@ jobs:
       - name: Inspect settings across a daemon restart
         run: node scripts/verify-settings-upgrade.mjs
 
+      - name: Verify official OpenAI rejection handling without credentials
+        if: github.event_name == 'workflow_dispatch' && inputs.openai_check == 'probe' && runner.os == 'Linux'
+        run: node scripts/verify-openai-live.mjs probe
+
       - name: Stage Node and locked Rust PTY helper, then boot isolated payload
         shell: bash
         run: |
@@ -151,3 +164,28 @@ jobs:
           path: ${{ runner.temp }}/wave8-ui/*.png
           if-no-files-found: warn
           retention-days: 14
+
+  openai-single:
+    name: One capped OpenAI request (manual only)
+    if: github.event_name == 'workflow_dispatch' && inputs.openai_check == 'single' && github.actor == github.repository_owner && github.run_attempt == 1
+    needs: verify
+    environment: omnikernel-openai-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build without credentials
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run build:daemon
+      - name: Test only the fixed official endpoint, no retries or artifact uploads
+        env:
+          OMNIKERNEL_OPENAI_TEST_KEY: ${{ secrets.OMNIKERNEL_OPENAI_TEST_KEY }}
+        run: node scripts/verify-openai-live.mjs single
