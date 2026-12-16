@@ -1010,7 +1010,7 @@ process.stdout.write('Offline WAV verified');
   await type('Previous message');
   await until(() => last().messages.at(-1).content === 'Previous message', 'pre-broadcast request');
   await idle();
-  await page.getByText(/PREVIOUS-TEXT/).first().waitFor();
+  await page.locator('[data-branch-message]').filter({ hasText: 'PREVIOUS-TEXT' }).first().waitFor();
   await input.fill('UNSENT-DRAFT');
   await open();
   await tab('desktop');
