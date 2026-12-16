@@ -1,6 +1,6 @@
 {
   "name": "omnikernel-agent",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "type": "module",
   "private": true,
   "engines": {
@@ -21,7 +21,8 @@
     "start": "node dist/daemon.mjs",
     "launch": "node scripts/launcher.mjs",
     "verify": "node scripts/verify-phase1.mjs",
-    "verify:waves": "node scripts/verify-wave1.mjs && node scripts/verify-wave2.mjs && node scripts/verify-wave3.mjs && node scripts/verify-wave4.mjs && node scripts/verify-wave5.mjs && node scripts/verify-wave6.mjs && node scripts/verify-wave7.mjs && node scripts/verify-wave8.mjs && node scripts/verify-wave9.mjs && node scripts/verify-wave10.mjs && node scripts/verify-wave11.mjs",
+    "verify:waves": "node scripts/verify-wave1.mjs && node scripts/verify-wave2.mjs && node scripts/verify-wave3.mjs && node scripts/verify-wave4.mjs && node scripts/verify-wave5.mjs && node scripts/verify-wave6.mjs && node scripts/verify-wave7.mjs && node scripts/verify-wave8.mjs && node scripts/verify-wave9.mjs && node scripts/verify-wave10.mjs && node scripts/verify-wave11.mjs && node scripts/verify-wave12.mjs",
+    "verify:wave12": "node scripts/verify-wave12.mjs",
     "verify:wave11": "node scripts/verify-wave11.mjs",
     "verify:wave10": "node scripts/verify-wave10.mjs",
     "verify:desktop-window": "node scripts/verify-desktop-window.mjs",

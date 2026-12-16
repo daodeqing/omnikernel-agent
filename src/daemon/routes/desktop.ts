@@ -53,6 +53,45 @@ function canArchive(ctx: DaemonRouteContext, item: SessionRecord) {
     LIMIT 1`).get(item.id, item.id, item.id);
 }
 
+// Preview and commit use the same eligibility checks. Keep the caller's chat active,
+// never include a chat that appeared or changed after the confirmation list was shown.
+function archiveBatch(ctx: DaemonRouteContext, body: Record<string, unknown>) {
+  const { activeId, action, items } = body;
+  if (typeof activeId !== 'string' || !activeId) throw new HttpRequestError(400, 'Expected an active chat.');
+  const conflict = () => new HttpRequestError(409, '聊天状态已改变，请重新预览。 / Chats changed. Preview again.');
+  const eligible = (s: SessionRecord) => s.id !== activeId && !s.archived_at && !s.pinned_at && canArchive(ctx, s);
+  const active = ctx.db.getSession(activeId);
+  if (!active || active.archived_at) throw conflict();
+  if (action === 'preview') {
+    const spaces = new Map(ctx.db.listSpaces().map(s => [s.id, s.name]));
+    const visible = ctx.db.listSessions().filter(c => !c.archived_at);
+    const candidates = visible.filter(eligible).map(c => ({
+      id: c.id, updatedAt: c.updated_at, title: c.title, spaceId: c.space_id, project: spaces.get(c.space_id) ?? '',
+    }));
+    return { candidates, skipped: visible.length - candidates.length };
+  }
+  if ((action !== 'archive' && action !== 'undo') || body.confirmed !== true ||
+      !Array.isArray(items) || !items.length || items.length > 500 ||
+      items.some(i => !i || typeof i.id !== 'string' || !i.id || !Number.isSafeInteger(i.updatedAt)) ||
+      new Set(items.map(i => i.id)).size !== items.length ||
+      (action === 'undo' && (!Number.isSafeInteger(body.archivedAt) || !body.archivedAt))) {
+    throw new HttpRequestError(400, 'Expected a confirmed list of 1–500 different chats.');
+  }
+  return transaction(ctx, () => {
+    const archivedAt = Date.now();
+    const changed: { id: string; updatedAt: number }[] = [];
+    for (const item of items) {
+      const chat = ctx.db.getSession(item.id);
+      if (!chat || chat.updated_at !== item.updatedAt) throw conflict();
+      if (action === 'archive' ? !eligible(chat) : chat.archived_at !== body.archivedAt) throw conflict();
+      const updated = ctx.db.updateSession(chat.id, { archived_at: action === 'archive' ? archivedAt : null });
+      if (!updated) throw conflict();
+      changed.push({ id: chat.id, updatedAt: updated.updated_at });
+    }
+    return { changed, archivedAt };
+  });
+}
+
 export function chatPatch(ctx: DaemonRouteContext, sessionId: string, body: Record<string, unknown>) {
   const current = ctx.db.getSession(sessionId);
   if (!current) throw new HttpRequestError(404, 'Chat not found');
@@ -174,6 +213,10 @@ export async function handleDesktopRoutes(ctx: DaemonRouteContext, method: strin
     const ids = db.prepare(`SELECT DISTINCT session_id FROM messages
       WHERE role IN ('user','assistant') AND instr(lower(content), lower(?)) > 0`).all(query);
     sendJson(res, 200, { ids: ids.map((row) => row.session_id) });
+    return true;
+  }
+  if (pathname === '/api/desktop/archive-batch') {
+    sendJson(res, 200, archiveBatch(ctx, body));
     return true;
   }
   if (pathname === '/api/desktop/auto-archive') {

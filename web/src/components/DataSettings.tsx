@@ -3,6 +3,7 @@ import { Download, FileUp, RotateCcw, Trash2 } from 'lucide-react';
 import type { BootstrapPayload, MemoryRecord, SessionInboxItem, SpaceRecord } from '../../../src/types';
 import { computeAncestryChain } from '../hooks/useSessionStream';
 import { api } from '../lib/api';
+import { ArchiveChats } from './ArchiveChats';
 import { Choice, SettingRow, useText } from './SettingRow';
 
 export type DataPage = 'archived'|'storage'|'import'|'data'|'memory';
@@ -165,6 +166,7 @@ export function DataSettings({ page, data }: { page: DataPage; data: LocalData }
           onClick={() => void run(download)}><Download size={15}/>{l('导出 JSON','Export JSON')}</button>
       </SettingRow>
     </div>}
+    {page === 'data' && <ArchiveChats key={data.activeId} activeId={data.activeId} refresh={data.refresh}/>}
     {page === 'import' && <div>
       <h3>{l('导入到 ','Import to ')}{data.space?.name}</h3>
       <p>{l('支持本应用导出的 JSON 和 ChatGPT 的 conversations.json。只读取选中分支的文字，忽略工具、附件和系统指令。','Supports exported chat JSON and ChatGPT conversations.json. Only selected branch text is imported. Tools, attachments and system prompts are omitted.')}</p>

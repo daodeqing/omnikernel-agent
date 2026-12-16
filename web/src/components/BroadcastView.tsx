@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ArrowUp, Eye, EyeOff, ShieldCheck, Square, X } from 'lucide-react';
-import type { MessageRecord } from '../../../src/types';
+import { needsModifier } from '../lib/input-preferences';
+import type { MessageRecord, SendKey } from '../../../src/types';
 import { api } from '../lib/api';
 import { broadcastText } from '../lib/broadcast';
 import { useI18n } from '../lib/i18n';
@@ -13,7 +14,7 @@ interface Props {
   running: boolean;
   approval: boolean;
   failure: boolean;
-  modifiedEnter: boolean;
+  sendKey: SendKey;
   fontSize: number;
   onExit: () => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -22,7 +23,7 @@ interface Props {
 // Render a different tree. CSS blurring alone leaves tooltips, clipboard text,
 // focusable approvals, accessibility labels, sandbox frames and previews exposed.
 export function BroadcastView({ sessionId, model, messages, running, approval, failure,
-  modifiedEnter, fontSize, onExit, onRefresh }: Props) {
+  sendKey, fontSize, onExit, onRefresh }: Props) {
   const { locale } = useI18n();
   const l = (zh: string, en: string) => locale === 'en' ? en : zh;
   const [since] = useState(Date.now);
@@ -69,6 +70,7 @@ export function BroadcastView({ sessionId, model, messages, running, approval, f
       await onRefresh();
     });
   };
+  const modifiedEnter = needsModifier(sendKey, draft);
   const key = modifiedEnter ? (/Mac/.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter') : 'Enter';
   const button = 'inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer';
   const error = issue || failure;

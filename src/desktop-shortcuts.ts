@@ -20,6 +20,7 @@ export const defaultBindings = Object.freeze({
   queue: '',
   steer: '',
   send: '',
+  attach: 'Ctrl+U',
   files: '',
   diff: '',
   terminal: '',
@@ -29,7 +30,7 @@ export type ShortcutAction = keyof typeof defaultBindings;
 export type DesktopBindings = Record<ShortcutAction, string>;
 export const actions = Object.keys(defaultBindings) as ShortcutAction[];
 export const choices = [
-  'Ctrl+,', 'Ctrl+N', ...Array.from('123456789', n => 'Alt+' + n),
+  'Ctrl+,', 'Ctrl+N', 'Ctrl+U', ...Array.from('123456789', n => 'Alt+' + n),
   ...Array.from('ABCEFGHKLMNOPRSTUVW', key => 'Ctrl+Alt+' + key),
   ...Array.from('ABDEFGHKLMNOPSUVY', key => 'Ctrl+Shift+' + key),
 ];
@@ -43,7 +44,7 @@ export function parseBindings(input: unknown): DesktopBindings {
     result[action as ShortcutAction] = shortcut;
   }
   // Older saved profiles may already use a key that was unassigned in that release.
-  for (const action of ['newChat','newChatAlt','newProject','independent','searchChats'] as const) {
+  for (const action of ['newChat','newChatAlt','newProject','independent','searchChats','attach'] as const) {
     if (!Object.hasOwn(input, action) && Object.values(input).includes(result[action])) result[action] = '';
   }
   const keys = Object.values(result).filter(Boolean);

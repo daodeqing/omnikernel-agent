@@ -543,6 +543,11 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       return;
     }
     const key = shortcutKey(e.nativeEvent);
+    if (key && key === bindings?.attach) {
+      e.preventDefault();
+      if (!e.repeat && !disabled) fileInputRef.current?.click();
+      return;
+    }
     if (key && bindings && (key === bindings.send || key === bindings.queue || key === bindings.steer)) {
       e.preventDefault();
       if (!canSend || e.repeat) return;
@@ -1022,7 +1027,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                title={t.composer.attachTitle}
+                title={bindings?.attach ? t.composer.attachTitle + ' · ' + bindings.attach : t.composer.attachTitle}
                 aria-label={t.composer.attachTitle}
                 className="inline-flex items-center justify-center p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] shrink-0 cursor-pointer transition-colors"
               >
@@ -1052,7 +1057,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                title={t.composer.attachTitle}
+                title={bindings?.attach ? t.composer.attachTitle + ' · ' + bindings.attach : t.composer.attachTitle}
                 className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 <Plus className="w-4 h-4 shrink-0" strokeWidth={1.5} />

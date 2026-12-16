@@ -24,7 +24,7 @@ export function usePageNames() {
     import: [l('导入','Import'),l('从本地文件导入聊天','Import a chat from a local file')],
     archived: [l('已归档的聊天','Archived chats'),l('还原后可以继续聊天','Restore chats to continue where you left off')],
     storage: [l('设备存储','Device storage'),l('查看本机数据库用量','See how much space the local database uses')],
-    data: [l('数据管理','Data controls'),l('保存一份本地聊天副本','Download a local copy of a conversation')],
+    data: [l('数据管理','Data controls'),l('导出和归档本机聊天','Export and archive local chats')],
     memory: [l('记忆摘要','Memory summary'),l('管理当前项目的记忆','Manage memories for the current project')],
     providers: [l('模型提供商','Model providers'),l('连接模型服务，获取模型并验证访问权限','Connect to providers, get models and test access')],
     routing: [l('模型','Models'),l('选择默认聊天模型和各项任务使用的模型','Choose the chat model and models for individual roles')],

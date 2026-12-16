@@ -11,7 +11,7 @@ export const desktopDefaults: Readonly<DesktopPreferences> = Object.freeze<Deskt
   interfaceWeight: 'normal', contrast: 45, motion: 'system', pointerCursor: true, spellcheck: false,
   smartPunctuation: false, translucentSidebar: false, diffMarkers: true, contextMeter: true,
   fileLocation: 'app', readAloud: false, readingSpeed: 100, readingVoice: '',
-  plainText: false, predictions: false, fullView: false, homeSuggestions: false,
+  followLanguage: false, plainText: false, predictions: false, fullView: false, homeSuggestions: false,
   splitPalette: false, lightColors: {}, darkColors: {}, lightFonts: {}, darkFonts: {}, reasoningLevels: [...effortLevels],
   startup: 'last', autoArchiveDays: 0, showPreviews: true, independentFolder: '', terminalShell: 'default', localName: '',
 });
@@ -23,6 +23,7 @@ const enums: Record<string, readonly unknown[]> = {
   interfaceFont: ['system', 'sans', 'serif', 'mono'], contentFont: ['system', 'sans', 'serif', 'mono'],
   codeFont: ['system', 'consolas', 'jetbrains', 'cascadia'], interfaceWeight: ['normal', 'medium', 'bold'],
   motion: ['system', 'reduce', 'full'], completionWhen: ['always', 'unfocused'], alertSound: ['off', 'chime', 'bell'],
+  sendKey: ['enter', 'multiline', 'modified-enter'],
   startup: ['last', 'new', 'projects'], autoArchiveDays: [0, 7, 30, 90],
   fileLocation: ['app','manager'], terminalShell: ['default', 'powershell', 'cmd', 'sh', 'bash'],
 };

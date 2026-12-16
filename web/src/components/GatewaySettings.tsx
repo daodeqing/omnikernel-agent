@@ -57,10 +57,10 @@ import { parseSpeed } from '../../../src/inference-speed';
 import { ModelPrices, priceDrafts, readPrices } from './ModelPrices';
 import { GatewayCredentials } from './GatewayCredentials';
 import { useI18n } from '../lib/i18n';
+import type { SendKey } from '../../../src/types';
 
 export interface GatewaySettingsProps {
-  modifiedEnter: boolean;
-  onSaveModifiedEnter: (enabled: boolean) => void;
+  sendKey: SendKey;
   open: boolean;
   initialTab?: SettingsTab;
   onOpenTool: (name: ToolPage) => void;
@@ -135,8 +135,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   onDiscoverGateways,
   onTogglePlayground,
   onSaveAll,
-  modifiedEnter,
-  onSaveModifiedEnter,
+  sendKey,
   onClose,
 }) => {
   const { locale, t } = useI18n();
@@ -148,6 +147,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [routing, setRouting] = useState<ModelRoutingConfig>(settings.modelRouting);
   const [dailyBudgetUsd, setDailyBudgetUsd] = useState(String(settings.dailyBudgetUsd));
   const [desktop, setDesktop] = useState(() => desktopPreferences(settings.desktop));
+  const draftKey = desktop.sendKey ?? sendKey;
+  const changeKey = (sendKey: SendKey) => setDesktop(prev => ({ ...prev, sendKey }));
   const [prefs, setPrefs] = useState(() => conversationPreferences(settings.conversation));
   const [prices, setPrices] = useState(() => priceDrafts(settings.customPricing));
   const [strictBudget, setStrictBudget] = useState<boolean>(Boolean(settings.strictBudget));
@@ -172,8 +173,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       .catch(() => { if (active) setLogin('error'); });
     return () => { active = false; };
   }, [open]);
-  const [draftModifiedEnter, setDraftModifiedEnter] = useState(modifiedEnter);
-  useEffect(() => { if (open) setDraftModifiedEnter(modifiedEnter); }, [open, modifiedEnter]);
+
   const [selectedLocale, setSelectedLocale] = useState<AppLocale>(locale);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -351,10 +351,43 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   }, [open, settings, probedModels, locale, initialTab]);
 
   const panel = useRef<HTMLDivElement>(null);
+  const [visit, navigate] = React.useReducer(n => n + 1, 0);
+  const [visibleSection, setVisibleSection] = useState<SettingsPage>();
+  // Each pair shares one mounted list, so scrolling and sidebar navigation
+  // reach the same controls and keep any in-progress edits.
+  React.useLayoutEffect(() => {
+    const el = panel.current;
+    if (!open || !el) return;
+    const next = el.querySelector<HTMLElement>('[data-section="notifications"],[data-section="configuration"]');
+    if (!next) {
+      setVisibleSection(undefined); el.scrollTop = 0; return;
+    }
+    const second = next.dataset.section as 'notifications' | 'configuration';
+    const sectionTop = () => next.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    const offset = 16;
+    let aligned = detail === second;
+    const update = () => {
+      const top = sectionTop();
+      aligned = Math.abs(top - offset) <= 2;
+      setVisibleSection(top < Math.max(48, el.clientHeight * .3) ||
+        (el.scrollTop > 0 && el.scrollHeight - el.scrollTop <= el.clientHeight + 1) ? second : activeTab);
+    };
+    const position = () => {
+      if (aligned) el.scrollTop += sectionTop() - offset;
+      update();
+    };
+    if (!aligned) el.scrollTop = 0;
+    position();
+    // Preserve an explicit destination as the window changes size. After a
+    // manual scroll, leave the user's reading position alone.
+    const resize = new ResizeObserver(position);
+    resize.observe(el);
+    el.addEventListener('scroll', update, { passive: true });
+    return () => { resize.disconnect(); el.removeEventListener('scroll', update); };
+  }, [open, activeTab, detail, visit]);
   const [jump, setJump] = useState<{ tab: SettingsPage; selector: string } | null>(null);
   useEffect(() => {
     if (!open || !panel.current) return;
-    panel.current.scrollTop = 0;
     if (!detail && activeTab === initialTab && activeTab !== 'providers') {
       const selector = activeTab === 'shortcuts' ? '[data-shortcut=mode]'
         : activeTab === 'desktop' ? '[data-desktop=broadcast]' : activeTab === 'routing' ? '[data-role-model=chat]'
@@ -633,6 +666,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   };
 
   const handleSelectTab = (nextTab: SettingsTab) => {
+    navigate();
     setDetail(null);
     setActiveTab(nextTab);
     if (nextTab === 'diagnostics') {
@@ -747,7 +781,6 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             : '其他设置已保存。无法确认登录时启动，请在系统的启动项中检查。');
         }
       }
-      onSaveModifiedEnter(draftModifiedEnter);
       onClose();
       if (tool) onOpenTool(tool);
     } catch (err) {
@@ -786,8 +819,13 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     ['computer', 'live_pilot', en ? 'Computer control' : '电脑控制', en ? 'Select one supported window on Windows.' : '选择一个支持的 Windows 窗口。'],
   ] as const;
 
-  const activePage = detail ?? activeTab;
+  const primaryPage = detail === 'notifications' || detail === 'configuration' ? activeTab : detail ?? activeTab;
+  const activePage = visibleSection ?? primaryPage;
+  const heading = (key: SettingsPage) => <div className="settings-heading">
+    <h2 tabIndex={-1}>{names[key][0]}</h2><p>{names[key][1]}</p>
+  </div>;
   const selectDetail = (page: DetailPage) => {
+    navigate();
     setJump(null);
     setDetail(page);
     if (page === 'notifications') setActiveTab('desktop');
@@ -810,9 +848,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         className="settings-sheet">
         <div id="settings-content" role="tabpanel" aria-labelledby={'settings-tab-' + activePage} ref={panel} className="settings-scroll">
           <div className="settings-body">
-            <div className="settings-heading">
-              <h2 tabIndex={-1}>{names[activePage][0]}</h2><p>{names[activePage][1]}</p>
-            </div>
+            {heading(primaryPage)}
             {detail && isToolPage(detail) && <ToolDetails key={detail} page={detail} sessionId={localData.activeId}
               routing={routing} genes={genes} disabled={saving || checking || probing || desktop.broadcast}
               selectModel={() => jumpTo('routing','[data-role-model=reviewer]')}
@@ -827,19 +863,19 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
               </div>
             )}
             {activeTab === 'desktop' && (primary || detail === 'notifications') &&
-              <DesktopSettings value={desktop} onChange={setDesktop} theme={themeMode} onTheme={setThemeMode} notificationsOnly={detail === 'notifications'} />}
+              <DesktopSettings value={desktop} onChange={setDesktop} theme={themeMode} onTheme={setThemeMode} notificationHeading={heading('notifications')} />}
             {primary && activeTab === 'shortcuts' && <section data-settings-panel="shortcuts">
-              <ShortcutSettings modified={draftModifiedEnter} changeModified={setDraftModifiedEnter} resetSignal={shortcutReset}
+              <ShortcutSettings sendKey={draftKey} changeKey={changeKey} resetSignal={shortcutReset}
                 value={desktop.shortcuts} onChange={shortcuts => setDesktop({ ...desktop, shortcuts })} />
             </section>}
             {activeTab === 'conversation' && (primary || detail === 'configuration') &&
               <ConversationSettings blockKeyPaste={desktop.blockKeyPaste} prefs={prefs} onChange={setPrefs}
-                model={routing.chat.modelId} routing={routing} modified={draftModifiedEnter}
+                model={routing.chat.modelId} routing={routing} sendKey={draftKey}
                 localAccess={localAccess ?? access('local_rag')} webAccess={webAccess ?? access('web_research')}
                 changeLocal={setLocalAccess} changeWeb={setWebAccess} webSource={webSearchConfig.mode}
                 openSearch={() => jumpTo('capabilities','[data-testid=settings-web-search-mode]')}
                 openPermissions={() => jumpTo('safety','[data-default-permission]')} permission={defaultPermissionMode}
-                manage={() => selectDetail('memory')} agentOnly={detail === 'configuration'} />}
+                manage={() => selectDetail('memory')} configurationHeading={heading('configuration')} />}
             {/* Tab 1: Providers */}
             {primary && activeTab === 'providers' && (
               <section className="space-y-4" data-settings-panel="providers">
@@ -1836,7 +1872,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   login={loginDraft ?? login} changeLogin={setLoginDraft}
                   plugins={plugins ?? !!genes.find(g => g.id === 'ts_extensions')?.enabled} changePlugins={setPlugins}
                   gateway={chatGateway} model={routing.chat.modelId} value={desktop} onChange={setDesktop} language={selectedLocale}
-                  setLanguage={setSelectedLocale} modified={draftModifiedEnter} changeModified={setDraftModifiedEnter}
+                  setLanguage={setSelectedLocale} sendKey={draftKey} changeKey={changeKey}
                   permission={defaultPermissionMode} setPermission={setDefaultPermissionMode} prefs={prefs} setPrefs={setPrefs} />
                 <div>
                   <h3>{en ? 'Budget and privacy' : '预算与隐私'}</h3>

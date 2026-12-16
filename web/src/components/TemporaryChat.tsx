@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppSettings } from '../../../src/types';
+import { needsModifier } from '../lib/input-preferences';
+import type { AppSettings, SendKey } from '../../../src/types';
 import { useKeyPasteGuard } from '../hooks/useKeyPasteGuard';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
@@ -7,10 +8,10 @@ import { useI18n } from '../lib/i18n';
 type Entry = { role: 'user' | 'assistant'; content: string; summary?: string };
 type Reply = Awaited<ReturnType<typeof api.temporaryChat>>;
 
-export function TemporaryChat({ settings, modifiedEnter, setBudget, close, accessNotice }: {
+export function TemporaryChat({ settings, sendKey, setBudget, close, accessNotice }: {
   accessNotice?: React.ReactNode;
   settings: AppSettings;
-  modifiedEnter: boolean;
+  sendKey: SendKey;
   setBudget: (value: Reply['budget']) => void;
   close: () => void;
 }) {
@@ -125,7 +126,7 @@ export function TemporaryChat({ settings, modifiedEnter, setBudget, close, acces
           onPaste={e => guard.prevent(e)} onChange={e => { setQuestion(e.target.value); guard.clear(); }}
           onKeyDown={e => {
             if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key !== 'Enter' || e.shiftKey || e.altKey) return;
-            if (modifiedEnter && !(e.ctrlKey || e.metaKey)) return;
+            if (needsModifier(sendKey, question) && !(e.ctrlKey || e.metaKey)) return;
             e.preventDefault();
             if (!e.repeat) void send();
           }} className="resize-none w-full min-w-0 p-2 text-sm border border-[var(--border-subtle)] rounded-[var(--radius-sm)] bg-[var(--bg-canvas)]" />
