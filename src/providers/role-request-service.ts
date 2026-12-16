@@ -218,6 +218,17 @@ export class RoleRequestService {
     const demo = modelId.startsWith('omnikernel-playground');
     if (demo) gatewayId = enabledGateways.find((g) => g.baseUrl === PLAYGROUND_BASE_URL)?.id;
     const matching = enabledGateways.filter((g) => g.models?.includes(modelId));
+    // A pre-existing session or arena can explicitly select a different
+    // model without the gateway prefix now offered by the desktop picker.
+    const selected = enabledGateways.find((g) => g.id === gatewayId);
+    if (selected && !demo && modelId !== chatRoute?.modelId &&
+        (input.sessionModelId === modelId || input.role === 'arena') &&
+        !selected.models?.includes(modelId) && matching.length) {
+      if (matching.length !== 1 || isLoopbackGatewayUrl(selected.baseUrl) !== isLoopbackGatewayUrl(matching[0].baseUrl)) {
+        throw new RoleRequestError('MODEL_UNCONFIGURED', 'Choose an explicit gateway/model in the session picker.');
+      }
+      gatewayId = matching[0].id;
+    }
     if (!gatewayId && matching.length > 1 && modelId) {
       throw new RoleRequestError('MODEL_UNCONFIGURED', 'Multiple gateways offer this model. Select a gateway in Settings.');
     }

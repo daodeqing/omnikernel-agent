@@ -1376,7 +1376,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                         className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                       >
                         <option value="web_speech">
-                          {locale === 'en' ? 'Browser Web Speech API (Zero Cost)' : '浏览器 Web Speech API（零成本）'}
+                          {locale === 'en' ? 'Browser Web Speech API' : '浏览器 Web Speech API'}
                         </option>
                         <option value="whisper_cpp">
                           {locale === 'en' ? 'Local whisper.cpp CLI' : '本地 whisper.cpp 独立进程'}
@@ -1392,6 +1392,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       </span>
                       <input
                         type="text"
+                        data-testid="settings-voice-language"
                         value={voiceConfig.language}
                         onChange={(e) =>
                           setVoiceConfig((prev) => ({ ...prev, language: e.target.value }))
@@ -1401,6 +1402,17 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       />
                     </label>
                   </div>
+                  <p className="text-[11px] text-[var(--fg-muted)] leading-relaxed">
+                    {locale === 'en' ? 'Draft only. Up to 2 minutes per recording. ' : '每次最多 2 分钟，转写结果仅插入草稿。'}
+                    {voiceConfig.provider === 'openai_stt'
+                      ? (locale === 'en' ? 'Audio goes to the selected gateway. Speech is billed separately from the text budget.'
+                        : '录音会发往指定网关，语音费用另计，不受文本日预算限制。')
+                      : voiceConfig.provider === 'web_speech'
+                        ? (locale === 'en' ? 'Browser support varies and speech may be processed online.'
+                          : '需要浏览器支持，语音可能由浏览器的在线服务处理。')
+                        : (locale === 'en' ? 'Runs the selected local executable. Use a compatible model.'
+                          : '使用指定的本地程序和兼容模型进行识别。')}
+                  </p>
                   {voiceConfig.provider === 'whisper_cpp' && (
                     <div className="grid grid-cols-1 min-[640px]:grid-cols-2 gap-2.5">
                       <label className="space-y-1">
@@ -1409,6 +1421,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                         </span>
                         <input
                           type="text"
+                          data-testid="settings-whisper-program"
                           value={voiceConfig.whisperBinaryPath}
                           onChange={(e) =>
                             setVoiceConfig((prev) => ({ ...prev, whisperBinaryPath: e.target.value }))

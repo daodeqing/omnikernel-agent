@@ -456,6 +456,7 @@ export async function handleWave5Routes(
     try {
       const result = await ctx.voiceAdapter.transcribe({
         sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+        configVersion: typeof body.configVersion === 'string' ? body.configVersion : undefined,
         audioBase64: typeof body.audioBase64 === 'string' ? body.audioBase64 : undefined,
         mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
         language: typeof body.language === 'string' ? body.language : undefined,

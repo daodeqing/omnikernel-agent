@@ -47,7 +47,7 @@ export async function answerSideQuestion(
   res.setHeader('Cache-Control', 'no-store');
   try {
     const result = await ctx.roleRequestService.executeRoleRequest({
-      sessionId, role: 'chat', stepId: 'btw', modelId: session.model_id || undefined,
+      sessionId, role: 'chat', stepId: 'btw', modelId: session.model_id || undefined, sessionModelId: session.model_id,
       messages, tools: [], stream: false, maxTokens: 1024, locale,
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)]),
     });

@@ -438,7 +438,10 @@ async function routingAndSpeech() {
     assert.equal((await api(stt, sample, 'POST', 502)).code, 'STT_UPSTREAM_ERROR');
   }
   assert.deepEqual(audioRequests.map((r) => r.path), ['/deny-stt/audio/transcriptions', '/move-stt/audio/transcriptions']);
+  const captureVersion = (await api('/api/voice/status')).configVersion;
   await options([main]);
+  assert.equal((await api(stt, { ...sample, configVersion: captureVersion }, 'POST', 409)).code, 'VOICE_CONFIG_CHANGED');
+  assert.equal(audioRequests.length, 2);
   await put('/api/voice/config', { provider: 'web_speech', sttGatewayId: '' });
   await api('/api/genes/voice_input', { enabled: false }, 'PATCH');
   console.log('PASS 9.10  pinned and inherited gateway, duplicate IDs, no implicit remote model, isolated speech and redirects');
@@ -446,7 +449,8 @@ async function routingAndSpeech() {
 
 async function desktop(defaultPrefs) {
   const executablePath = process.env.CHROME_PATH ?? chromium.executablePath();
-  browser = await chromium.launch({ executablePath, headless: true, args: ['--disable-dev-shm-usage', '--disable-gpu'] });
+  browser = await chromium.launch({ executablePath, headless: true, args: ['--disable-dev-shm-usage', '--disable-gpu',
+    '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
   page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(10000);
   const errors = [], external = [];
@@ -669,9 +673,112 @@ async function desktop(defaultPrefs) {
   assert.deepEqual((await api('/api/pricing')).customPricing, unchanged);
   await assert.rejects(request(extraModel), { code: 'PRICING_UNKNOWN' });
   assert.equal(posted.length, countBefore + 1);
+  console.log('PASS 9.9  custom pricing in Chromium, precise cache charge, validation, deletion and strict preflight');
+
+  await layout(1440);
+  await open();
+  await tab('routing');
+  await dialog.locator('[data-role-gateway=reviewer]').selectOption(gatewayId);
+  await dialog.locator('[data-role-model=reviewer]').fill(model);
+  await submit();
+  assert.equal((await api('/api/routing')).reviewer.gatewayId, gatewayId);
+  await open();
+  await tab('routing');
+  await dialog.locator('[data-role-gateway=reviewer]').selectOption('');
+  await submit();
+  await refresh();
+  assert.equal((await api('/api/routing')).reviewer.gatewayId, undefined);
+  const pick = page.getByTestId('session-model');
+  await pick.selectOption('custom-mini-local');
+  await until(() => daemon.db.getSession(sid).model_id === 'custom-mini-local', 'session overrides default');
+  await type('one fixed session model');
+  await until(() => last().model === 'custom-mini-local', 'session model changed');
+  await idle();
+  await pick.selectOption('');
+  await until(() => !daemon.db.getSession(sid).model_id, 'session follows default');
+  await type('restore default');
+  await until(() => last().model === model, 'default model restored');
+  await idle();
+  console.log('PASS 9.11  role inheritance and changing then unpinning a session model in the composer');
+
+  const voiceChoice = async (backend) => {
+    await open();
+    await tab('capabilities');
+    await dialog.getByTestId('settings-voice-enabled-toggle').check();
+    await dialog.getByTestId('settings-voice-provider').selectOption(backend);
+    await dialog.getByTestId('settings-voice-language').fill('fr-FR');
+  };
+  await voiceChoice('openai_stt');
+  await dialog.getByTestId('settings-voice-gateway').selectOption(gatewayId);
+  await submit();
+  await refresh();
+  const previousCalls = posted.length;
+  await page.evaluate(() => {
+    const media = navigator.mediaDevices;
+    const get = media.getUserMedia.bind(media);
+    window.capturedTracks = [];
+    media.getUserMedia = async (params) => {
+      const stream = await get(params);
+      window.capturedTracks.push(...stream.getAudioTracks());
+      return stream;
+    };
+  });
+  const mic = page.getByTestId('voice-dictation-btn');
+  const record = async (expected) => {
+    await input.fill('draft');
+    await mic.click();
+    await until(async () => await mic.getAttribute('data-voice-phase') === 'recording', 'recording');
+    await delay(680);
+    await mic.click();
+    await until(async () => (await input.inputValue()).includes(expected), 'dictation reached draft');
+    assert.equal(await input.inputValue(), 'draft ' + expected);
+    assert.equal(await page.evaluate(() => window.capturedTracks.every((track) => track.readyState === 'ended')), true);
+    assert.equal(posted.length, previousCalls);
+  };
+  await record('Transcribed in desktop fixture');
+  assert.equal(audioRequests.at(-1).path, '/final/audio/transcriptions');
+  assert.equal(audioRequests.at(-1).credential, 2);
+  assert.ok(audioRequests.at(-1).wav > 0 && audioRequests.at(-1).language);
+  const sent = audioRequests.length;
+  const program = path.join(root, 'whisper-test.mjs');
+  fs.writeFileSync(program, `#!/usr/bin/env node
+import fs from 'node:fs';
+const args = process.argv;
+const wav = fs.readFileSync(args[args.indexOf('-f') + 1]);
+if (wav.toString('ascii', 0, 4) !== 'RIFF' || wav.readUInt32LE(24) !== 16000 ||
+    wav.readUInt16LE(22) !== 1 || wav.readUInt16LE(34) !== 16 || wav.length <= 44 ||
+    args[args.indexOf('-l') + 1] !== 'fr') process.exit(4);
+process.stdout.write('Offline WAV verified');
+`, { mode: 0o755 });
+  await voiceChoice('whisper_cpp');
+  await dialog.getByTestId('settings-whisper-program').fill(program);
+  await submit();
+  await record('Offline WAV verified');
+  assert.equal((await api('/api/voice/status')).residualAudioFiles, 0);
+  await voiceChoice('web_speech');
+  await submit();
+  await page.evaluate(() => {
+    window.SpeechRecognition = class {
+      start() {
+        this.onresult({ results: [[{ transcript: 'browser ' + this.lang }]] });
+        this.onend();
+      }
+    };
+  });
+  await input.fill('draft');
+  await mic.press('Enter');
+  await until(async () => (await input.inputValue()) === 'draft browser fr-FR', 'browser language');
+  assert.equal(audioRequests.length, sent);
+  assert.equal(posted.length, previousCalls);
+  assert.equal(await page.evaluate(() => window.capturedTracks.length), 2);
+  await open();
+  await tab('capabilities');
+  await dialog.getByTestId('settings-voice-enabled-toggle').uncheck();
+  await submit();
+  await mic.waitFor({ state: 'hidden' });
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
-  console.log('PASS 9.9  custom pricing in Chromium, precise cache charge, validation, deletion and strict preflight');
+  console.log('PASS 9.12  virtual microphone, PCM WAV, local process, chosen gateway and browser language, no auto-send');
 }
 
 try {

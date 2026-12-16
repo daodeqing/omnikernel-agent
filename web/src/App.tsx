@@ -550,6 +550,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
   const composerPreferences = {
     defaultModelId: boot.settings.modelRouting.chat.modelId,
+    voiceInputEnabled: Boolean(boot.genes.find((g) => g.id === 'voice_input')?.enabled),
     waitingForRetry: Boolean(pendingRetryId),
     modifiedEnter,
     busySendMode: boot.settings.conversation?.busySendMode,
@@ -1128,9 +1129,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   onTogglePii={onTogglePii}
                   strictHonesty={strictHonesty}
                   onToggleStrictHonesty={() => void onToggleStrictHonesty()}
-                  voiceInputEnabled={Boolean(
-                    boot.genes.find((g) => g.id === 'voice_input')?.enabled,
-                  )}
                   queuedItems={stream.queuedItems}
                   onCancelQueued={async (itemId) => {
                     await api.cancelQueued(boot.activeSessionId, itemId);

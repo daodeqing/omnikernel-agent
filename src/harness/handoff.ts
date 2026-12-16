@@ -179,7 +179,7 @@ export class HandoffManager {
     if (enabledProbed && chosen && chain.length > 0) {
       try {
         const { response: refined } = await this.roleRequestService.executeRoleRequest({
-          role: 'chat', sessionId, modelId: chosen, maxTokens: 1024,
+          role: 'chat', sessionId, modelId: chosen, sessionModelId: session.model_id, maxTokens: 1024,
           stream: true,
           temperature: 0.2,
           signal: AbortSignal.timeout(2500),

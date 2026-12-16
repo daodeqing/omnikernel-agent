@@ -53,9 +53,9 @@ const DEFAULT_VOICE_CONFIG: VoiceInputConfig = {
 function detectWhisperBinary(configured?: string): string | null {
   if (configured && configured.trim()) {
     const resolved = path.resolve(configured.trim());
-    if (fs.existsSync(resolved)) return resolved;
+    return fs.statSync(resolved, { throwIfNoEntry: false })?.isFile() ? resolved : null;
   }
-  const candidates = ['whisper-cli', 'whisper-cpp', 'whisper'];
+  const candidates = ['whisper-cli', 'whisper-cpp'];
   const checker = process.platform === 'win32' ? 'where' : 'which';
   for (const name of candidates) {
     try {
@@ -179,6 +179,11 @@ export class VoiceInputAdapter {
       resolveEndpointProtocol(g, g.apiKeys[0]) === 'openai');
   }
 
+  private configVersion(cfg: VoiceInputConfig): string {
+    const destination = cfg.provider === 'openai_stt' ? this.transcriptionGateway(cfg.sttGatewayId)?.baseUrl : '';
+    return crypto.createHash('sha256').update(JSON.stringify([cfg, destination])).digest('hex');
+  }
+
   getStatus(): VoiceInputStatus {
     const cfg = this.getConfig();
     const detectedWhisper = detectWhisperBinary(cfg.whisperBinaryPath);
@@ -186,6 +191,7 @@ export class VoiceInputAdapter {
 
     return {
       enabled: this.geneCatalog.isEnabled('voice_input'),
+      configVersion: this.configVersion(cfg),
       config: cfg,
       adapters: {
         webSpeech: { supportedInBrowser: true, zeroCost: true },
@@ -211,6 +217,7 @@ export class VoiceInputAdapter {
     mimeType?: string;
     language?: string;
     providerOverride?: VoiceProviderMode;
+    configVersion?: string;
     browserTranscript?: string;
   }): Promise<VoiceTranscribeResult> {
     if (!this.geneCatalog.isEnabled('voice_input')) {
@@ -219,6 +226,10 @@ export class VoiceInputAdapter {
 
     const startedAt = Date.now();
     const cfg = this.getConfig();
+    if (input.configVersion !== undefined && (input.configVersion !== this.configVersion(cfg) ||
+        (input.providerOverride && input.providerOverride !== cfg.provider))) {
+      throw new VoiceAdapterError(409, 'VOICE_CONFIG_CHANGED', 'Speech settings changed. Recording discarded.');
+    }
     const provider = input.providerOverride ?? cfg.provider;
     const language = input.language?.trim() || cfg.language;
 
@@ -323,6 +334,7 @@ export class VoiceInputAdapter {
           });
         });
 
+        if (!text) throw new VoiceAdapterError(502, 'STT_EMPTY', 'whisper.cpp returned no transcript.');
         return {
           text,
           draftOnly: true,
@@ -341,7 +353,7 @@ export class VoiceInputAdapter {
         } catch {
           // ignore
         }
-        this.purgeTempAudioFiles();
+        // Another concurrent recording may still be using its own file.
       }
     }
 

@@ -2277,12 +2277,13 @@ export const api = {
 
   transcribeVoice(input: {
     sessionId?: string;
+    configVersion?: string;
     audioBase64?: string;
     mimeType?: string;
     language?: string;
     provider?: VoiceProviderMode;
     browserTranscript?: string;
-  }): Promise<{
+  }, signal?: AbortSignal): Promise<{
     text: string;
     draftOnly: true;
     autoSend: false;
@@ -2292,6 +2293,7 @@ export const api = {
   }> {
     return requestJson('/api/voice/transcribe', {
       method: 'POST',
+      signal,
       body: JSON.stringify(input),
     });
   },

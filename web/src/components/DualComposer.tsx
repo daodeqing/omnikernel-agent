@@ -11,8 +11,6 @@ import {
   Image as ImageIcon,
   ListChecks,
   Loader2,
-  Mic,
-  MicOff,
   Paperclip,
   Shield,
   Split,
@@ -31,10 +29,12 @@ import type {
 import { api, ApiError } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
+import { VoiceButton } from './VoiceButton';
 import type { SideQuestion } from '../hooks/useSessionStream';
 
 export interface ComposerPreferences {
   defaultModelId?: string;
+  voiceInputEnabled?: boolean;
   waitingForRetry: boolean;
   modifiedEnter: boolean;
   busySendMode?: 'queue' | 'inject';
@@ -66,7 +66,6 @@ export interface DualComposerProps extends ComposerPreferences {
   onTogglePii: () => void;
   strictHonesty?: boolean;
   onToggleStrictHonesty?: () => void;
-  voiceInputEnabled?: boolean;
   queuedItems: QueuedMessage[];
   onCancelQueued: (itemId: string) => void;
   onSend: (mode: SendMode, explicitText?: string) => void;
@@ -175,10 +174,6 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   const valueRef = useRef<string>(value);
   valueRef.current = value;
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
-  const voiceRecRef = useRef<{ stop: () => void } | null>(null);
-  const voiceStreamRef = useRef<MediaStream | null>(null);
-  const voiceHoldStartRef = useRef<number>(0);
-  const [voiceActive, setVoiceActive] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
@@ -211,114 +206,9 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     }, 0);
   };
 
-  const stopVoiceDictation = () => {
-    try {
-      voiceRecRef.current?.stop();
-    } catch {
-      // ignore
-    }
-    voiceRecRef.current = null;
-    if (voiceStreamRef.current) {
-      for (const track of voiceStreamRef.current.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // ignore
-        }
-      }
-      voiceStreamRef.current = null;
-    }
-    setVoiceActive(false);
-    void api.stopVoice().catch(() => {});
-  };
-
-  useEffect(() => {
-    return () => {
-      if (voiceRecRef.current || voiceStreamRef.current) {
-        try {
-          voiceRecRef.current?.stop();
-        } catch {
-          // ignore
-        }
-        if (voiceStreamRef.current) {
-          for (const track of voiceStreamRef.current.getTracks()) {
-            try {
-              track.stop();
-            } catch {
-              // ignore
-            }
-          }
-        }
-      }
-    };
-  }, []);
-
-  const startVoiceDictation = () => {
-    if (!voiceInputEnabled || disabled) return;
-    setVoiceError(null);
-    const w = window as unknown as {
-      SpeechRecognition?: new () => {
-        lang: string;
-        continuous: boolean;
-        interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-        onerror: ((ev: { error?: string }) => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        lang: string;
-        continuous: boolean;
-        interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-        onerror: ((ev: { error?: string }) => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-    };
-    const RecCtor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (RecCtor) {
-      try {
-        const rec = new RecCtor();
-        rec.lang = locale === 'en' ? 'en-US' : 'zh-CN';
-        rec.continuous = false;
-        rec.interimResults = false;
-        rec.onresult = (ev) => {
-          const pieces: string[] = [];
-          for (let i = 0; i < ev.results.length; i += 1) {
-            const item = ev.results[i];
-            if (item && item[0]?.transcript) {
-              pieces.push(item[0].transcript);
-            }
-          }
-          insertDraftAtCursor(pieces.join(' '));
-        };
-        rec.onerror = (ev) => {
-          setVoiceError(ev.error || (locale === 'en' ? 'Voice input error' : '语音识别异常'));
-          stopVoiceDictation();
-        };
-        rec.onend = () => {
-          voiceRecRef.current = null;
-          setVoiceActive(false);
-        };
-        voiceRecRef.current = rec;
-        setVoiceActive(true);
-        rec.start();
-        return;
-      } catch (err) {
-        setVoiceError(err instanceof Error ? err.message : String(err));
-        stopVoiceDictation();
-        return;
-      }
-    }
-    setVoiceError(
-      locale === 'en'
-        ? 'Browser Web Speech API unavailable; configure local whisper.cpp or STT gateway in Settings.'
-        : '当前浏览器不支持 Web Speech API，请在设置中配置本地 whisper.cpp 或网关 STT。',
-    );
-  };
+  const voiceButton = voiceInputEnabled && (
+    <VoiceButton sessionId={sessionId} disabled={disabled} onText={insertDraftAtCursor} onError={setVoiceError} />
+  );
 
   const sideMode = /^\s*\/btw(?:\s|$)/i.test(value);
   const skillMode = /^\s*\/skill:/i.test(value);
@@ -932,7 +822,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       {/* Voice Error Notice */}
       {voiceError && (
         <div className="mb-2 px-3 py-1.5 rounded-xl border border-[var(--status-warn)]/40 bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] flex items-center justify-between gap-2 text-[11px] text-[var(--status-warn)]">
-          <span className="truncate">{voiceError}</span>
+          <span role="alert" data-testid="voice-error" className="break-words min-w-0">{voiceError}</span>
           <button
             type="button"
             onClick={() => setVoiceError(null)}
@@ -1030,6 +920,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               >
                 <Paperclip className="w-3 h-3" strokeWidth={1.5} />
               </button>
+              {voiceButton}
 
               <select
                 value={modelId}
@@ -1143,57 +1034,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 <span className="omni-composer-detail">{t.composer.attach}</span>
               </button>
 
-              {voiceInputEnabled && (
-                <button
-                  type="button"
-                  data-testid="voice-dictation-btn"
-                  onPointerDown={() => {
-                    voiceHoldStartRef.current = Date.now();
-                    if (!voiceActive) startVoiceDictation();
-                  }}
-                  onPointerUp={() => {
-                    const heldMs = Date.now() - voiceHoldStartRef.current;
-                    if (heldMs > 280 && voiceActive) {
-                      stopVoiceDictation();
-                    }
-                  }}
-                  onClick={() => {
-                    const heldMs = Date.now() - voiceHoldStartRef.current;
-                    if (heldMs <= 280 && voiceActive) {
-                      stopVoiceDictation();
-                    }
-                  }}
-                  title={
-                    voiceActive
-                      ? locale === 'en'
-                        ? 'Stop voice input (releases mic, draft only)'
-                        : '停止语音听写（立即释放麦克风，仅进草稿）'
-                      : locale === 'en'
-                        ? 'Voice dictation (click or hold; inserts at cursor, never auto-sends)'
-                        : '语音听写（点击或按住说话，转写仅入草稿不自动发送）'
-                  }
-                  aria-label={
-                    voiceActive
-                      ? locale === 'en'
-                        ? 'Stop voice input'
-                        : '停止语音听写'
-                      : locale === 'en'
-                        ? 'Voice input'
-                        : '语音输入'
-                  }
-                  className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    voiceActive
-                      ? 'border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
-                  }`}
-                >
-                  {voiceActive ? (
-                    <MicOff className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                  ) : (
-                    <Mic className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                  )}
-                </button>
-              )}
+              {voiceButton}
             </div>
 
             <div className="flex flex-wrap items-center gap-1 ml-auto">

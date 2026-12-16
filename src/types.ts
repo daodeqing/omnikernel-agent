@@ -2131,6 +2131,8 @@ export interface VoiceInputConfig {
 
 export interface VoiceInputStatus {
   enabled: boolean;
+  /** Reject pending recordings when the selected destination changes. */
+  configVersion: string;
   config: VoiceInputConfig;
   adapters: {
     webSpeech: { supportedInBrowser: true; zeroCost: true };
