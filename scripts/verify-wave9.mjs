@@ -658,6 +658,8 @@ async function desktop(defaultPrefs) {
   await row.locator('[data-price=output]').fill('6');
   await row.locator('[data-price=cache]').fill('0.5');
   for (const width of [800, 799, 600]) await layout(width);
+  await rates.scrollIntoViewIfNeeded();
+  await dialog.getByRole('alert').filter({ hasText: '模型 ID' }).waitFor({ state: 'hidden' });
   await screenshot('pricing-600');
   await submit();
   await refresh();
@@ -776,9 +778,60 @@ process.stdout.write('Offline WAV verified');
   await dialog.getByTestId('settings-voice-enabled-toggle').uncheck();
   await submit();
   await mic.waitFor({ state: 'hidden' });
+  console.log('PASS 9.12  virtual microphone, PCM WAV, local process, chosen gateway and browser language, no auto-send');
+
+  const startCmd = posted.length;
+  const beforeCmd = daemon.sessionTree.getAncestryChain(sid).length;
+  for (const [cmd, target] of [['/model', 'routing'], ['/effort', 'conversation'], ['/settings', 'providers'], ['/permissions', 'safety']]) {
+    await type(cmd);
+    await dialog.locator('[data-settings-panel=' + target + ']').waitFor();
+    if (target === 'safety') {
+      await dialog.getByTestId('settings-locale-select').selectOption('en');
+      assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
+    }
+    await cancel();
+    assert.equal(await input.inputValue(), '');
+  }
+  assert.equal((await api(cfg)).locale, 'zh-CN');
+  await type('/effort turbo');
+  await page.getByTestId('command-notice').filter({ hasText: '/effort' }).waitFor();
+  assert.equal(await input.inputValue(), '/effort turbo');
+  assert.equal((await api(cfg)).conversation.reasoningEffort, 'default');
+  await type('/effort low');
+  await page.getByTestId('command-notice').filter({ hasText: '已设为低' }).waitFor();
+  assert.equal((await api(cfg)).conversation.style, 'technical');
+  assert.equal(daemon.sessionTree.getAncestryChain(sid).length, beforeCmd);
+  assert.equal(posted.length, startCmd);
+  await refresh();
+  await type('reasoning on');
+  await until(() => posted.length === startCmd + 1, 'effort low applies');
+  await idle();
+  assert.equal(last().reasoning_effort, 'low');
+  await type('/effort default');
+  await page.getByTestId('command-notice').filter({ hasText: '模型默认' }).waitFor();
+  await type('/honest on');
+  await until(async () => await page.getByTestId('honest-mode-chip').getAttribute('aria-pressed') === 'true', 'honesty on');
+  await type('/strict off');
+  await until(async () => await page.getByTestId('honest-mode-chip').getAttribute('aria-pressed') === 'false', 'honesty off');
+  await type('reasoning default');
+  await until(() => posted.length === startCmd + 2, 'effort cleared');
+  await idle();
+  assert.equal(last().reasoning_effort, undefined);
+  assert.doesNotMatch(JSON.stringify(last()), /\/effort|\/model|\/permissions|\/settings/);
+  await open();
+  await tab('safety');
+  await dialog.getByTestId('settings-locale-select').selectOption('en');
+  await submit();
+  await refresh();
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  await open();
+  await tab('conversation');
+  await layout(600);
+  await screenshot('english-conversation-600');
+  await cancel();
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
-  console.log('PASS 9.12  virtual microphone, PCM WAV, local process, chosen gateway and browser language, no auto-send');
+  console.log('PASS 9.13  desktop commands, effort persistence, rejection, no model traffic, honest chip, locale save/cancel');
 }
 
 try {

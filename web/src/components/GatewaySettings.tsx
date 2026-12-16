@@ -48,6 +48,7 @@ export interface GatewaySettingsProps {
   modifiedEnter: boolean;
   onSaveModifiedEnter: (enabled: boolean) => void;
   open: boolean;
+  initialTab?: SettingsTab;
   settings: AppSettings;
   genes?: GeneDefinition[];
   probedModels: string[];
@@ -68,7 +69,7 @@ export interface GatewaySettingsProps {
   onClose: () => void;
 }
 
-type SettingsTab = 'conversation' | 'providers' | 'routing' | 'capabilities' | 'integrations' | 'safety' | 'diagnostics';
+export type SettingsTab = 'conversation' | 'providers' | 'routing' | 'capabilities' | 'integrations' | 'safety' | 'diagnostics';
 type LogLevelFilter = 'ALL' | 'INFO' | 'WARN' | 'ERROR';
 
 const DEFAULT_DOC_PARSER: DocumentParserConfig = {
@@ -105,6 +106,7 @@ const DEFAULT_VOICE_CFG: VoiceInputConfig = {
 
 export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   open,
+  initialTab = 'providers',
   settings,
   genes = [],
   probedModels,
@@ -117,7 +119,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   onSaveModifiedEnter,
   onClose,
 }) => {
-  const { locale, setLocale, t } = useI18n();
+  const { locale, t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTab>('providers');
   const [gateways, setGateways] = useState<GatewayEndpoint[]>(settings.gateways);
   const [routing, setRouting] = useState<ModelRoutingConfig>(settings.modelRouting);
@@ -280,7 +282,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       return;
     }
     original.current = settings;
-    setActiveTab('providers');
+    setActiveTab(initialTab);
     setProbeError(null);
     setProbeNotice(null);
     setMissing([]);
@@ -301,7 +303,18 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     setAllowLanRemote(settings.allowLanRemote);
     setSelectedLocale(settings.locale ?? locale);
     setDiscoveredModels(probedModels);
-  }, [open, settings, probedModels, locale]);
+  }, [open, settings, probedModels, locale, initialTab]);
+
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open || !panel.current) return;
+    panel.current.scrollTop = 0;
+    if (activeTab === initialTab && activeTab !== 'providers') {
+      const selector = activeTab === 'routing' ? '[data-role-model=chat]'
+        : activeTab === 'conversation' ? '[data-pref=reasoningEffort]' : '[data-default-permission]';
+      panel.current.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+    }
+  }, [open, activeTab, initialTab]);
 
   if (!open) return null;
 
@@ -567,7 +580,6 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       await onSaveAll({
         gateways: gatewaysDirty ? gateways : undefined, routing: routingDirty ? routing : undefined, settings: patch,
       });
-      if (selectedLocale !== locale) setLocale(selectedLocale);
       onSaveModifiedEnter(draftModifiedEnter);
       onClose();
     } catch (err) {
@@ -668,8 +680,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
           })}
         </div>
 
-        <form onSubmit={handleSave} className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <form onSubmit={handleSave} onChangeCapture={() => { if (probeError) setProbeError(null); }} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div ref={panel} className="flex-1 overflow-y-auto p-5 space-y-4">
             {(activeTab === 'capabilities' || activeTab === 'integrations') && missing.length > 0 && (
               <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-[var(--status-warn)]">
                 {locale === 'en' ? 'Unavailable settings will stay unchanged' : '以下设置读取失败，保存时会保留原值'} · {missing.join(', ')}
@@ -1629,6 +1641,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   <label className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
                     <span className="text-[var(--fg-muted)] block">{t.settings.defaultScopeLabel}</span>
                     <select
+                      data-default-permission
                       value={defaultPermissionMode}
                       onChange={(e) =>
                         setDefaultPermissionMode(e.target.value as PermissionMode)
@@ -1662,7 +1675,6 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                       onChange={(e) => {
                         const next = e.target.value === 'en' ? 'en' : 'zh-CN';
                         setSelectedLocale(next);
-                        setLocale(next);
                       }}
                       className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                     >

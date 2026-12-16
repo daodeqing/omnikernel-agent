@@ -1,3 +1,4 @@
+import { supportsReasoningEffort } from '../../../src/conversation-preferences';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppLocale,
@@ -108,6 +109,9 @@ export interface UseSessionStreamOptions {
   onApplyBootstrap: (boot: BootstrapPayload) => void;
   onRefreshBootstrap: () => Promise<void>;
   onAutoOpenInspector: (tab?: InspectorTab) => void;
+  onOpenSettings: (tab: 'providers' | 'routing' | 'conversation' | 'safety') => void;
+  onSavedSettings: (value: AppSettings) => void;
+  onSavedHonesty: (enabled: boolean) => void;
   onOpenArena: () => void;
   onOpenHandoff: () => void;
   onOpenAutomationTab?: (tab: 'schedules' | 'swarm') => void;
@@ -165,6 +169,14 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   >({});
   const [wsState, setWsState] = useState<WsConnectionState>('disconnected');
   const [composerText, setComposerText] = useState('');
+  const [commandNotice, setCommandNotice] = useState('');
+  const savingEffort = useRef(false);
+  useEffect(() => { setCommandNotice(''); }, [activeSessionId]);
+  useEffect(() => {
+    if (!commandNotice) return;
+    const timer = window.setTimeout(() => setCommandNotice(''), 6000);
+    return () => window.clearTimeout(timer);
+  }, [commandNotice]);
   const [sideQuestion, setSideQuestion] = useState<SideQuestion | null>(null);
   const [skillError, setSkillError] = useState('');
   const latestText = useRef(composerText);
@@ -859,6 +871,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     (val: string) => {
       draftSession.current = activeSessionId;
       setSkillError('');
+      setCommandNotice('');
       setComposerText(val);
       void setCachedDraft(activeSessionId, /^\s*\/btw(?:\s|$)/i.test(val) ? '' : val);
     },
@@ -976,6 +989,49 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const handleSend = useCallback(
     async (mode: SendMode, explicitText?: string) => {
       const rawContent = (explicitText ?? composerText).trim();
+      // Desktop actions must never reach a provider, the budget or a busy session's queue.
+      const action = /^\/(settings|model|permissions|effort)(?:\s+([\s\S]+))?$/i.exec(rawContent);
+      if (action) {
+        const en = localeRef.current === 'en';
+        const command = action[1].toLowerCase();
+        const level = action[2]?.trim().toLowerCase();
+        if (!level) {
+          const tab = command === 'permissions' ? 'safety' : command === 'model' ? 'routing'
+            : command === 'effort' ? 'conversation' : 'providers';
+          callbacksRef.current.onOpenSettings(tab);
+        } else if (command !== 'effort') {
+          setCommandNotice(en ? 'Use /' + command + ' without arguments.' : '请直接输入 /' + command + '，无需参数。');
+          return;
+        } else if (level === 'default' || level === 'low' || level === 'medium' || level === 'high') {
+          const selected = activeSession?.model_id || callbacksRef.current.settings.modelRouting.chat.modelId;
+          if (level !== 'default' && !supportsReasoningEffort(selected.split('/').at(-1) ?? '')) {
+            setCommandNotice(en ? 'Select a compatible reasoning model first.' : '当前模型不支持此设置，请先选择兼容的推理模型。');
+            return;
+          }
+          if (savingEffort.current) return;
+          savingEffort.current = true;
+          try {
+            const saved = await api.saveSettings({ conversation: { reasoningEffort: level } });
+            callbacksRef.current.onSavedSettings(saved);
+            if (activeSessionRef.current !== activeSessionId) return;
+            const label = { default: '模型默认', low: '低', medium: '中', high: '高' }[level];
+            setCommandNotice(en ? 'Reasoning effort for compatible models · ' + level : '兼容模型的推理强度已设为' + label);
+          } catch (err) {
+            if (activeSessionRef.current === activeSessionId) setCommandNotice(err instanceof Error ? err.message : String(err));
+            return;
+          } finally {
+            savingEffort.current = false;
+          }
+        } else {
+          setCommandNotice(en ? 'Use /effort low, medium, high or default.' : '可用参数为 /effort low、medium、high 或 default。');
+          return;
+        }
+        if (!explicitText && latestText.current === composerText) {
+          setComposerText('');
+          void setCachedDraft(activeSessionId, '');
+        }
+        return;
+      }
       // Route before @file expansion, normal draft handling and the steering queue.
       if (activeSessionId && /^\/btw(?:\s|$)/i.test(rawContent)) {
         if (sideRequest.current) return;
@@ -1134,6 +1190,9 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           attachments: lightweightAttachments.length > 0 ? lightweightAttachments : undefined,
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
         });
+        if (res.command === 'honest' && typeof res.strictHonesty === 'boolean' && activeSessionRef.current === activeSessionId) {
+          callbacksRef.current.onSavedHonesty(res.strictHonesty);
+        }
         if (res.accepted && !res.command && activeSessionRef.current === activeSessionId) setMemoryDisabledForTurn(false);
         if (isSkill && !explicitText && activeSessionRef.current === activeSessionId && latestText.current === composerText) {
           if (!res.accepted) {
@@ -1504,6 +1563,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     arenaLiveCandidates,
     setArenaLiveCandidates,
     composerText,
+    commandNotice,
     skillError,
     sideQuestion: sideQuestion?.sessionId === activeSessionId ? sideQuestion : null,
     dismissSideQuestion,

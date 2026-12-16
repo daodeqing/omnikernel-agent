@@ -826,6 +826,7 @@ export async function handleSessionRoutes(
             activeLocale === 'en'
               ? [
                   '### Available Commands',
+                  '- Desktop settings: `/settings`, `/model`, `/permissions`, `/effort [low|medium|high|default]`',
                   '- `/btw <question>` — Temporary text answer, billed normally, no tools or chat history',
                   '- `/skill:name [request]` — Use a trusted skill for this turn only',
                   '- `/honest [on|off|status|<question>]` — Strict honesty mode (alias `/strict`): surface blockers/missing facts upfront without fabrication',
@@ -838,6 +839,7 @@ export async function handleSessionRoutes(
                 ].join('\n')
               : [
                   '### 可用快捷命令',
+                  '- 桌面设置可用 `/settings`、`/model`、`/permissions`、`/effort [low|medium|high|default]`',
                   '- `/btw <问题>` — 临时侧问，正常计费，不用工具，不写入对话',
                   '- `/skill:名称 [请求]` — 仅本轮使用已信任的技能',
                   '- `/honest [on|off|status|<问题>]` — 严格求真模式（别名 `/strict`）：遇做不到或查不到立即在顶部反馈阻塞与缺失项',

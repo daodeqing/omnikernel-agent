@@ -34,6 +34,7 @@ import type { SideQuestion } from '../hooks/useSessionStream';
 
 export interface ComposerPreferences {
   defaultModelId?: string;
+  commandNotice?: string;
   voiceInputEnabled?: boolean;
   waitingForRetry: boolean;
   modifiedEnter: boolean;
@@ -131,6 +132,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   spaceId,
   compact = false,
   defaultModelId,
+  commandNotice,
   waitingForRetry,
   modifiedEnter,
   busySendMode = 'inject',
@@ -253,6 +255,10 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       { command: '/plan', desc: t.composer.slashPlanDesc, fillText: '/plan ' },
       { command: '/fork', desc: t.composer.slashForkDesc, fillText: '/fork ' },
       { command: '/review', desc: t.composer.slashReviewDesc },
+      { command: '/settings', desc: locale === 'en' ? 'Open settings' : '打开设置' },
+      { command: '/model', desc: locale === 'en' ? 'Model and gateway assignments' : '选择各角色的模型和网关' },
+      { command: '/permissions', desc: locale === 'en' ? 'Default permissions for new chats' : '查看新会话默认权限' },
+      { command: '/effort', desc: locale === 'en' ? 'Reasoning effort · low, medium, high or default' : '推理强度 · low、medium、high 或 default' },
       { command: '/compact', desc: t.composer.slashCompactDesc },
       { command: '/handoff', desc: t.composer.slashHandoffDesc },
       { command: '/arena', desc: t.composer.slashArenaDesc },
@@ -819,6 +825,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
         </div>
       )}
 
+      {commandNotice && <div role="status" data-testid="command-notice"
+        className="mb-2 px-2 py-1 text-xs break-words text-[var(--fg-muted)]">{commandNotice}</div>}
       {/* Voice Error Notice */}
       {voiceError && (
         <div className="mb-2 px-3 py-1.5 rounded-xl border border-[var(--status-warn)]/40 bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] flex items-center justify-between gap-2 text-[11px] text-[var(--status-warn)]">

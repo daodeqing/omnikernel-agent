@@ -562,6 +562,7 @@ export const api = {
     message?: MessageRecord;
     queued?: QueuedMessage;
     command?: string;
+    strictHonesty?: boolean;
     plan?: PlanProposal;
     review?: CrossReviewResult;
     error?: string;
@@ -840,7 +841,9 @@ export const api = {
     return unwrapField<AppSettings>(res, 'settings');
   },
 
-  async saveSettings(settings: Partial<AppSettings>): Promise<AppSettings> {
+  async saveSettings(settings: Omit<Partial<AppSettings>, 'conversation'> & {
+    conversation?: Partial<AppSettings['conversation']>;
+  }): Promise<AppSettings> {
     const res = await requestJson<AppSettings | { settings: AppSettings }>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(settings),

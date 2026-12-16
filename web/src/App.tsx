@@ -21,7 +21,7 @@ import { CommandPalette, type PaletteAction } from './components/CommandPalette'
 import { DualComposer } from './components/DualComposer';
 import { ConversationSearch, SearchButton } from './components/ConversationSearch';
 import { EcosystemPanel } from './components/EcosystemPanel';
-import { GatewaySettings } from './components/GatewaySettings';
+import { GatewaySettings, type SettingsTab } from './components/GatewaySettings';
 import { GeneMatrixDrawer } from './components/GeneMatrixDrawer';
 import { HandoffModal } from './components/HandoffModal';
 import { InboxTreeSidebar } from './components/InboxTreeSidebar';
@@ -51,6 +51,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const [browserOpenSignal, setBrowserOpenSignal] = useState(0);
   const [ecosystemOpen, setEcosystemOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('providers');
+  useEffect(() => { if (!settingsOpen) setSettingsTab('providers'); }, [settingsOpen]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handoffLoading, setHandoffLoading] = useState(false);
@@ -120,6 +122,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     onApplyBootstrap: boot.applyBootstrapData,
     onRefreshBootstrap: boot.refreshBootstrap,
     onAutoOpenInspector: handleAutoOpenInspector,
+    onOpenSettings: (tab) => { setSettingsTab(tab); setSettingsOpen(true); },
+    onSavedSettings: boot.setSettings,
+    onSavedHonesty: setStrictHonesty,
     onOpenArena: () => setArenaOpen(true),
     onOpenHandoff: () => void handleOpenHandoff(),
     onOpenAutomationTab: handleOpenAutomationTab,
@@ -550,6 +555,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
   const composerPreferences = {
     defaultModelId: boot.settings.modelRouting.chat.modelId,
+    commandNotice: stream.commandNotice,
     voiceInputEnabled: Boolean(boot.genes.find((g) => g.id === 'voice_input')?.enabled),
     waitingForRetry: Boolean(pendingRetryId),
     modifiedEnter,
@@ -1192,6 +1198,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           catch { boot.setErrorBanner(locale === 'en' ? 'Send key changed for this window only.' : '本机存储不可用，发送按键仅在当前窗口生效。'); }
         }}
         open={settingsOpen}
+        initialTab={settingsTab}
         settings={boot.settings}
         genes={boot.genes}
         probedModels={boot.availableModels}
