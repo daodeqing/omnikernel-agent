@@ -4,18 +4,21 @@ import type { ConversationPreferences } from '../../../src/types';
 import {
   defaultConversation, preferenceLimits, supportsReasoningEffort,
 } from '../../../src/conversation-preferences';
+import { useKeyPasteGuard } from '../hooks/useKeyPasteGuard';
 import { useI18n } from '../lib/i18n';
 
 const field = 'block min-w-0 w-full mt-1.5 px-2.5 py-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]';
 const hint = 'mt-1 block text-[11px] leading-relaxed text-[var(--fg-muted)]';
 const group = 'p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] space-y-3 min-w-0';
 
-export function ConversationSettings({ prefs, model, onChange }: {
+export function ConversationSettings({ prefs, model, onChange, blockKeyPaste }: {
+  blockKeyPaste: boolean;
   prefs: ConversationPreferences;
   model: string;
   onChange: (next: ConversationPreferences) => void;
 }) {
   const { locale } = useI18n();
+  const keyPaste = useKeyPasteGuard(blockKeyPaste);
   const txt = (zh: string, en: string) => locale === 'en' ? en : zh;
   const update = (delta: Partial<ConversationPreferences>) => onChange({ ...prefs, ...delta });
   const compatible = supportsReasoningEffort(model.split('/').at(-1) ?? '');
@@ -73,7 +76,9 @@ export function ConversationSettings({ prefs, model, onChange }: {
           </span>
           <textarea rows={3} className={field + ' resize-y'} data-pref="instructions" maxLength={preferenceLimits.instructions}
             placeholder={txt('例如，先给结论，用中文解释术语，代码示例使用 TypeScript。', 'For example, explain technical terms and use TypeScript in examples.')}
-            value={prefs.instructions} onChange={(e) => update({ instructions: e.target.value })} />
+            value={prefs.instructions} onPaste={keyPaste.prevent}
+            onChange={(e) => { keyPaste.clear(); update({ instructions: e.target.value }); }} />
+          {keyPaste.notice && <span role="alert" data-testid="key-paste-warning" className="block text-[var(--status-warn)]">{keyPaste.notice}</span>}
           <span className={hint}>{txt(
             '风格和指令随桌面主对话发送给当前模型。不要填入密码或密钥。临时侧问与自动任务不附带这些文字。',
             'Style and instructions go to your model in desktop chats. Omit secrets. Side questions and automation exclude this text.',

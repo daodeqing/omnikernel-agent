@@ -289,6 +289,9 @@ export class GatewayPool {
       }
       const old = existing.find((other) => other.id === id);
       let apiKeys = Array.isArray(ep.apiKeys) ? ep.apiKeys.filter((k) => typeof k === 'string').map((k) => k.trim()).filter(Boolean) : [];
+      if (baseUrl === PLAYGROUND_BASE_URL && (id !== 'local-playground' || old?.baseUrl !== baseUrl || apiKeys.length)) {
+        throw new GatewayDraftError('离线演示请使用专用开关，无需密钥。 Use the offline demo switch without credentials.');
+      }
       if (ep.savedKeyCount && !apiKeys.length) {
         if (!old || old.baseUrl !== baseUrl || old.protocol !== ep.protocol || old.apiKeys.length !== ep.savedKeyCount) {
           throw new GatewayDraftError('网关已变化，请重新输入或明确清除密钥。 Gateway changed. Re-enter or explicitly clear keys.');

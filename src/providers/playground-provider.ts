@@ -6,7 +6,7 @@ import {
   safeParseToolArguments,
 } from './provider-types.js';
 
-export const PLAYGROUND_BASE_URL = 'omnikernel://playground';
+export { PLAYGROUND_BASE_URL } from '../model-selection.js';
 export const PLAYGROUND_MODELS = [
   'omnikernel-playground',
   'omnikernel-playground-fast',

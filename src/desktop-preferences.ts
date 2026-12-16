@@ -1,7 +1,7 @@
 import type { DesktopPreferences } from './types.js';
 
 export const desktopDefaults: Readonly<DesktopPreferences> = Object.freeze({
-  broadcast: false, chatFontSize: 14, showThinking: true,
+  broadcast: false, blockKeyPaste: true, chatFontSize: 14, showThinking: true,
   notifyApproval: false, notifyCompletion: false, systemNotices: false,
 });
 
@@ -15,6 +15,7 @@ export function parseDesktop(value: unknown, base: DesktopPreferences = desktopD
         next.chatFontSize = item;
         break;
       case 'broadcast':
+      case 'blockKeyPaste':
       case 'showThinking':
       case 'notifyApproval':
       case 'notifyCompletion':

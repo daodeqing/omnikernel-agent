@@ -1,3 +1,4 @@
+import { PLAYGROUND_BASE_URL } from '../model-selection.js';
 import type { GeneCatalog } from '../genes/gene-catalog.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type {
@@ -48,7 +49,7 @@ function normalizeRootUrl(baseUrl: string): string {
  * proprietary TTL parameters and remain hidden in the local residency UI.
  */
 export function resolveTtlProvider(ep: GatewayEndpoint): 'lmstudio' | 'ollama' | null {
-  if (!ep.enabled || !ep.baseUrl || ep.baseUrl.startsWith('playground://')) {
+  if (!ep.enabled || !ep.baseUrl || ep.baseUrl === PLAYGROUND_BASE_URL) {
     return null;
   }
   if (ep.ttlProvider === 'lmstudio' || ep.ttlProvider === 'ollama') {

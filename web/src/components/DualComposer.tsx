@@ -29,6 +29,7 @@ import type {
 import { api, ApiError } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
+import { useKeyPasteGuard } from '../hooks/useKeyPasteGuard';
 import { VoiceButton } from './VoiceButton';
 import type { SideQuestion } from '../hooks/useSessionStream';
 
@@ -40,6 +41,7 @@ export interface ComposerPreferences {
   modifiedEnter: boolean;
   busySendMode?: 'queue' | 'inject';
   sideQuestionContext?: boolean;
+  blockKeyPaste?: boolean;
   mustQueue?: boolean;
   skills: SkillIndexEntry[];
   skillsEnabled: boolean;
@@ -138,6 +140,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   modifiedEnter,
   busySendMode = 'inject',
   sideQuestionContext = true,
+  blockKeyPaste = true,
   mustQueue = false,
   skills,
   skillsEnabled,
@@ -171,6 +174,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   disabled = false,
 }) => {
   const { locale, t } = useI18n();
+  const keyPaste = useKeyPasteGuard(blockKeyPaste);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const attachmentsRef = useRef<AttachmentInput[]>(attachments);
@@ -896,6 +900,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           aria-keyshortcuts={modifiedEnter ? 'Control+Enter Meta+Enter' : 'Enter'}
           value={value}
           onChange={(e) => {
+            keyPaste.clear();
             setSlashDismissed(false);
             setAtDismissed(false);
             setSlashIdx(0);
@@ -906,6 +911,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           onKeyUp={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart)}
           onKeyDown={handleKeyDown}
           onPaste={(e) => {
+            if (keyPaste.prevent(e)) return;
             if (e.clipboardData.files && e.clipboardData.files.length > 0) {
               void handleAttachFiles(e.clipboardData.files);
             }
@@ -920,6 +926,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           } bg-transparent text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none resize-none leading-relaxed`}
         />
 
+        {keyPaste.notice && <p role="alert" data-testid="key-paste-warning" className="px-3 pb-2 text-xs text-[var(--status-warn)]">{keyPaste.notice}</p>}
         {/* Bottom Action Bar */}
         {compact ? (
           <div

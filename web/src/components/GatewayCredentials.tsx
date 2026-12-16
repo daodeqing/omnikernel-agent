@@ -21,7 +21,6 @@ export function GatewayCredentials({ endpoint, onChange }: {
     ? (en ? 'Saving replaces all stored keys.' : '保存后将替换原有的全部密钥。')
     : count ? (en ? count + ' saved. Leave blank to keep.' : '已保存 ' + count + ' 把，留空沿用。')
       : (en ? 'Paste one or more keys, separated by lines or commas.' : '可粘贴多把密钥，用换行或逗号分隔。');
-  if (endpoint.baseUrl.startsWith('playground:')) return null;
   return (
     <div className="space-y-1.5 text-[11px] text-[var(--fg-muted)]">
       <div className="flex items-center flex-wrap gap-2">

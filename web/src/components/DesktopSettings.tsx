@@ -56,6 +56,11 @@ export function DesktopSettings({ value, onChange }: Props) {
           'Detection is imperfect. Only this window is protected. Existing chat context and tool permissions still apply. Exiting requires confirmation.')}</p>
       </div>
       <div className={section}>
+        {option('blockKeyPaste', l('阻止向普通对话和自定义指令粘贴密钥', 'Block credential pastes in chat and custom instructions'))}
+        <p className={note}>{l('仅识别常见格式，不检查附件。含疑似密钥的聊天草稿始终不缓存。主播模式会直接遮挡。',
+          'Recognizes common formats in text only. Drafts with detected credentials are never cached. Broadcast mode masks pasted text.')}</p>
+      </div>
+      <div className={section}>
         <h3 className={heading}><Monitor size={16} />{l('对话显示', 'Chat display')}</h3>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="inline-flex items-center gap-3 text-xs">{l('正文字号', 'Text size')}

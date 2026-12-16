@@ -669,6 +669,7 @@ export interface ConversationPreferences {
 
 export interface DesktopPreferences {
   broadcast: boolean;
+  blockKeyPaste: boolean;
   chatFontSize: 13 | 14 | 16 | 18;
   showThinking: boolean;
   notifyApproval: boolean;

@@ -43,7 +43,7 @@ import { desktopPreferences } from '../../../src/desktop-preferences';
 import { SettingsSearch } from './SettingsSearch';
 import { DesktopSettings } from './DesktopSettings';
 import { ConversationSettings } from './ConversationSettings';
-import { canTranscribe, chatCandidate } from '../../../src/model-selection';
+import { canTranscribe, chatCandidate, PLAYGROUND_BASE_URL } from '../../../src/model-selection';
 import { ModelPrices, priceDrafts, readPrices } from './ModelPrices';
 import { GatewayCredentials } from './GatewayCredentials';
 import { useI18n } from '../lib/i18n';
@@ -429,7 +429,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   };
 
   const chatGateway = gateways.find((g) => g.id === routing.chat.gatewayId && g.enabled);
-  const checkReady = chatGateway && chatGateway.baseUrl !== 'omnikernel://playground' && chatCandidate(routing.chat.modelId);
+  const checkReady = chatGateway && chatGateway.baseUrl !== PLAYGROUND_BASE_URL && chatCandidate(routing.chat.modelId);
   const checkDirty = gatewaysDirty || routingDirty || edited.current.has('pricing') ||
     strictBudget !== Boolean(original.current.strictBudget) || Number(dailyBudgetUsd) !== original.current.dailyBudgetUsd ||
     JSON.stringify(prefs) !== JSON.stringify(conversationPreferences(original.current.conversation));
@@ -755,7 +755,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             )}
             {activeTab === 'desktop' && <DesktopSettings value={desktop} onChange={setDesktop} />}
             {activeTab === 'conversation' && (
-              <ConversationSettings prefs={prefs} onChange={setPrefs} model={routing.chat.modelId} />
+              <ConversationSettings blockKeyPaste={desktop.blockKeyPaste} prefs={prefs} onChange={setPrefs} model={routing.chat.modelId} />
             )}
             {/* Tab 1: Providers */}
             {activeTab === 'providers' && (
@@ -828,6 +828,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
 
                 <div className="space-y-3">
                   {gateways.map((gw, idx) => {
+                    // The offline fixture has a dedicated switch and no credentials or TTL.
+                    if (gw.baseUrl === PLAYGROUND_BASE_URL && gw.id === 'local-playground') return null;
                     const protocol: GatewayProtocol = gw.protocol ?? 'openai';
                     return (
                       <div
@@ -1145,6 +1147,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     <button
                       type="button"
                       disabled={probing || checking}
+                      data-testid="toggle-playground"
                       onClick={handleTogglePlaygroundClick}
                       className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs border cursor-pointer shrink-0 ${
                         settings.localPlaygroundEnabled

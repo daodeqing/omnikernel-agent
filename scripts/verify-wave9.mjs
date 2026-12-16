@@ -133,7 +133,8 @@ async function contracts() {
   assert.ok(boot.coldStart.totalTokens > 0 && boot.coldStart.totalTokens < 1400);
   assert.equal(boot.settings.telemetry, false);
   const defaultPrefs = boot.settings.conversation;
-  for (const bad of [null, [], { broadcast: 'false' }, { chatFontSize: 500 }, { showThinking: 1 },
+  assert.equal(boot.settings.desktop.blockKeyPaste, true);
+  for (const bad of [null, [], { blockKeyPaste: 1 }, { broadcast: 'false' }, { chatFontSize: 500 }, { showThinking: 1 },
     { notifyApproval: 'always' }, { notifyCompletion: [] }, { systemNotices: 1 }, { extra: true }]) {
     await put(cfg, { desktop: bad, locale: 'en' }, 400);
   }
@@ -1230,6 +1231,89 @@ process.stdout.write('Offline WAV verified');
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
   console.log('PASS 9.21  bilingual settings search, keyboard and focus, draft survival, /btw and limits, invalid budgets blocked');
+
+  await refresh();
+  await layout(600);
+  const beforePaste = posted.length;
+  const fakeCredential = 'sk-' + 'fixture-only-'.repeat(4);
+  const paste = async (target, text) => {
+    await page.evaluate(value => navigator.clipboard.writeText(value), text);
+    await target.focus();
+    await target.press('Control+v');
+  };
+  await input.fill('keep this');
+  await paste(input, 'header ' + fakeCredential + ' footer');
+  await page.getByTestId('key-paste-warning').waitFor();
+  assert.equal(await input.inputValue(), 'keep this');
+  await input.press('End');
+  await paste(input, ' ordinary@example.org');
+  await until(async () => (await input.inputValue()) === 'keep this ordinary@example.org', 'ordinary paste allowed');
+  await page.getByTestId('key-paste-warning').waitFor({ state: 'hidden' });
+  await open();
+  await paste(password, fakeCredential);
+  await until(async () => (await password.inputValue()) === fakeCredential, 'password entry allowed');
+  await cancel();
+  await open();
+  assert.equal(await password.inputValue(), '');
+  await tab('conversation');
+  await paste(pref('instructions'), '-----BEGIN PRIVATE KEY-----');
+  await dialog.getByTestId('key-paste-warning').waitFor();
+  assert.equal(await pref('instructions').inputValue(), '');
+  await choose('粘贴拦截', '[data-desktop=blockKeyPaste]');
+  await desktopPref('blockKeyPaste').uncheck();
+  await submit();
+  await refresh();
+  assert.equal((await api(cfg)).desktop.blockKeyPaste, false);
+  await input.fill('');
+  await paste(input, fakeCredential);
+  await until(async () => (await input.inputValue()) === fakeCredential, 'user explicitly disabled the guard');
+  await refresh();
+  assert.equal(await input.inputValue(), '');
+  const drafts = await page.evaluate(() => new Promise((resolve, reject) => {
+    const req = indexedDB.open('omnikernel-cache-v1');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const read = req.result.transaction('drafts').objectStore('drafts').getAll();
+      read.onsuccess = () => { resolve(JSON.stringify(read.result)); req.result.close(); };
+      read.onerror = () => reject(read.error);
+    };
+  }));
+  assert.ok(!drafts.includes(fakeCredential));
+  await open();
+  await tab('desktop');
+  await desktopPref('blockKeyPaste').check();
+  await submit();
+  await refresh();
+  await paste(input, 'Authorization: Bearer ' + 'sample-test-'.repeat(3));
+  await page.getByTestId('key-paste-warning').waitFor();
+  assert.equal(await input.inputValue(), '');
+  assert.equal(posted.length, beforePaste);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  console.log('PASS 9.22  real clipboard: block or allow, safe draft cache, password exception, custom instructions, restart');
+
+  await open();
+  const demoToggle = dialog.getByTestId('toggle-playground');
+  const realGateways = await dialog.locator('[data-gateway]').count();
+  await demoToggle.click();
+  const findDemo = async () => (await api(cfg)).gateways.find(g => g.baseUrl === 'omnikernel://playground');
+  const demo = await until(findDemo, 'demo enabled');
+  await until(async () => await demoToggle.isEnabled(), 'offline switch idle');
+  await put(cfg, { gateways: [{ ...demo, apiKeys: [fakeCredential] }] }, 400);
+  await refresh();
+  await open();
+  assert.equal(await dialog.locator('[data-gateway]').count(), realGateways);
+  assert.equal(await dialog.locator('[data-gateway=local-playground]').count(), 0);
+  await submit();
+  assert.ok(await findDemo());
+  await open();
+  await demoToggle.click();
+  await until(async () => !(await findDemo()), 'demo disabled');
+  await refresh();
+  assert.equal(posted.length, beforePaste);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  console.log('PASS 9.23  offline demo switch, no credential or residency form, reject credential writes, ordinary settings save');
 }
 
 try {

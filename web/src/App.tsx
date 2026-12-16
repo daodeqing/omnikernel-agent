@@ -11,7 +11,7 @@ import { api, setAuthToken, type MobilePairingInfo } from './lib/api';
 import { desktopPreferences } from '../../src/desktop-preferences';
 import { BroadcastView } from './components/BroadcastView';
 import { useDesktopAlerts } from './hooks/useDesktopAlerts';
-import { chatOptions } from '../../src/model-selection';
+import { chatOptions, PLAYGROUND_BASE_URL } from '../../src/model-selection';
 import { I18nProvider, localizeDefaultName, useI18n } from './lib/i18n';
 import { applyThemeState } from './lib/ws-client';
 import { useBootstrap } from './hooks/useBootstrap';
@@ -582,6 +582,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     modifiedEnter,
     busySendMode: boot.settings.conversation?.busySendMode,
     sideQuestionContext: boot.settings.conversation?.sideQuestionContext,
+    blockKeyPaste: desktop.blockKeyPaste,
     mustQueue: stream.memoryDisabledForTurn || stream.composerAttachments.length > 0,
     skillsEnabled: Boolean(boot.genes.find((g) => g.id === 'skills_registry')?.enabled),
     skills: stream.skillsList,
@@ -655,7 +656,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   }
 
   const realGateways = boot.settings.gateways.filter(
-    (g) => g.enabled && g.baseUrl !== 'omnikernel://playground',
+    (g) => g.enabled && g.baseUrl !== PLAYGROUND_BASE_URL,
   );
   const chatRoute = boot.settings.modelRouting.chat;
   const composerModels = chatOptions(boot.settings.gateways, chatRoute);

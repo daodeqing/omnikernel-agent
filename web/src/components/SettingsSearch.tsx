@@ -25,6 +25,7 @@ const entries: Entry[] = [
   ['conversation', '[data-pref=swarmTurns]', '每个子代理调用次数', 'Model calls per agent', 'swarm 多代理 轮数 限制 turns'],
   ['providers', '[data-testid=gateway-url]', '模型接口地址', 'Gateway URL', 'OpenAI Anthropic 网关 协议 API base url endpoint'],
   ['providers', '[data-testid=gateway-key]', '模型密钥', 'API keys', 'key 多密钥 多 Key 密码 token credentials'],
+  ['desktop', '[data-desktop=blockKeyPaste]', '阻止粘贴密钥', 'Block credential pastes', '粘贴拦截 密钥保护 泄漏 剪贴板 安全 clipboard secrets key paste guard'],
   ['providers', '[data-testid=probe-drafts]', '探测模型与试发', 'Probe and test chat', '连接测试 连通性 模型列表 调用 检查 permission check'],
   ['providers', '[data-testid=local-models-residency-panel]', '本地模型驻留', 'Local models', 'ollama 本地模型 常驻'],
   ['routing', '[data-role-model=chat]', '模型分工与默认对话模型', 'Model routing', '默认角色 网关 routing profile default model'],

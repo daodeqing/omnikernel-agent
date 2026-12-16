@@ -1,5 +1,7 @@
 import type { GatewayEndpoint, ModelRouteTarget } from './types.js';
 
+export const PLAYGROUND_BASE_URL = 'omnikernel://playground';
+
 // A /models catalog can include speech, moderation and embedding endpoints.
 // Only filter known non-chat families. A private gateway may use arbitrary IDs.
 export function chatCandidate(id: string): boolean {
