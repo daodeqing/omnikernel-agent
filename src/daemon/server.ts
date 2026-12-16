@@ -22,6 +22,7 @@ import { AgentLoop } from '../harness/agent-loop.js';
 import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
 import { ToolRegistry } from '../harness/tool-registry.js';
+import { desktopPreferences, parseDesktop } from '../desktop-preferences.js';
 import { conversationPreferences, parseConversation } from '../conversation-preferences.js';
 import { parseCustomPricing } from '../model-pricing.js';
 import { GatewayDraftError, GatewayPool, PLAYGROUND_BASE_URL, publicGateways } from '../providers/gateway-pool.js';
@@ -614,6 +615,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
           : hasPlaygroundGw,
       gateways: includePersonal ? publicGateways(gateways) : [],
       ...(includePersonal ? {
+        desktop: desktopPreferences(stored.desktop),
         conversation: conversationPreferences(stored.conversation),
         customPricing: roleRequestService.getCustomPricing(),
       } : {}),
@@ -634,6 +636,13 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (patch.customPricing !== undefined) {
       try {
         pricing = parseCustomPricing(patch.customPricing);
+      } catch (err) {
+        throw new HttpRequestError(400, (err as Error).message);
+      }
+    }
+    if (patch.desktop !== undefined) {
+      try {
+        nextStored.desktop = parseDesktop(patch.desktop, desktopPreferences(current.desktop));
       } catch (err) {
         throw new HttpRequestError(400, (err as Error).message);
       }

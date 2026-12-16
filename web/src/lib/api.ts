@@ -848,7 +848,8 @@ export const api = {
     return unwrapField<AppSettings>(res, 'settings');
   },
 
-  async saveSettings(settings: Omit<Partial<AppSettings>, 'conversation'> & {
+  async saveSettings(settings: Omit<Partial<AppSettings>, 'conversation' | 'desktop'> & {
+    desktop?: Partial<AppSettings['desktop']>;
     conversation?: Partial<AppSettings['conversation']>;
   }): Promise<AppSettings> {
     const res = await requestJson<AppSettings | { settings: AppSettings }>('/api/settings', {

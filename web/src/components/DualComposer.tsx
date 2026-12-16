@@ -255,6 +255,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       { command: '/plan', desc: t.composer.slashPlanDesc, fillText: '/plan ' },
       { command: '/fork', desc: t.composer.slashForkDesc, fillText: '/fork ' },
       { command: '/review', desc: t.composer.slashReviewDesc },
+      { command: '/desktop', desc: locale === 'en' ? 'Broadcast mode, text size and alerts' : '主播模式、字号和提醒' },
       { command: '/settings', desc: locale === 'en' ? 'Open settings' : '打开设置' },
       { command: '/model', desc: locale === 'en' ? 'Model and gateway assignments' : '选择各角色的模型和网关' },
       { command: '/permissions', desc: locale === 'en' ? 'Default permissions for new chats' : '查看新会话默认权限' },

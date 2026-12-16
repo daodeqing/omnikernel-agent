@@ -8,6 +8,9 @@ import type {
   UiMode,
 } from '../../src/types';
 import { api, setAuthToken, type MobilePairingInfo } from './lib/api';
+import { desktopPreferences } from '../../src/desktop-preferences';
+import { BroadcastView } from './components/BroadcastView';
+import { useDesktopAlerts } from './hooks/useDesktopAlerts';
 import { chatOptions } from '../../src/model-selection';
 import { I18nProvider, localizeDefaultName, useI18n } from './lib/i18n';
 import { applyThemeState } from './lib/ws-client';
@@ -41,6 +44,12 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     return window.location.pathname.startsWith('/mobile') || params.get('view') === 'mobile';
   }, []);
 
+  const desktop = useMemo(() => desktopPreferences(boot.settings.desktop), [boot.settings.desktop]);
+  // Never reveal a protected window because another window changed a setting.
+  const [shield, setShield] = useState(false);
+  const presenting = !isMobileRoute && (shield || desktop.broadcast);
+  useEffect(() => { if (boot.bootstrapReady && desktop.broadcast) setShield(true); }, [desktop.broadcast, boot.bootstrapReady]);
+  const alerts = useDesktopAlerts(desktop, locale, isMobileRoute || presenting || !boot.bootstrapReady);
   const [uiMode, setUiMode] = useState<UiMode>('control');
   const [rightTab, setRightTab] = useState<InspectorTab>('files');
   const [rightInspectorOpen, setRightInspectorOpen] = useState(false);
@@ -107,6 +116,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
   const stream = useSessionStream({
     pendingRetryId,
+    onTaskEvent: alerts.eventReceived,
     activeSessionId: boot.activeSessionId,
     activeSession: boot.activeSession,
     activeSpaceId: boot.activeSpace?.id ?? boot.activeSpaceId,
@@ -266,7 +276,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   }, [uiMode, handleToggleUiMode, stream, boot.activeSessionId, boot.activeSpace?.id, boot.activeSpaceId, handleAutoOpenInspector]);
 
   useKeyboardShortcuts({
-    disabled: isMobileRoute,
+    disabled: isMobileRoute || presenting || !boot.bootstrapReady,
     uiMode,
     modals: {
       paletteOpen,
@@ -470,6 +480,12 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         run: () => setEcosystemOpen(true),
       },
       {
+        id: 'desktop-settings',
+        group: t.palette.groupView,
+        label: locale === 'en' ? 'Desktop · Broadcast mode, text size and alerts' : '桌面与隐私 · 主播模式、字号和提醒',
+        run: () => { setSettingsTab('desktop'); setSettingsOpen(true); },
+      },
+      {
         id: 'open-settings',
         group: t.palette.groupTools,
         label: t.palette.openSettings,
@@ -606,6 +622,35 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         {renderAuthModal()}
       </>
     );
+  }
+
+  // IndexedDB can be older than the saved desktop privacy preference. Do not
+  // paint history, titles or other cached content until the daemon responds.
+  if (!boot.bootstrapReady) {
+    return <div className="h-dvh grid place-items-center bg-[var(--bg-canvas)] text-[var(--fg-muted)]">
+      {renderAuthModal()}
+      {boot.errorBanner && !boot.authModalOpen
+        ? <button type="button" onClick={() => void boot.refreshBootstrap()} className="text-sm cursor-pointer">{t.common.retry}</button>
+        : <span className="text-sm">OmniKernel</span>}
+    </div>;
+  }
+  if (presenting) {
+    return <>
+      <BroadcastView key={boot.activeSessionId} sessionId={boot.activeSessionId} model={boot.activeSession?.model_id ?? undefined}
+        messages={stream.ancestryChain} running={stream.isRunning}
+        approval={sessionApprovals.some(a => a.status === 'pending')}
+        failure={boot.activeSession?.status === 'error'} fontSize={desktop.chatFontSize} modifiedEnter={modifiedEnter}
+        onRefresh={boot.refreshBootstrap} onExit={async () => {
+          const merged = await api.saveSettings({ desktop: { broadcast: false } });
+          if (merged.desktop?.broadcast !== false) throw new Error();
+          boot.setSettings(merged);
+          setShield(false);
+          setSettingsOpen(false);
+          setPaletteOpen(false);
+          await boot.refreshBootstrap();
+        }} />
+      {renderAuthModal()}
+    </>;
   }
 
   const realGateways = boot.settings.gateways.filter(
@@ -820,7 +865,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   };
 
   return (
-    <div className="h-dvh w-full max-w-[100vw] flex flex-col bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden">
+    <div className="h-dvh w-full max-w-[100vw] flex flex-col bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden"
+      style={{ '--chat-font-size': desktop.chatFontSize + 'px' } as React.CSSProperties}>
+      {alerts.banner}
       <TopBar
         spaces={boot.spaces}
         activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
@@ -1087,7 +1134,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   sessionCitations={stream.sessionCitations}
                   activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
                   activeSessionId={boot.activeSessionId}
-                  sessionLive={stream.sessionLive}
+                  sessionLive={desktop.showThinking ? stream.sessionLive : { ...stream.sessionLive, thinking: '' }}
                   isRunning={stream.isRunning}
                   waitingForRetry={Boolean(pendingRetryId)}
                   bootstrapReady={boot.bootstrapReady}

@@ -5,6 +5,7 @@ import {
   Cpu,
   FlaskConical,
   GitFork,
+  Monitor,
   Network,
   Plus,
   Radar,
@@ -38,6 +39,8 @@ import type {
 } from '../../../src/types';
 import { api } from '../lib/api';
 import { conversationPreferences, parseConversation } from '../../../src/conversation-preferences';
+import { desktopPreferences } from '../../../src/desktop-preferences';
+import { DesktopSettings } from './DesktopSettings';
 import { ConversationSettings } from './ConversationSettings';
 import { canTranscribe, chatCandidate } from '../../../src/model-selection';
 import { ModelPrices, priceDrafts, readPrices } from './ModelPrices';
@@ -70,7 +73,7 @@ export interface GatewaySettingsProps {
   onClose: () => void;
 }
 
-export type SettingsTab = 'conversation' | 'providers' | 'routing' | 'capabilities' | 'integrations' | 'safety' | 'diagnostics';
+export type SettingsTab = 'desktop' | 'conversation' | 'providers' | 'routing' | 'capabilities' | 'integrations' | 'safety' | 'diagnostics';
 type LogLevelFilter = 'ALL' | 'INFO' | 'WARN' | 'ERROR';
 
 const DEFAULT_DOC_PARSER: DocumentParserConfig = {
@@ -126,6 +129,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [gateways, setGateways] = useState<GatewayEndpoint[]>(settings.gateways);
   const [routing, setRouting] = useState<ModelRoutingConfig>(settings.modelRouting);
   const [dailyBudgetUsd, setDailyBudgetUsd] = useState(String(settings.dailyBudgetUsd));
+  const [desktop, setDesktop] = useState(() => desktopPreferences(settings.desktop));
   const [prefs, setPrefs] = useState(() => conversationPreferences(settings.conversation));
   const [prices, setPrices] = useState(() => priceDrafts(settings.customPricing));
   const [strictBudget, setStrictBudget] = useState<boolean>(Boolean(settings.strictBudget));
@@ -294,6 +298,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     setIntegrationsLoaded(false);
     void loadLocalModels();
     void loadCapabilities();
+    setDesktop(desktopPreferences(settings.desktop));
     setPrefs(conversationPreferences(settings.conversation));
     setGateways(settings.gateways);
     setRouting(settings.modelRouting);
@@ -314,7 +319,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     if (!open || !panel.current) return;
     panel.current.scrollTop = 0;
     if (activeTab === initialTab && activeTab !== 'providers') {
-      const selector = activeTab === 'routing' ? '[data-role-model=chat]'
+      const selector = activeTab === 'desktop' ? '[data-desktop=broadcast]' : activeTab === 'routing' ? '[data-role-model=chat]'
         : activeTab === 'conversation' ? '[data-pref=reasoningEffort]' : '[data-default-permission]';
       panel.current.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
     }
@@ -603,6 +608,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       const base = original.current;
       const patch: Partial<AppSettings> = {};
       if (customPricing) patch.customPricing = customPricing;
+      if (JSON.stringify(desktop) !== JSON.stringify(desktopPreferences(base.desktop))) patch.desktop = desktop;
       if (budget !== base.dailyBudgetUsd) patch.dailyBudgetUsd = budget;
       if (strictBudget !== Boolean(base.strictBudget)) patch.strictBudget = strictBudget;
       if (defaultStrictHonesty !== Boolean(base.defaultStrictHonesty)) patch.defaultStrictHonesty = defaultStrictHonesty;
@@ -637,6 +643,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
 
   const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'providers', label: t.settings.tabProviders, icon: <Server className="w-3.5 h-3.5" strokeWidth={1.5} /> },
+    { id: 'desktop', label: locale === 'en' ? 'Desktop' : '桌面与隐私', icon: <Monitor className="w-3.5 h-3.5" strokeWidth={1.5} /> },
     { id: 'conversation', label: locale === 'en' ? 'Conversation' : '对话与执行', icon: <Cpu className="w-3.5 h-3.5" strokeWidth={1.5} /> },
     { id: 'routing', label: t.settings.tabRoles, icon: <GitFork className="w-3.5 h-3.5" strokeWidth={1.5} /> },
     {
@@ -723,6 +730,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                 <button type="button" onClick={() => void loadCapabilities()} className="underline cursor-pointer">{locale === 'en' ? 'Retry' : '重新读取'}</button>
               </div>
             )}
+            {activeTab === 'desktop' && <DesktopSettings value={desktop} onChange={setDesktop} />}
             {activeTab === 'conversation' && (
               <ConversationSettings prefs={prefs} onChange={setPrefs} model={routing.chat.modelId} />
             )}

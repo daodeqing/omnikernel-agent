@@ -109,7 +109,8 @@ export interface UseSessionStreamOptions {
   onApplyBootstrap: (boot: BootstrapPayload) => void;
   onRefreshBootstrap: () => Promise<void>;
   onAutoOpenInspector: (tab?: InspectorTab) => void;
-  onOpenSettings: (tab: 'providers' | 'routing' | 'conversation' | 'safety') => void;
+  onOpenSettings: (tab: 'providers' | 'routing' | 'conversation' | 'safety' | 'desktop') => void;
+  onTaskEvent: (event: StreamEvent) => void;
   onSavedSettings: (value: AppSettings) => void;
   onSavedHonesty: (enabled: boolean) => void;
   onOpenArena: () => void;
@@ -476,6 +477,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     });
 
     const unsubEvents = ws.onEvent((event: StreamEvent) => {
+      callbacksRef.current.onTaskEvent(event);
       const sid = event.sessionId;
       const payload = event.payload ?? {};
 
@@ -996,13 +998,13 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     async (mode: SendMode, explicitText?: string) => {
       const rawContent = (explicitText ?? composerText).trim();
       // Desktop actions must never reach a provider, the budget or a busy session's queue.
-      const action = /^\/(settings|model|permissions|effort)(?:\s+([\s\S]+))?$/i.exec(rawContent);
+      const action = /^\/(settings|model|permissions|effort|desktop)(?:\s+([\s\S]+))?$/i.exec(rawContent);
       if (action) {
         const en = localeRef.current === 'en';
         const command = action[1].toLowerCase();
         const level = action[2]?.trim().toLowerCase();
         if (!level) {
-          const tab = command === 'permissions' ? 'safety' : command === 'model' ? 'routing'
+          const tab = command === 'desktop' ? 'desktop' : command === 'permissions' ? 'safety' : command === 'model' ? 'routing'
             : command === 'effort' ? 'conversation' : 'providers';
           callbacksRef.current.onOpenSettings(tab);
         } else if (command !== 'effort') {

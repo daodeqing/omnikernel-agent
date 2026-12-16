@@ -75,14 +75,15 @@ const fixture = http.createServer(async (req, res) => {
   if (next.httpError) return json(res, { error: 'Echo ' + key }, next.httpError);
   if (next.invalid) { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{'); }
   const usage = { prompt_tokens: 120, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 10 } };
-  const answer = { role: 'assistant', content: next.tool ? null : next.empty ? '' : 'Desktop fixture answer ' + posted.length,
+  const answer = { role: 'assistant', content: next.tool ? null : next.empty ? '' : next.text ?? ('Desktop fixture answer ' + posted.length),
     ...(next.tool ? { tool_calls: [next.tool] } : {}) };
   if (next.pause) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (delta, finish_reason) => res.write('data: ' + JSON.stringify({
       model: data.model, choices: [{ delta, finish_reason }], usage,
     }) + '\n\n');
-    send({ content: 'Waiting on fixture ' }, null);
+    if (next.thinking) send({ reasoning_content: next.thinking }, null);
+    send({ content: next.fragment ?? 'Waiting on fixture ' }, null);
     await new Promise((resolve) => { unpause = resolve; });
     unpause = undefined;
     send({ content: 'finished' }, 'stop');
@@ -132,6 +133,16 @@ async function contracts() {
   assert.ok(boot.coldStart.totalTokens > 0 && boot.coldStart.totalTokens < 1400);
   assert.equal(boot.settings.telemetry, false);
   const defaultPrefs = boot.settings.conversation;
+  for (const bad of [null, [], { broadcast: 'false' }, { chatFontSize: 500 }, { showThinking: 1 },
+    { notifyApproval: 'always' }, { notifyCompletion: [] }, { systemNotices: 1 }, { extra: true }]) {
+    await put(cfg, { desktop: bad, locale: 'en' }, 400);
+  }
+  assert.deepEqual((await put(cfg, { desktop: { broadcast: true } })).desktop, { ...boot.settings.desktop, broadcast: true });
+  const merged = await put(cfg, { desktop: { notifyApproval: true } });
+  assert.deepEqual(merged.desktop, { ...boot.settings.desktop, broadcast: true, notifyApproval: true });
+  await put(cfg, { desktop: boot.settings.desktop });
+  assert.equal((await api(cfg)).locale, 'zh-CN');
+  console.log('PASS 9.16  desktop preference validation, partial updates and privacy defaults');
   await api(cfg, undefined, 'GET', 401, 'invalid');
   const rejected = await originalFetch(base + cfg, { headers: { Authorization: 'Bearer ' + daemon.token, Origin: 'https://example.org' } });
   assert.equal(rejected.status, 403);
@@ -890,6 +901,209 @@ process.stdout.write('Offline WAV verified');
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
   console.log('PASS 9.13  desktop commands, effort persistence, rejection, no model traffic, honest chip, locale save/cancel');
+
+  const desktopPref = key => dialog.locator('[data-desktop=' + key + ']');
+  const taskAlert = page.getByTestId('task-alert');
+  const normal = (await api(cfg)).desktop;
+  await put(cfg, { locale: 'zh-CN', conversation: { reviewAgentChanges: true } });
+  await refresh();
+  await type('/desktop');
+  await desktopPref('broadcast').check();
+  await desktopPref('chatFontSize').selectOption('18');
+  await cancel();
+  assert.deepEqual((await api(cfg)).desktop, normal);
+  await page.addInitScript(() => {
+    window.demoNotices = [];
+    window.permissionsRequested = 0;
+    window.Notification = class {
+      static permission = 'default';
+      static async requestPermission() {
+        window.permissionsRequested++;
+        return (this.permission = 'granted');
+      }
+      constructor(name, options) { window.demoNotices.push({ name, options }); }
+      close() {}
+    };
+  });
+  await refresh();
+  await type('/desktop');
+  await desktopPref('chatFontSize').selectOption('18');
+  await desktopPref('notifyCompletion').check();
+  await desktopPref('notifyApproval').check();
+  assert.equal(await page.evaluate(() => window.permissionsRequested), 0);
+  await dialog.getByTestId('check-notices').click();
+  await desktopPref('systemNotices').waitFor();
+  assert.equal(await page.evaluate(() => window.permissionsRequested), 1);
+  assert.equal(await dialog.getByTestId('font-preview').evaluate(n => getComputedStyle(n).fontSize), '18px');
+  for (const width of [1440, 1280, 1024, 960, 959, 768, 720, 719, 640, 600]) {
+    await layout(width);
+    if ([600, 1440].includes(width)) await screenshot('desktop-' + width);
+  }
+  await submit();
+  const savedDesktop = (await api(cfg)).desktop;
+  assert.deepEqual(savedDesktop, { ...normal, chatFontSize: 18, notifyApproval: true, notifyCompletion: true, systemNotices: true });
+  await refresh();
+  await page.evaluate(() => {
+    window.Notification.permission = 'granted';
+    document.hasFocus = () => false;
+  });
+  assert.equal(await input.evaluate(n => getComputedStyle(n).fontSize), '18px');
+  const reasoning = 'SYNTHETIC-REASONING-SUMMARY';
+  const live = page.locator('[data-branch-message=live]');
+  replies.push({ pause: true, thinking: reasoning });
+  await type('test visible summary');
+  await until(() => unpause, 'reasoning pause');
+  await live.locator('details').filter({ hasText: reasoning }).waitFor();
+  await live.locator('summary').click();
+  await live.getByText(reasoning).waitFor();
+  unpause();
+  await idle();
+  await taskAlert.filter({ hasText: '本轮回答已完成' }).waitFor();
+  assert.equal(await page.evaluate(() => window.demoNotices.at(-1).options.body), '本轮回答已完成');
+  assert.match(await page.title(), /本轮回答已完成/);
+  await taskAlert.locator('button').click();
+  const letter = page.locator('[data-branch-message] .omni-markdown p').filter({ hasText: 'test visible summary' });
+  await letter.waitFor();
+  assert.equal(await letter.evaluate(n => getComputedStyle(n).fontSize), '18px');
+  await open();
+  await tab('desktop');
+  await desktopPref('showThinking').uncheck();
+  await submit();
+  replies.push({ pause: true, thinking: reasoning });
+  await type('test hidden summary');
+  await until(() => unpause, 'reasoning hidden');
+  await live.getByText('Waiting on fixture').waitFor();
+  assert.doesNotMatch(await live.textContent(), /SYNTHETIC-REASONING/);
+  unpause();
+  await idle();
+  const protectedPath = 'private-approval-document.txt';
+  const change = tool('write_file', { path: protectedPath, content: 'Do not expose this argument' });
+  replies.push({ tool: change });
+  await type('test awaiting approval');
+  await pending(sid);
+  await taskAlert.filter({ hasText: '有操作等待你确认' }).waitFor();
+  assert.equal(await page.evaluate(() => window.demoNotices.at(-1).options.body), '有操作等待你确认');
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(window.demoNotices)), /private-approval|test awaiting|argument/);
+  await api('/api/sessions/' + sid + '/abort', {});
+  await idle();
+  await page.getByTestId('approval-banner').waitFor({ state: 'hidden' });
+  await taskAlert.locator('button').click();
+  console.log('PASS 9.17  chat and composer font, actual streaming summaries, window notice, title and simulated notification permission');
+
+  // Protect old history and drafts, synthetic keys and addresses, partial SSE,
+  // approval arguments and billing before, during and after a reload.
+  const protectedView = page.getByTestId('broadcast-view');
+  const demoInput = page.getByTestId('broadcast-input');
+  const demoHistory = page.getByTestId('broadcast-history');
+  const hidden = ['demo@example.org', '203.0.113.18', '2001:db8::1', 'private-demo-user',
+    'sk-' + 'example-only-'.repeat(4), 'ghp_' + 'PLACEHOLDER'.repeat(3), '123.45', 'token-to-hide'];
+  const example = hidden.slice(0, 3).join(' ') + ' /home/private-demo-user/code\n' +
+    hidden.slice(4, 6).join(' ') + ' $123.45 api_key=token-to-hide';
+  const checkScreen = async () => {
+    const screen = await page.evaluate(() => document.body.innerHTML + [...document.querySelectorAll('input,textarea')].map(el => el.value).join(' '));
+    for (const sample of [...hidden, 'UNSENT-DRAFT', 'private-approval-document', 'Do not expose', provider, 'Test provider']) {
+      assert.ok(!screen.includes(sample), 'sensitive data reached the broadcast DOM');
+    }
+    assert.equal(await page.locator('iframe,[data-testid=open-settings],[data-testid=approval-banner],[data-testid=task-alert]').count(), 0);
+  };
+  replies.push({ text: 'PREVIOUS-TEXT ' + example });
+  await type('Previous message');
+  await until(() => last().messages.at(-1).content === 'Previous message', 'pre-broadcast request');
+  await idle();
+  await page.getByText(/PREVIOUS-TEXT/).first().waitFor();
+  await input.fill('UNSENT-DRAFT');
+  await open();
+  await tab('desktop');
+  await desktopPref('broadcast').check();
+  await submit();
+  await protectedView.waitFor();
+  assert.equal((await api(cfg)).desktop.broadcast, true);
+  await checkScreen();
+  assert.doesNotMatch(await protectedView.innerText(), /PREVIOUS-TEXT/);
+  await page.keyboard.press('Control+k');
+  await page.keyboard.press('Control+,');
+  await demoHistory.click();
+  await protectedView.getByText(/PREVIOUS-TEXT/).first().waitFor();
+  await checkScreen();
+  await demoHistory.click();
+  await page.addInitScript(() => {
+    window.revealed = false;
+    new MutationObserver(() => {
+      if (document.querySelector('[data-testid=message-composer],[data-testid=open-settings]') ||
+          document.body?.textContent.includes('PREVIOUS-TEXT')) window.revealed = true;
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await demoInput.waitFor();
+  assert.equal(await page.evaluate(() => window.revealed), false);
+  await checkScreen();
+  await demoInput.fill('Prompt ');
+  await demoInput.evaluate((element, content) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', content);
+    const event = new ClipboardEvent('paste', { clipboardData, cancelable: true, bubbles: true });
+    if (element.dispatchEvent(event)) throw new Error('Raw paste was not intercepted.');
+  }, example);
+  const draft = await demoInput.inputValue();
+  assert.match(draft, /^Prompt .*•••/);
+  for (const sample of hidden) assert.ok(!draft.includes(sample));
+  await checkScreen();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await demoInput.press('Control+a');
+  await demoInput.press('Control+c');
+  assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r', ''), draft);
+  const sentBeforeBroadcast = posted.length;
+  replies.push({ pause: true, fragment: 'STREAM-SECRET ' + example });
+  await demoInput.press('Enter');
+  await until(() => unpause, 'shielded stream');
+  assert.equal(posted.length, sentBeforeBroadcast + 1);
+  assert.equal(last().messages.at(-1).content, draft.trim());
+  await page.getByTestId('broadcast-status').waitFor();
+  assert.doesNotMatch(await protectedView.innerText(), /STREAM-SECRET/);
+  await checkScreen();
+  unpause();
+  await idle();
+  await protectedView.getByText(/STREAM-SECRET/).first().waitFor();
+  await checkScreen();
+  assert.ok(daemon.sessionTree.getAncestryChain(sid).some(item => item.content.includes('PREVIOUS-TEXT') && item.content.includes(hidden[1])));
+  assert.equal(await page.evaluate(() => window.demoNotices.length), 0);
+  assert.doesNotMatch(await page.title(), /本轮回答|等待你确认/);
+  for (const width of [1440, 1024, 959, 720, 600]) {
+    await layout(width);
+    if (width === 600 || width === 1440) await screenshot('broadcast-' + width);
+  }
+  await demoInput.fill('/clear');
+  await demoInput.press('Enter');
+  assert.ok(await page.getByTestId('broadcast-send').isDisabled());
+  assert.equal(posted.length, sentBeforeBroadcast + 1);
+  replies.push({ tool: change });
+  await demoInput.fill('Check approval while sharing');
+  await demoInput.press('Enter');
+  await pending(sid);
+  await page.getByTestId('broadcast-status').filter({ hasText: '需要审批' }).waitFor();
+  await checkScreen();
+  await page.getByTestId('broadcast-stop').click();
+  await idle();
+  assert.equal(daemon.safetyGuard.listPending(sid).length, 0);
+  assert.ok(!fs.existsSync(path.join(workspaceDir, protectedPath)));
+  await page.getByTestId('broadcast-exit').click();
+  await page.getByTestId('broadcast-cancel').click();
+  await checkScreen();
+  await page.getByTestId('broadcast-exit').click();
+  await page.getByTestId('broadcast-confirm').click();
+  await input.waitFor();
+  assert.equal((await api(cfg)).desktop.broadcast, false);
+  await until(async () => (await input.inputValue()) === 'UNSENT-DRAFT', 'restored private draft');
+  await open();
+  await tab('desktop');
+  await dialog.getByTestId('desktop-reset').click();
+  await submit();
+  assert.deepEqual((await api(cfg)).desktop, normal);
+  await refresh();
+  assert.equal(await input.evaluate(n => getComputedStyle(n).fontSize), '14px');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  console.log('PASS 9.18  desktop shield, paste and copy, history, reload, stream, safe stop, two-step exit, restore draft and reset');
 }
 
 try {

@@ -335,7 +335,7 @@ export const MemoMarkdown: React.FC<MemoMarkdownProps> = React.memo(
     }
 
     return (
-      <div className={`min-w-0 max-w-full break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 ${className}`}>
+      <div className={`omni-markdown min-w-0 max-w-full break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 ${className}`}>
         {blocks.map((block, idx) => (
           <MarkdownBlock
             key={`${idx}-${idx === blocks.length - 1 ? 'tail' : block.slice(0, 24)}`}

@@ -1,5 +1,16 @@
 /* OmniKernel Agent Design Tokens & Omarchy Live Theme Variables */
 
+[data-branch-message] .omni-markdown > :is(p, ul, ol, blockquote),
+textarea[data-testid="message-composer"] {
+  font-size: var(--chat-font-size, 14px);
+  overflow-wrap: anywhere;
+}
+
+[data-branch-message] .omni-markdown > :is(h1, h2, h3, h4, h5, h6) {
+  font-size: calc(var(--chat-font-size, 14px) + 2px);
+  overflow-wrap: anywhere;
+}
+
 [data-branch-message][data-search-hit] {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

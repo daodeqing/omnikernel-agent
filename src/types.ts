@@ -664,7 +664,17 @@ export interface ConversationPreferences {
   memoryTools: boolean;
 }
 
+export interface DesktopPreferences {
+  broadcast: boolean;
+  chatFontSize: 13 | 14 | 16 | 18;
+  showThinking: boolean;
+  notifyApproval: boolean;
+  notifyCompletion: boolean;
+  systemNotices: boolean;
+}
+
 export interface AppSettings {
+  desktop?: DesktopPreferences;
   conversation?: ConversationPreferences;
   locale?: AppLocale;
   themeMode: ThemeMode;
