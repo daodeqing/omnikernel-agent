@@ -32,6 +32,10 @@ const localServer = http.createServer(async (req,res) => {
   if (req.headers.authorization !== 'Bearer ' + token) {
     res.writeHead(401); return res.end('{}');
   }
+  if (req.method === 'GET' && req.url === '/v1/models') {
+    res.writeHead(200, { 'Content-Type':'application/json' });
+    return res.end(JSON.stringify({data:[{id:'custom-text'}, {id:astra}]}));
+  }
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
@@ -39,6 +43,9 @@ const localServer = http.createServer(async (req,res) => {
     res.writeHead(404); return res.end('{}');
   }
   calls.push({ path: req.url, body });
+  if (body.model === 'retired-model') {
+    res.writeHead(404); return res.end('{}');
+  }
   const response = '## 阅读计划\n\n本周先读第一章，再整理两条笔记。\n\n```js\nconst chapter = 1;\n```';
   if (req.url.endsWith('/responses')) {
     const summary = { type:'reasoning', summary:[{type:'summary_text',text:'概括阅读目标'}] };
@@ -157,6 +164,8 @@ async function backend() {
   assert.equal((await fetch(base + '/api/desktop/storage')).status,401);
   assert.equal((await fetch(base + '/api/desktop/storage', { headers:{ Origin:'https://example.invalid', Authorization:'Bearer ' + daemon.token } })).status,403);
   for (const desktop of [{ chatFontSize:70 },{ codeSize:0 },{ interfaceSize:'15' },{ motion:'snappy' },{ alertVolume:101 },{ startup:'shell' },
+    { lightFonts:{chatFontSize:100} },{ darkFonts:{interfaceWeight:'bolder'} },{ lightFonts:{broadcast:false} },
+    { darkFonts:{codeFont:'url(file)'} },{ darkFonts:{lightFonts:{}} },{ lightFonts:[] },{ darkFonts:null },
     { fileLocation:'cmd' },{ readingSpeed:10 },{ readAloud:'yes' },{ readingVoice:'a'.repeat(321) },
     { darkColors:{ foreground:'red' } },{ lightColors:{ url:'x' } },{ reasoningLevels:['low','low'] },{ reasoningLevels:['fake'] },
     { autoArchiveDays:1 },{ independentFolder:'relative' },{ terminalShell:'cmd /c exit' },{ predictions:'yes' },{ localName:'x'.repeat(61) }]) {
@@ -387,6 +396,203 @@ async function checkDeviceSettings(workspace) {
   assert.equal(await id('read-reply').count(),0);
   assert.equal(calls.length,count);
   console.log('PASS 11.10 Web and local search, simulated desktop login/reveal/read-aloud, local voices only, built-in file preview');
+}
+
+// Hold only the response to the session PATCH. A database write is not proof
+// that React has received the selected model. Sending in this window must wait
+// for the reply and use the new choice exactly once.
+async function checkChoiceSave() {
+  await page.setViewportSize(large);
+  const choice = id('session-model');
+  await choice.waitFor();
+  const current = page.locator('.chat-sidebar [data-chat-id][aria-current=true]').first();
+  await current.waitFor();
+  const sid = await current.getAttribute('data-chat-id');
+  const endpoint = base + '/api/sessions/' + sid;
+  const hold = async (select, how, outcome) => {
+    const before = calls.length;
+    const deferred = Promise.withResolvers();
+    let intercepted = false;
+    const handle = async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      const response = outcome === 'failure' ? null : await route.fetch();
+      intercepted = true;
+      await deferred.promise;
+      if (response) await route.fulfill({response});
+      else await route.fulfill({status:409,json:{error:'choice was not saved'}});
+    };
+    await page.route(endpoint,handle);
+    const prompt = 'Delayed send ' + outcome;
+    try {
+      await select();
+      await wait(() => intercepted, 'intercept the session update');
+      assert.equal(await choice.isDisabled(),true);
+      await input().fill(prompt);
+      await input().press(how);
+      await input().press(how);
+      await id('send-after-save').waitFor({timeout:3000});
+      if (outcome === 'edit') await input().fill(prompt + ' edited');
+      if (outcome === 'cancel') await input().press('Escape');
+      if (outcome === 'expiry') await id('send-wait-expired').waitFor({timeout:16000});
+      if (outcome === 'switch') {
+        await page.locator('.chat-sidebar [data-chat-id]:not([aria-current=true]) button').first().click();
+        await wait(async () => await current.getAttribute('data-chat-id') !== sid,'select another chat');
+        assert.equal(await choice.isEnabled(),true,'a pending save only blocks the affected chat');
+      }
+      assert.equal(calls.length,before,'submitted before settings were acknowledged');
+    } finally {
+      deferred.resolve();
+      await wait(async () => await choice.isEnabled(),'session update settled');
+      await page.unroute(endpoint,handle);
+    }
+    await id('send-after-save').waitFor({state:'detached'});
+    if (['edit','cancel','failure','switch','expiry'].includes(outcome)) {
+      await page.waitForLoadState('networkidle');
+      assert.equal(calls.length,before,'cancelled or failed save must not send');
+      if (outcome === 'switch') {
+        await page.locator('[data-chat-id="'+sid+'"] button').first().click();
+        await wait(async () => await input().inputValue() === prompt,'draft restored on switching back');
+      }
+      assert.equal(await input().inputValue(),prompt + (outcome==='edit' ? ' edited' : ''));
+      await input().fill('');
+      return;
+    }
+    await wait(() => calls.length === before+1 && !daemon.agentLoop.isRunning(sid),'one accepted send');
+    assert.equal(calls.at(-1).body.messages.at(-1).content,prompt);
+    assert.equal(await input().inputValue(),'');
+    return calls.at(-1).body;
+  };
+  assert.equal((await hold(() => choice.selectOption('custom-text'),'Enter','override')).model,'custom-text');
+  assert.equal((await hold(() => choice.selectOption(''),'Enter','restore')).model,model);
+  const changed = await hold(() => id('session-effort').selectOption('high'),'Control+Alt+e','effort');
+  assert.equal(changed.reasoning_effort,'high');
+  await hold(() => choice.selectOption('custom-text'),'Enter','failure');
+  assert.equal(await choice.inputValue(),'');
+  await hold(() => choice.selectOption('custom-text'),'Enter','edit');
+  await hold(() => choice.selectOption(''),'Enter','cancel');
+  await hold(() => choice.selectOption('custom-text'),'Enter','switch');
+  await hold(() => choice.selectOption(''),'Enter','expiry');
+  console.log('PASS 11.12 Delayed selection, one send with updated model and effort, no send on edit, Escape, failure or chat switch');
+}
+
+async function checkChangedCatalog() {
+  const before = calls.length;
+  const saved = (await settings()).modelRouting.chat;
+  assert.equal(saved.modelId,model);
+  await open('providers');
+  await id('probe-drafts').click();
+  const local = dialog().locator('[data-gateway="local"]');
+  const picker = local.getByTestId('gateway-chat-model');
+  await local.getByTestId('model-not-listed').waitFor();
+  assert.equal(await picker.inputValue(),model,'a missing model must not appear to select another model');
+  assert.match(await picker.locator('option:checked').textContent(),/not listed/);
+  assert.deepEqual((await settings()).modelRouting.chat,saved);
+  await picker.selectOption('custom-text');
+  assert.equal(await local.getByTestId('model-not-listed').count(),0);
+  assert.equal(await picker.inputValue(),'custom-text');
+  await page.keyboard.press('Escape');
+  await dialog().waitFor({state:'hidden'});
+  assert.deepEqual((await settings()).modelRouting.chat,saved);
+  assert.equal(calls.length,before);
+  console.log('PASS 11.13 Catalog changes never substitute the first model, explicit choice and cancel verified');
+}
+
+async function checkProviderRecovery() {
+  const before = calls.length;
+  const original = (await settings()).modelRouting.chat;
+  const target = (await settings()).gateways.find(g => g.id === original.gatewayId);
+  const broken = { ...original, modelId:'retired-model' };
+  await put('/api/routing',{chat:broken});
+  await api('/api/gateways/check-chat',{...broken,baseUrl:target.baseUrl},422);
+  assert.match((await settings()).gateways.find(g => g.id === target.id).lastError,/HTTP 404/);
+  await reload();
+  await open('providers');
+  const local = dialog().locator('[data-gateway="local"]');
+  const picker = local.getByTestId('gateway-chat-model');
+  await local.getByText(/HTTP 404/).waitFor();
+  assert.equal(await picker.inputValue(),broken.modelId,'keep the stored choice visible after failure');
+  await picker.selectOption(original.modelId);
+  assert.equal(await id('check-chat').isDisabled(),true);
+  await save();
+  await open('providers');
+  await local.getByText(/HTTP 404/).waitFor();
+  await id('check-chat').click();
+  await id('gateway-notice').filter({hasText:'Received text'}).waitFor();
+  assert.equal(await local.getByText(/HTTP 404/).count(),0,'successful test must clear the stale error in this open dialog');
+  assert.ok(await id('check-chat').isEnabled(),'status alone must not dirty the draft');
+  assert.equal(await picker.inputValue(),original.modelId);
+  assert.equal(calls.length,before+2,'failed and successful checks must each use one call');
+  assert.deepEqual(calls.at(-1).body.messages,[{role:'user',content:'Reply with only OK.'}]);
+  assert.equal(calls.at(-1).body.tools,undefined);
+  assert.equal((await settings()).gateways.find(g => g.id === target.id).lastError,undefined);
+  await page.keyboard.press('Escape');
+  await dialog().waitFor({state:'hidden'});
+  console.log('PASS 11.14 Failed model, explicit recovery from a cached list and live clearing of stale errors without dirtying the form');
+}
+
+async function checkModeFonts() {
+  const before = calls.length;
+  await open();
+  await desktop('startup').selectOption('last');
+  await id('settings-locale-select').selectOption('zh-CN');
+  await pageTab('desktop');
+  await id('settings-theme').selectOption('system');
+  await desktop('splitPalette').check();
+  await id('edit-light').click();
+  await desktop('chatFontSize').selectOption('16');
+  await desktop('codeSize').selectOption('13');
+  await desktop('contentFont').selectOption('serif');
+  await id('edit-dark').click();
+  assert.equal(await desktop('chatFontSize').inputValue(),'14');
+  await desktop('interfaceFont').selectOption('mono');
+  await desktop('interfaceWeight').selectOption('bold');
+  await desktop('interfaceSize').selectOption('17');
+  await desktop('contentFont').selectOption('sans');
+  await desktop('chatFontSize').selectOption('19');
+  await desktop('codeFont').selectOption('cascadia');
+  await desktop('codeSize').selectOption('20');
+  await id('color-preset').selectOption('sea');
+  assert.equal(await id('font-preview').evaluate(el => getComputedStyle(el).fontSize),'19px');
+  await save();
+  const fonts = (await settings()).desktop;
+  assert.equal(fonts.chatFontSize,14,'shared font must stay unchanged');
+  assert.equal(fonts.lightFonts.chatFontSize,16);
+  assert.equal(fonts.darkFonts.chatFontSize,19);
+  const verify = async dark => {
+    const scheme = dark ? 'dark' : 'light';
+    await page.emulateMedia({colorScheme:scheme});
+    await page.waitForFunction(({scheme,px}) => document.documentElement.dataset.theme === scheme &&
+      getComputedStyle(document.querySelector('[data-testid=message-composer]')).fontSize === px,
+    {scheme,px:dark?'19px':'16px'});
+    const actual = await input().evaluate(el => {
+      const app = getComputedStyle(el.closest('.omni-workbench'));
+      return [app.fontWeight,app.fontSize,app.fontFamily,getComputedStyle(el).fontFamily,
+        app.getPropertyValue('--code-font'),app.getPropertyValue('--code-size')];
+    });
+    assert.deepEqual(actual.slice(0,2),dark?['600','17px']:['400','14px']);
+    assert.match(actual[2],dark?/monospace/:/system-ui/);
+    assert.match(actual[3],dark?/Inter/:/Georgia/);
+    assert.match(actual[4],dark?/Cascadia/:/monospace/);
+    assert.equal(actual[5],dark?'20px':'13px');
+  };
+  await reload();
+  await verify(false);
+  await verify(true);
+  await open('desktop');
+  assert.equal(await id('edit-dark').getAttribute('aria-pressed'),'true');
+  await layout('31-split-fonts');
+  await desktop('splitPalette').uncheck();
+  assert.equal(await desktop('chatFontSize').inputValue(),'14');
+  await save();
+  assert.equal(await input().evaluate(el => getComputedStyle(el).fontSize),'14px');
+  await open('desktop');
+  await desktop('splitPalette').check();
+  assert.equal(await desktop('chatFontSize').inputValue(),'19');
+  await save();
+  await verify(true);
+  await verify(false);
+  assert.equal(calls.length,before,'changing appearance must not send any model requests');
+  console.log('PASS 11.15 Independent light and dark fonts, system switching, shared fallback, persisted overrides and layout');
 }
 
 async function projectAndChat() {
@@ -753,8 +959,11 @@ async function projectAndChat() {
   await desktop('startup').selectOption('new');
   await save();
   const num = daemon.db.listSessions().length;
+  const existing = new Set(daemon.db.listSessions().map(item => item.id));
   await reload();
   await wait(() => daemon.db.listSessions().length === num + 1,'startup new chat');
+  const created = daemon.db.listSessions().find(item => !existing.has(item.id));
+  await page.locator('.chat-sidebar [aria-current=true][data-chat-id="' + created.id + '"]').first().waitFor();
   assert.deepEqual(remote,[]);
   assert.deepEqual(errors,[]);
   console.log('PASS 11.6 All',sections.length,'sections, English and Chinese, 600–1440, startup picker and new chat, no external traffic');
@@ -770,6 +979,12 @@ try {
   assert.equal((await daemon.extensionManager.runCommand('sample')).output,'active');
   await backend();
   const sid = await projectAndChat();
+  await checkChoiceSave();
+  await checkChangedCatalog();
+  await checkProviderRecovery();
+  await checkModeFonts();
+  assert.deepEqual(remote,[]);
+  assert.deepEqual(errors,[]);
   await browser.close();
   browser = undefined;
   await daemon.stop();
@@ -785,6 +1000,8 @@ try {
   assert.ok(chat.pinned_at);
   assert.equal(daemon.db.getSpace(chat.space_id).project_instructions,'请按章节顺序组织读书笔记。');
   assert.equal((await settings()).conversation.executorEffort,'high');
+  assert.equal((await settings()).desktop.darkFonts.codeFont,'cascadia');
+  assert.equal((await settings()).desktop.lightFonts.contentFont,'serif');
   console.log('PASS 11.7 Daemon restart retains project instructions, pinned chats and preferences');
   console.log('Wave 11 verified');
 } catch (err) {

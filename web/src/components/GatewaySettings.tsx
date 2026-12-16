@@ -513,6 +513,13 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         gatewayId: chatGateway.id, baseUrl: chatGateway.baseUrl, modelId: routing.chat.modelId,
       });
       if (!current()) return;
+      // This dialog owns a draft. The background refresh deliberately does not
+      // replace it. Merge only this endpoint's health into both draft and base.
+      const checked = (g: GatewayEndpoint) =>
+        g.id === chatGateway.id && g.baseUrl === chatGateway.baseUrl && g.protocol === chatGateway.protocol
+          ? { ...g, lastError: undefined, latencyMs: result.latencyMs } : g;
+      original.current = { ...original.current, gateways: original.current.gateways.map(checked) };
+      setGateways(prev => prev.map(checked));
       const usage = result.estimatedUsd === null
         ? (locale === 'en' ? 'Usage not reported' : '服务商未返回用量')
         : (result.promptTokens + result.completionTokens) + ' tokens · ≈ $' + result.estimatedUsd.toFixed(6);
@@ -916,6 +923,9 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     // The offline fixture has a dedicated switch and no credentials or TTL.
                     if (gw.baseUrl === PLAYGROUND_BASE_URL && gw.id === 'local-playground') return null;
                     const protocol: GatewayProtocol = gw.protocol ?? 'openai';
+                    const selected = routing.chat.gatewayId === gw.id ? routing.chat.modelId : '';
+                    const chatModels = gw.models?.filter(chatCandidate) ?? [];
+                    const unlisted = selected && !chatModels.includes(selected);
                     return (
                       <div
                         key={gw.id} data-gateway={gw.id}
@@ -1006,23 +1016,33 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                         )}
                         {gw.lastError && (
                           <div className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[11px] text-[var(--status-warn)]">
-                            {gw.lastError}
+                            {locale === 'en' ? 'Previous error: ' : '上次错误：'}{gw.lastError}
+                            {gw.enabled && !!gw.models?.length && (locale === 'en'
+                              ? ' · Showing saved models. Refresh the list or choose another model.' : ' · 下方显示已保存的模型。可以重新获取列表或另选模型。')}
                             {gw.lastError.includes('HTTP 401') && (locale === 'en'
                               ? ' · Server reachable. Check the client API key.' : ' · 已连到服务，请核对客户端密钥。')}
                           </div>
                         )}
 
                         <GatewayCredentials endpoint={gw} onChange={(patch) => handleUpdateEndpoint(idx, patch)} />
-                        {gw.enabled && !gw.lastError && !!gw.models?.length && (
+                        {gw.enabled && !!gw.models?.length && (
                           <label className="flex flex-wrap items-center gap-2 min-w-0 text-[11px] text-[var(--fg-muted)]">
                             {locale === 'en' ? 'Default chat model' : '默认对话模型'}
                             <select data-testid="gateway-chat-model"
                               className="flex-1 min-w-0 max-w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2 py-1.5 bg-[var(--bg-surface)] text-[var(--fg-primary)]"
-                              value={routing.chat.gatewayId === gw.id ? routing.chat.modelId : ''}
+                              value={selected}
                               onChange={(e) => setRouting((prev) => ({ ...prev, chat: { gatewayId: gw.id, modelId: e.target.value } }))}>
                               <option value="" disabled>{locale === 'en' ? 'Choose a chat-capable model' : '选择支持对话的模型'}</option>
-                              {gw.models.filter(chatCandidate).map((model) => <option key={model} value={model}>{model}</option>)}
+                              {unlisted && <option disabled value={selected}>
+                                {selected} · {locale === 'en' ? 'not listed' : '未列出'}
+                              </option>}
+                              {chatModels.map((model) => <option key={model} value={model}>{model}</option>)}
                             </select>
+                            {unlisted && <span data-testid="model-not-listed" role="status"
+                              className="basis-full break-words text-[var(--status-warn)]">
+                              {locale === 'en' ? 'This model is missing from the chat list. Your selection is unchanged. If it no longer works, choose another model and save.'
+                                : '当前模型未出现在对话模型列表中，已保留原选择。如无法调用，请另选模型并保存。'}
+                            </span>}
                           </label>
                         )}
 
