@@ -87,6 +87,12 @@ jobs:
         shell: bash
         run: node scripts/verify-sidecars.mjs --release
 
+      - name: Verify upgrade, adapters and conversation controls against the release daemon
+        shell: bash
+        run: |
+          node scripts/verify-settings-upgrade.mjs
+          node scripts/verify-wave9.mjs --service-only
+
       - name: Verify standalone Linux app and Debian package
         if: runner.os == 'Linux'
         run: npm run verify:standalone

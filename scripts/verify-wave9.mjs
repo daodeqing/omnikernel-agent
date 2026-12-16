@@ -1,0 +1,551 @@
+#!/usr/bin/env node
+// Real front end, daemon, SQLite, approval queue, MCP transport and filesystem.
+// Only synthetic credentials are used. Official API traffic is intercepted before the network.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
+import { createDaemonServer } from '../dist/daemon.mjs';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-w9-'));
+const dataDir = path.join(root, 'data');
+const workspaceDir = path.join(root, 'workspace');
+for (const dir of [dataDir, workspaceDir]) fs.mkdirSync(dir);
+const daemon = createDaemonServer({ port: 0, host: '127.0.0.1', dataDir, workspaceDir });
+const originalFetch = globalThis.fetch;
+const sid = 'default-session';
+const key = randomUUID(), other = randomUUID();
+const model = 'gpt-5.4-mini';
+const gatewayId = 'w9';
+const posted = [], probes = [], rpcCalls = [], responses = [], replies = [];
+const cfg = '/api/settings';
+let base, provider, browser, unpause, page;
+const auth = (req) => req.headers.authorization === 'Bearer ' + key ? 1 :
+  req.headers.authorization === 'Bearer ' + other ? 2 : 0;
+const tool = (name, args) => ({
+  id: 'call_' + randomUUID(), type: 'function', function: { name, arguments: JSON.stringify(args) },
+});
+const json = (res, result, code = 200) => {
+  res.writeHead(code, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(result));
+};
+const fixture = http.createServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const data = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+  if (req.url === '/mcp') {
+    const send = (result) => json(res, { jsonrpc: '2.0', id: data.id ?? 1, result });
+    if (data.method === 'initialize') return send({
+      protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'local-search', version: '1' },
+    });
+    if (data.method === 'tools/list') return send({ tools: [{
+      name: 'find_notes', description: 'Search test notes', inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+    }] });
+    if (data.method === 'tools/call') {
+      rpcCalls.push(data.params);
+      return send({ content: [{ type: 'text', text: JSON.stringify({ results: [
+        { url: 'https://example.org/note', title: 'Unique MCP result', snippet: data.params.arguments.query },
+      ] }) }] });
+    }
+    return send({});
+  }
+  if (req.url?.endsWith('/models')) {
+    probes.push({ path: req.url, credential: auth(req) });
+    if (req.url === '/denied/models') return json(res, { error: 'Echo ' + other }, 401);
+    return json(res, { data: [{ id: model }, { id: 'custom-mini-local' }] });
+  }
+  if (!req.url?.endsWith('/chat/completions')) return json(res, {}, 404);
+  posted.push({ ...data, path: req.url, credential: auth(req) });
+  const next = replies.shift() ?? {};
+  const usage = { prompt_tokens: 120, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 10 } };
+  const answer = { role: 'assistant', content: next.tool ? null : 'Desktop fixture answer ' + posted.length,
+    ...(next.tool ? { tool_calls: [next.tool] } : {}) };
+  if (next.pause) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const send = (delta, finish_reason) => res.write('data: ' + JSON.stringify({
+      model: data.model, choices: [{ delta, finish_reason }], usage,
+    }) + '\n\n');
+    send({ content: 'Waiting on fixture ' }, null);
+    await new Promise((resolve) => { unpause = resolve; });
+    unpause = undefined;
+    send({ content: 'finished' }, 'stop');
+    return res.end('data: [DONE]\n\n');
+  }
+  return json(res, { model: data.model, choices: [{ message: answer, finish_reason: next.finish ?? (next.tool ? 'tool_calls' : 'stop') }],
+    ...(next.noUsage ? {} : { usage }) });
+});
+
+async function until(fn, description, timeout = 12000) {
+  const stop = Date.now() + timeout;
+  do {
+    const result = await fn();
+    if (result) return result;
+    await delay(30);
+  } while (Date.now() < stop);
+  throw new Error('Timed out waiting for ' + description);
+}
+
+async function api(route, body, method = body === undefined ? 'GET' : 'POST', expected = 200, token = daemon.token) {
+  const res = await originalFetch(base + route, {
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, method,
+    body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(14000),
+  });
+  const text = await res.text();
+  assert.ok(!text.includes(key) && !text.includes(other), 'secret appeared in ' + route);
+  assert.equal(res.status, expected, route + ': ' + text.slice(0, 200));
+  return JSON.parse(text);
+}
+const put = (url, body, status = 200) => api(url, body, 'PUT', status);
+const save = (conversation) => put(cfg, { conversation });
+const select = (id, modelId = model) => put('/api/routing', { chat: { gatewayId: id, modelId } });
+const send = (content, session = sid, extra = {}) => api('/api/sessions/' + session + '/send', { content, ...extra });
+const idle = (session = sid) => until(() => !daemon.agentLoop.isRunning(session), 'idle');
+const newChat = async () => (await api('/api/sessions', { permissionMode: 'auto' }, 'POST', 201)).id;
+const pending = (session) => until(() => daemon.safetyGuard.listPending(session)[0], 'single-use approval');
+const decide = (record, decision) => api('/api/approvals/' + record.id + '/decide', { decision });
+const last = () => posted.at(-1);
+const route = (url, secret = key) => ({ id: gatewayId, name: 'Test provider', baseUrl: url, protocol: 'openai',
+  apiKeys: [secret], enabled: true, models: [model] });
+const request = (modelId = model, extra = {}) => daemon.roleRequestService.executeRoleRequest({
+  role: 'chat', gatewayId, modelId, stream: false, messages: [{ role: 'user', content: 'test' }], ...extra,
+});
+
+async function contracts() {
+  const boot = await api('/api/bootstrap');
+  assert.ok(boot.coldStart.totalTokens > 0 && boot.coldStart.totalTokens < 1400);
+  assert.equal(boot.settings.telemetry, false);
+  const defaultPrefs = boot.settings.conversation;
+  await api(cfg, undefined, 'GET', 401, 'invalid');
+  const rejected = await originalFetch(base + cfg, { headers: { Authorization: 'Bearer ' + daemon.token, Origin: 'https://example.org' } });
+  assert.equal(rejected.status, 403);
+  for (const broken of [{ maxOutputTokens: 0 }, { maxOutputTokens: 64.5 }, { compactAtTokens: 99 },
+    { style: 'auto-upgrade' }, { memoryTools: 0 }, { instructions: 'a'.repeat(1501) }, { reasoningEffort: 'infinite' }]) {
+    await put(cfg, { conversation: broken, locale: 'en' }, 400);
+  }
+  assert.deepEqual((await api(cfg)).conversation, defaultPrefs);
+  assert.equal((await api(cfg)).locale, 'zh-CN');
+  await put(cfg, { dailyBudgetUsd: 0.0000001 }, 400);
+  const current = route(provider + '/original');
+  const view = (await put('/api/gateways', { gateways: [current] })).gateways[0];
+  await select(gatewayId);
+  assert.equal(view.savedKeyCount, 1);
+  assert.deepEqual(view.apiKeys, []);
+  const draft = route(provider + '/next', other);
+  const probe = await api('/api/gateways/models', { gateways: [draft] });
+  assert.deepEqual(probe.models, [model, 'custom-mini-local']);
+  assert.deepEqual(probes.pop(), { path: '/next/models', credential: 2 });
+  assert.deepEqual((await api(cfg)).gateways, [view]);
+  const moved = { ...view, baseUrl: provider + '/moved' };
+  await api('/api/gateways/models', { gateways: [moved] }, 'POST', 400);
+  await put(cfg, { gateways: [moved], dailyBudgetUsd: 777 }, 400);
+  assert.notEqual((await api(cfg)).dailyBudgetUsd, 777);
+  assert.equal(probes.length, 0);
+  await api('/api/gateways/models', { gateways: [view] });
+  assert.equal(probes.pop().credential, 1);
+  const fail = await api('/api/gateways/models', { gateways: [route(provider + '/denied', other)] });
+  assert.match(fail.endpoints[0].lastError, /401/);
+  console.log('PASS 9.1  validation, Origin, Bearer, cold start, saved-key binding, isolated draft probes, HTTP errors');
+
+  await put(cfg, { strictBudget: true, dailyBudgetUsd: 0.000001 });
+  await assert.rejects(request(), { code: 'DAILY_BUDGET_EXCEEDED' });
+  await put(cfg, { dailyBudgetUsd: 10 });
+  await assert.rejects(request('custom-mini-local', { strictBudget: false }), { code: 'PRICING_UNKNOWN' });
+  assert.equal(posted.length, 0);
+  await put('/api/pricing', { customPricing: { 'custom-mini-local': { inputUsdPerMillion: 4, outputUsdPerMillion: 10 } } });
+  await save({ maxOutputTokens: 320, reasoningEffort: 'medium' });
+  const priced = await request('custom-mini-local', { maxTokens: 2000 });
+  assert.equal(priced.actualMicroUsd, 680);
+  assert.equal(last().max_tokens, 320);
+  assert.equal(last().reasoning_effort, undefined);
+  const result = await request(model, { temperature: 0.3, maxTokens: 123 });
+  assert.equal(last().max_completion_tokens, 123);
+  assert.equal(last().reasoning_effort, 'medium');
+  assert.equal(last().temperature, undefined);
+  assert.equal(result.actualMicroUsd, 174);
+  assert.equal(result.actualMicroUsd < result.reservedMicroUsd, true);
+  replies.push({ noUsage: true });
+  const uncertain = await request();
+  assert.equal(daemon.db.getTodayMicroUsdSummary().needsReconcileMicroUsd, uncertain.reservedMicroUsd);
+  console.log('PASS 9.2  no requests over budget, no name guessing, real rates and caps, missing usage held');
+
+  await put('/api/gateways', { gateways: [route('https://api.openai.com/v1/responses')] });
+  const responsesId = 'gpt-6-luna';
+  await select(gatewayId, responsesId);
+  const conversation = await newChat();
+  fs.writeFileSync(path.join(workspaceDir, 'note.txt'), 'OFFLINE-CONTENTS');
+  const seenText = [];
+  const unsubscribe = daemon.streamBuffer.subscribe((event) => {
+    if (event.sessionId === conversation && event.type === 'text.delta') seenText.push(event.payload.delta);
+  });
+  globalThis.fetch = async (url, init) => {
+    assert.equal(String(url), 'https://api.openai.com/v1/responses');
+    const body = JSON.parse(init.body);
+    responses.push(body);
+    const turn = responses.length;
+    const usage = { input_tokens: 101, output_tokens: 3, input_tokens_details: { cached_tokens: 1 } };
+    const call = { type: 'function_call', name: 'read_file', arguments: '{"path":"note.txt"}', call_id: 'call_01', status: 'completed' };
+    const output = turn === 1 ? [{ type: 'reasoning', encrypted_content: 'TEST-ENCRYPTED-ITEM', summary: [] }, call]
+      : [{ type: 'message', content: [{ type: 'output_text', text: 'Response done' }] }];
+    const response = { status: 'completed', output, usage, model: responsesId };
+    if (!body.stream) return Response.json(response);
+    const chunks = turn === 1 ? [] : [{ type: 'response.output_text.delta', delta: 'Response done' }];
+    chunks.push({ type: 'response.completed', response });
+    return new Response(chunks.map((event) => 'data: ' + JSON.stringify(event) + '\r\n\r\n').join(''),
+      { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  try {
+    await send('read fixture', conversation);
+    await idle(conversation);
+    assert.equal(responses.length, 2);
+    assert.equal(responses[0].store, false);
+    assert.equal(responses[0].reasoning.effort, 'medium');
+    assert.equal(responses[0].max_output_tokens, 320);
+    assert.ok(responses[0].tools.some((t) => t.name === 'read_file' && t.type === 'function'));
+    assert.deepEqual(responses[1].input.slice(-3).map((v) => v.type), ['reasoning', 'function_call', 'function_call_output']);
+    assert.match(responses[1].input.at(-1).output, /OFFLINE-CONTENTS/);
+    assert.equal(seenText.join(''), 'Response done');
+    assert.doesNotMatch(JSON.stringify(daemon.sessionTree.getAncestryChain(conversation)), /TEST-ENCRYPTED-ITEM/);
+    const single = await request(responsesId);
+    assert.equal(single.response.content, 'Response done');
+    assert.equal(single.response.cachedTokens, 1);
+    assert.doesNotMatch(JSON.stringify(responses.at(-1)), /TEST-ENCRYPTED-ITEM/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    unsubscribe();
+  }
+  console.log('PASS 9.3  Responses SSE + JSON, no storage, streamed deltas, scoped reasoning replay & real read_file');
+  await put('/api/gateways', { gateways: [current] });
+  await select(gatewayId);
+  return defaultPrefs;
+}
+
+async function actions(defaultPrefs) {
+  const chat = await newChat();
+  await save({ ...defaultPrefs, instructions: 'PREFERENCE-SAMPLE', style: 'concise', compactAtTokens: 2048,
+    reviewAgentChanges: true, reasoningEffort: 'low' });
+  await send('begin', chat);
+  await idle(chat);
+  assert.match(last().messages[1].content, /Lead with the answer.*|PREFERENCE-SAMPLE/);
+  assert.match(last().messages[1].content, /PREFERENCE-SAMPLE/);
+  assert.equal(last().messages[1].role, 'user');
+  assert.equal(last().messages.at(-1).content, 'begin');
+  assert.doesNotMatch(JSON.stringify(daemon.sessionTree.getAncestryChain(chat)), /PREFERENCE-SAMPLE/);
+  await send('/btw scoped', chat);
+  assert.doesNotMatch(JSON.stringify(last()), /PREFERENCE-SAMPLE/);
+  assert.equal(last().max_completion_tokens, 1024);
+  const filename = 'review.txt';
+  const file = path.join(workspaceDir, filename);
+  fs.writeFileSync(file, 'before');
+  const write = tool('write_file', { path: filename, content: 'approved change' });
+  for (const [decision, action] of [
+    ['rejected', write], ['approved', write], ['cancel', tool('run_shell', { command: 'echo safe' })],
+  ]) {
+    const prior = fs.readFileSync(file, 'utf8');
+    replies.push({ tool: action });
+    await send('check ' + decision, chat);
+    const entry = await pending(chat);
+    assert.match(entry.risk_reason, /Manual review/);
+    assert.equal(fs.readFileSync(file, 'utf8'), prior);
+    if (decision === 'cancel') await api('/api/sessions/' + chat + '/abort', {});
+    else await decide(entry, decision);
+    await idle(chat);
+    assert.equal(daemon.safetyGuard.listPending(chat).length, 0);
+    assert.equal(fs.readFileSync(file, 'utf8'), decision === 'approved' ? 'approved change' : prior);
+    if (decision === 'approved') assert.ok(daemon.db.getApproval(entry.id).consumed_at);
+  }
+  for (const [name, args] of [['edit_file', { path: filename }], ['run_program', { program: 'node' }]]) {
+    const evaluation = daemon.safetyGuard.evaluate(name, args, 'auto', workspaceDir);
+    assert.equal(evaluation.allowed, false);
+    assert.equal(evaluation.requiresApproval, true);
+  }
+  assert.equal(daemon.safetyGuard.evaluate('write_file', { path: filename }, 'auto', workspaceDir, { unattended: true }).allowed, false);
+  await save({ reviewAgentChanges: false });
+  replies.push({ tool: tool('write_file', { path: filename, content: 'automatic' }) });
+  await send('normal policy', chat);
+  await idle(chat);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'automatic');
+  assert.equal(daemon.safetyGuard.evaluate('write_file', { path: filename }, 'readonly', workspaceDir).allowed, false);
+  replies.push({ tool: tool('write_file', { path: filename, content: 'never' }), finish: 'length' });
+  await send('partial function', chat);
+  await idle(chat);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'automatic');
+  assert.match(daemon.sessionTree.getAncestryChain(chat).at(-1).content, /输出上限|Output limit/);
+  console.log('PASS 9.4  scoped style, no persisted instructions, side question isolation, refuse/approve/cancel, truncation safety');
+
+  const compact = await newChat();
+  for (let i = 0; i < 14; i++) daemon.sessionTree.appendMessage({
+    sessionId: compact, role: i % 2 ? 'assistant' : 'user', content: 'note' + i + ' ' + 'abcd'.repeat(280),
+  });
+  await send('keep latest', compact);
+  await idle(compact);
+  assert.match(JSON.stringify(last().messages), /Compacted Context Summary/);
+  assert.equal(last().messages.at(-1).content, 'keep latest');
+  await save({ compactAtTokens: 76800, instructions: '', style: 'default' });
+  await send('full history', compact);
+  await idle(compact);
+  assert.doesNotMatch(JSON.stringify(last()), /PREFERENCE-SAMPLE|Compacted Context Summary/);
+  assert.equal(last().messages.length, 18);
+  console.log('PASS 9.5  changing context threshold folds earlier messages on the wire without deleting history');
+
+  const mem = await newChat();
+  const space = daemon.db.getSession(mem).space_id;
+  await api('/api/spaces/' + space, { memoryBankMd: 'PRIVATE-MEMORY-NOTE' }, 'PATCH');
+  const names = ['read_space_memory', 'memory_search', 'memory_propose'];
+  for (const name of names) assert.equal(daemon.toolRegistry.activateToolForSession(mem, name), true);
+  replies.push({ tool: tool('read_space_memory', {}) });
+  await send('memory allowed', mem);
+  await idle(mem);
+  assert.match(JSON.stringify(last().messages), /PRIVATE-MEMORY-NOTE/);
+  const hidden = async (opts) => {
+    const before = posted.length;
+    replies.push({ tool: tool('tool_search', { query: 'memory' }) }, { tool: tool('read_space_memory', {}) });
+    await send('no memory this time', mem, opts);
+    await idle(mem);
+    const seq = posted.slice(before);
+    assert.equal(seq.length, 3);
+    for (const req of seq) {
+      assert.ok(!req.tools.some((t) => names.includes(t.function.name)));
+      assert.doesNotMatch(JSON.stringify(req.messages), /PRIVATE-MEMORY-NOTE/);
+    }
+    assert.ok(!JSON.parse(seq[1].messages.at(-1).content).activated.some((t) => names.includes(t.name)));
+    assert.match(seq[2].messages.at(-1).content, /Memory tools disabled/);
+  };
+  await hidden({ memoryDisabled: true });
+  await send('memory back', mem);
+  await idle(mem);
+  assert.ok(last().tools.some((t) => t.function.name === 'read_space_memory'));
+  await save({ memoryTools: false });
+  await hidden({ memoryDisabled: false });
+  await save({ memoryTools: true });
+  replies.push({ pause: true });
+  await send('hold queue', mem);
+  await until(() => unpause, 'first task paused');
+  const queued = await send('with attachment', mem, { mode: 'inject', memoryDisabled: true,
+    attachments: [{ name: 'sample.txt', mimeType: 'text/plain', size: 12, textContent: 'QUEUED-FILE-BODY' }] });
+  assert.equal(queued.mode, 'queue');
+  assert.doesNotMatch(JSON.stringify(await api('/api/sessions/' + mem + '/queue')), /QUEUED-FILE-BODY/);
+  unpause();
+  await until(() => JSON.stringify(last()).includes('QUEUED-FILE-BODY'), 'queued attachment reaches next request');
+  await idle(mem);
+  assert.doesNotMatch(JSON.stringify(last()), /PRIVATE-MEMORY-NOTE/);
+  await save(defaultPrefs);
+  console.log('PASS 9.6  memory discovery, execution, history filtering, turn reset, queued attachments and private queue metadata');
+}
+
+async function desktop(defaultPrefs) {
+  const executablePath = process.env.CHROME_PATH ?? chromium.executablePath();
+  browser = await chromium.launch({ executablePath, headless: true, args: ['--disable-dev-shm-usage', '--disable-gpu'] });
+  page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(10000);
+  const errors = [], external = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  page.on('request', (req) => {
+    if (/^https?:/.test(req.url()) && !req.url().startsWith(base + '/')) external.push(new URL(req.url()).origin);
+  });
+  const input = page.getByTestId('message-composer');
+  const dialog = page.locator('[role=dialog]').filter({ has: page.locator('[data-settings-tab]') });
+  const open = async () => {
+    await page.getByTestId('open-settings').click();
+    await dialog.locator('[data-settings-panel=providers]').waitFor();
+  };
+  const tab = async (id) => {
+    await dialog.locator('[data-settings-tab=' + id + ']').click();
+    await dialog.locator('[data-settings-panel=' + id + ']').waitFor();
+  };
+  const submit = async () => {
+    await dialog.locator('button[type=submit]').click();
+    await dialog.waitFor({ state: 'hidden' });
+  };
+  const cancel = async () => {
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  };
+  const refresh = async () => {
+    await page.reload({ waitUntil: 'networkidle' });
+    await input.waitFor();
+  };
+  const pref = (key) => dialog.locator('[data-pref=' + key + ']');
+  const screenshot = async (name) => {
+    if (!process.env.OMNIKERNEL_WAVE9_SCREENSHOT_DIR) return;
+    const dir = process.env.OMNIKERNEL_WAVE9_SCREENSHOT_DIR;
+    fs.mkdirSync(dir, { recursive: true });
+    await page.screenshot({ path: path.join(dir, name + '.png') });
+  };
+  const layout = async (width) => {
+    await page.setViewportSize({ width, height: width <= 959 ? 760 : 900 });
+    await page.evaluate(() => new Promise((finish) => requestAnimationFrame(() => requestAnimationFrame(finish))));
+    const failures = await page.evaluate(() => {
+      const nodes = [document.documentElement, document.body, ...document.querySelectorAll('[role=dialog], [data-settings-panel], [role=dialog] [role=tablist], fieldset, [data-gateway]')];
+      return nodes.filter((node) => node.scrollWidth > node.clientWidth)
+        .map((node) => node.tagName + ' ' + (node.scrollWidth - node.clientWidth));
+    });
+    assert.deepEqual(failures, [], 'overflow at ' + width + ': ' + failures);
+  };
+  await page.goto(base + '/?token=' + encodeURIComponent(daemon.token), { waitUntil: 'networkidle' });
+  await input.waitFor();
+  await open();
+  const url = dialog.getByTestId('gateway-url');
+  const password = dialog.getByTestId('gateway-key').first();
+  assert.equal(await password.inputValue(), '');
+  assert.equal(await password.getAttribute('type'), 'password');
+  await url.fill(provider + '/draft');
+  await password.fill(other);
+  await dialog.getByTestId('probe-drafts').click();
+  await dialog.getByTestId('gateway-chat-model').waitFor();
+  assert.deepEqual(probes.at(-1), { path: '/draft/models', credential: 2 });
+  assert.equal(await password.inputValue(), other);
+  assert.equal((await api(cfg)).gateways[0].baseUrl, provider + '/original');
+  await cancel();
+  await open();
+  assert.equal(await url.inputValue(), provider + '/original');
+  assert.equal(await password.inputValue(), '');
+  await url.fill(provider + '/final');
+  await password.fill(other);
+  await dialog.getByTestId('probe-drafts').click();
+  await dialog.getByTestId('gateway-chat-model').selectOption(model);
+  await tab('conversation');
+  await pref('style').selectOption('stepByStep');
+  await pref('instructions').fill('ALWAYS-W9');
+  await pref('reasoningEffort').selectOption('high');
+  await pref('maxOutputTokens').fill('256');
+  await pref('compactAtTokens').fill('4000');
+  await pref('busySendMode').selectOption('queue');
+  await pref('reviewAgentChanges').check();
+  await pref('memoryTools').uncheck();
+  for (const width of [1440, 1280, 1024, 960, 959, 768, 720, 719, 640, 600]) {
+    await layout(width);
+    if ([1440, 600].includes(width)) await screenshot('conversation-' + width);
+  }
+  await tab('safety');
+  await dialog.getByTestId('settings-budget').fill('0');
+  await submit();
+  await refresh();
+  assert.equal((await api(cfg)).dailyBudgetUsd, 0);
+  await open();
+  assert.equal(await url.inputValue(), provider + '/final');
+  assert.equal(await password.inputValue(), '');
+  for (const id of ['providers', 'routing', 'integrations', 'capabilities', 'safety', 'diagnostics', 'conversation']) {
+    await tab(id);
+    await layout(600);
+  }
+  assert.equal(await pref('instructions').inputValue(), 'ALWAYS-W9');
+  assert.equal(await pref('compactAtTokens').inputValue(), '4000');
+  assert.equal(await pref('reviewAgentChanges').isChecked(), true);
+  assert.equal(await pref('memoryTools').isChecked(), false);
+  await cancel();
+  const cache = await page.evaluate(() => new Promise((resolve, reject) => {
+    const req = indexedDB.open('omnikernel-cache-v1');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const get = req.result.transaction('bootstrap').objectStore('bootstrap').get('latest');
+      get.onsuccess = () => { resolve(JSON.stringify(get.result)); req.result.close(); };
+      get.onerror = () => reject(get.error);
+    };
+  }));
+  assert.ok(cache && !cache.includes(other) && !cache.includes(key) && !cache.includes('ALWAYS-W9'));
+  const type = async (value, keystroke = 'Enter') => { await input.fill(value); await input.press(keystroke); };
+  const before = posted.length;
+  replies.push({ pause: true });
+  await type('desktop turn');
+  await until(() => unpause, 'desktop first stream');
+  assert.equal(last().credential, 2);
+  assert.equal(last().path, '/final/chat/completions');
+  assert.equal(last().max_completion_tokens, 256);
+  assert.equal(last().reasoning_effort, 'high');
+  assert.match(last().messages[1].content, /ordered steps/);
+  assert.match(last().messages[1].content, /ALWAYS-W9/);
+  await until(async () => (await input.getAttribute('placeholder'))?.includes('排到下一轮'), 'running queue preference');
+  await type('queued through enter');
+  await until(() => daemon.agentLoop.getQueueState(sid).queued.length === 1, 'real pending queue');
+  await type('immediate steer', 'Alt+Enter');
+  await until(() => daemon.agentLoop.getQueueState(sid).steeringCount === 1, 'alternate steer');
+  assert.equal(posted.length, before + 1);
+  unpause();
+  await until(() => posted.length >= before + 3, 'steering then queued dispatch');
+  await idle();
+  assert.equal(posted[before + 1].messages.at(-1).content, 'immediate steer');
+  assert.equal(posted[before + 2].messages.at(-1).content, 'queued through enter');
+  await open();
+  await tab('conversation');
+  await dialog.getByTestId('reset-conversation').click();
+  await tab('safety');
+  await dialog.getByTestId('settings-budget').fill('2.50');
+  await submit();
+  assert.deepEqual((await api(cfg)).conversation, defaultPrefs);
+  await refresh();
+  await type('reset test');
+  await until(() => last().messages.at(-1).content === 'reset test', 'reset applied to wire');
+  assert.equal(last().max_completion_tokens, 4096);
+  assert.equal(last().reasoning_effort, undefined);
+  assert.doesNotMatch(JSON.stringify(last()), /ALWAYS-W9/);
+  await idle();
+  console.log('PASS 9.7  Chromium save/reload/reset, key replacement and cancellation, IndexedDB, queue and Alt+Enter, 600–1440px');
+
+  const mcp = await api('/api/mcp/servers', { name: 'Desktop search', transport: 'http', url: provider + '/mcp' }, 'POST', 201);
+  const mcpId = mcp.server?.id || mcp.id;
+  await api('/api/mcp/servers/' + mcpId + '/connect', {});
+  await layout(1440);
+  await open();
+  await tab('capabilities');
+  await dialog.getByTestId('settings-web-search-mode').selectOption('mcp');
+  await dialog.getByTestId('settings-search-mcp-server').fill(mcpId);
+  await dialog.getByTestId('settings-search-mcp-tool').fill('find_notes');
+  await submit();
+  const found = await api('/api/research/search', { query: 'a desktop question' });
+  assert.equal(found.results[0].title, 'Unique MCP result');
+  assert.equal(rpcCalls[0].name, 'find_notes');
+  assert.equal(rpcCalls[0].arguments.query, 'a desktop question');
+  // Simulate a partial outage on refresh. Saving other settings must not erase this group.
+  const searchConfig = '**/api/research/search-config';
+  let overwritten = 0;
+  await page.route(searchConfig, async (req) => {
+    if (req.request().method() !== 'GET') overwritten++;
+    await req.fulfill({ status: 503, json: { error: 'Temporary test outage' } });
+  });
+  await open();
+  await tab('capabilities');
+  await dialog.getByRole('alert').filter({ hasText: 'search' }).waitFor();
+  assert.equal(await dialog.getByTestId('settings-web-search-mode').isDisabled(), true);
+  await tab('conversation');
+  await pref('style').selectOption('technical');
+  await submit();
+  await page.unroute(searchConfig);
+  assert.equal(overwritten, 0);
+  assert.equal((await api('/api/research/search-config')).config.mcpToolName, 'find_notes');
+  assert.equal((await api(cfg)).conversation.style, 'technical');
+  await open();
+  await tab('capabilities');
+  await dialog.getByTestId('settings-search-mcp-tool').waitFor();
+  assert.equal(await dialog.getByTestId('settings-search-mcp-tool').inputValue(), 'find_notes');
+  await cancel();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  console.log('PASS 9.8  saved MCP name reached real HTTP tools/call, partial settings outage preserved source, no external UI traffic');
+}
+
+try {
+  await new Promise((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+  provider = 'http://127.0.0.1:' + fixture.address().port;
+  const { port } = await daemon.start();
+  base = 'http://127.0.0.1:' + port;
+  const defaults = await contracts();
+  await actions(defaults);
+  if (!process.argv.includes('--service-only')) await desktop(defaults);
+  console.log('Wave 9 verified');
+} catch (err) {
+  console.error('WAVE 9 FAILED', err);
+  if (page) console.error('Visible alerts', await page.locator('[role=alert]').allTextContents().catch(() => []));
+  process.exitCode = 1;
+} finally {
+  globalThis.fetch = originalFetch;
+  unpause?.();
+  await browser?.close();
+  await daemon.stop();
+  fixture.closeAllConnections();
+  fixture.close();
+  await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 });
+}

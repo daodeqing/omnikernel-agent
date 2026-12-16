@@ -688,6 +688,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     <button
                       type="button"
                       disabled={probing}
+                      data-testid="probe-drafts"
                       onClick={handleProbe}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
                     >

@@ -116,6 +116,10 @@ try {
   await input.waitFor();
   assert.ok(await page.evaluate(() => window.__OMNIKERNEL_DAEMON__?.managedByTauri === true));
   await page.getByTestId('open-settings').click();
+  await page.locator('[data-settings-tab=conversation]').click();
+  await page.locator('[data-pref=instructions]').fill('WEBVIEW-INSTRUCTIONS');
+  await page.locator('[data-pref=style]').selectOption('concise');
+  await page.locator('[data-pref=maxOutputTokens]').fill('256');
   await page.locator('[data-settings-tab=safety]').click();
   await page.getByTestId('settings-modified-enter').check();
   await page.locator('[role=dialog] button[type=submit]').click();
@@ -130,6 +134,11 @@ try {
   await input.press('Control+Enter');
   await page.locator('[data-branch-message]').filter({ hasText: 'Desktop reply' }).first().waitFor();
   assert.equal(requests[0].messages.at(-1).content, 'portable-question');
+  assert.match(requests[0].messages[1].content, /WEBVIEW-INSTRUCTIONS/);
+  assert.match(requests[0].messages[1].content, /Lead with the answer/);
+  assert.equal(requests[0].max_tokens, 256);
+  assert.ok(boot.settings.gateways.every((gateway) => gateway.apiKeys.length === 0));
+  console.log('PASS packaged WebView2: redacted gateway list, persisted instructions, style and output cap on real request');
   await page.keyboard.press('Control+f');
   const query = page.getByTestId('conversation-search').locator('input');
   await query.fill('portable-question');
@@ -141,6 +150,7 @@ try {
   assert.equal(requests.length, 2);
   assert.equal(requests[1].messages.at(-1).content, 'portable-side');
   assert.equal(requests[1].tools?.length ?? 0, 0);
+  assert.doesNotMatch(JSON.stringify(requests[1]), /WEBVIEW-INSTRUCTIONS/);
   assert.equal(await page.locator('[data-branch-message]').filter({ hasText: 'Portable aside' }).count(), 0);
   console.log('PASS actual Windows WebView2: saved key binding, real send, find, /btw isolated from the main branch');
 } finally {

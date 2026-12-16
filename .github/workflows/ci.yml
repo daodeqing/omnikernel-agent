@@ -119,14 +119,24 @@ jobs:
         shell: bash
         run: node scripts/verify-phase3.mjs
 
-      - name: Run Wave 1–8 end-to-end regressions
+      - name: Run Wave 1–9 end-to-end regressions
         env:
+          OMNIKERNEL_WAVE9_SCREENSHOT_DIR: ${{ runner.temp }}/wave9-ui
           OMNIKERNEL_WAVE8_SCREENSHOT_DIR: ${{ runner.temp }}/wave8-ui
         run: ${{ matrix.os == 'windows-latest' && 'npm.cmd' || 'npm' }} run verify:waves
 
       - name: Verify real Chromium UI
         shell: bash
         run: npm run verify:ui
+
+      - name: Upload desktop settings screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wave9-ui-${{ matrix.os }}
+          path: ${{ runner.temp }}/wave9-ui/*.png
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload Wave 8 fixture screenshots
         if: always()
