@@ -2,7 +2,7 @@
 // Run the exact bundled daemon under the bundled runtime from a fresh directory
 // with no checkout, system Node dependency, application state or browser profile.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -93,6 +93,9 @@ try {
       await call('genes/controlled_browser', { enabled: true }, 'PATCH');
       const capabilities = await call('browser/capabilities');
       assert.ok(capabilities.available && capabilities.driverAvailable, 'Chrome executable or packaged driver missing');
+      if (process.env.OMNIKERNEL_CHROME_PATH?.trim()) {
+        assert.equal(capabilities.browserBinary, process.env.OMNIKERNEL_CHROME_PATH.trim());
+      }
       const { session } = await call('browser/sessions', { url: 'http://127.0.0.1:' + page.address().port });
       const prefix = 'browser/sessions/' + session.browserSessionId;
       assert.ok(session.isolatedContext && !session.daemonTokenExposed);
@@ -112,9 +115,15 @@ try {
   `;
   const env = { ...process.env, OMNIKERNEL_WEB_DIST_DIR: path.join(app, 'web-dist') };
   for (const key of ['OMNIKERNEL_PTY_HELPER_BIN', 'OMNIKERNEL_DAEMON_TOKEN', 'OMNIKERNEL_DEFAULT_API_KEY']) delete env[key];
-  execFileSync(path.join(app, 'omnikernel-node' + ext), ['--input-type=module', '-e', probe], {
-    cwd: app, windowsHide: true, env, timeout: 60000, stdio: 'inherit',
+  // The child already prints its assertion. Propagate its status directly:
+  // rethrowing execFileSync would print the entire inline program a second time.
+  const result = spawnSync(path.join(app, 'omnikernel-node' + ext), ['--input-type=module', '-e', probe], {
+    cwd: app, windowsHide: true, env, timeout: 60000, stdio: ['ignore', 'inherit', 'inherit'],
   });
+  if (result.error || result.status !== 0) {
+    console.error('Isolated desktop check failed:', result.error?.code ?? result.signal ?? result.status);
+    process.exitCode = result.status || 1;
+  }
 } finally {
   if (!process.env.OMNIKERNEL_KEEP_TEST_OUTPUT) fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 });
 }

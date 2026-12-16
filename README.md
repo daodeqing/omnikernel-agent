@@ -76,6 +76,9 @@ npm ci && npm --prefix web ci
 npm run typecheck
 npm run build
 # Desktop sidecars require stable Rust. Set CHROME_PATH to a Chromium executable.
+# For /browser, OMNIKERNEL_CHROME_PATH selects a sandbox-capable installation.
+# On Ubuntu, use the system Chrome when the Playwright build cannot start.
+# export OMNIKERNEL_CHROME_PATH=/opt/google/chrome/chrome
 npm run prepare:sidecar
 node scripts/verify-sidecars.mjs
 node scripts/verify-settings-upgrade.mjs

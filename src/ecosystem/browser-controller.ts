@@ -136,6 +136,10 @@ function findChromiumExecutable(): string | null {
   if (process.env.OMNIKERNEL_DISABLE_BROWSER === '1') {
     return null;
   }
+  // The test runner may use a different browser from the sandboxed session.
+  // Prefer an explicitly selected desktop installation, then the usual paths.
+  const configured = process.env.OMNIKERNEL_CHROME_PATH?.trim();
+  if (configured) return fs.existsSync(configured) ? configured : null;
   const envPath = process.env.CHROME_PATH?.trim() || process.env.CHROMIUM_PATH?.trim();
   if (envPath && fs.existsSync(envPath)) {
     return envPath;
