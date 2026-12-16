@@ -191,9 +191,17 @@ function cleanError(message: string, keys: string[]): string {
   return result.replace(/\bsk-[a-z0-9_-]+/gi, '[redacted]').slice(0, 240);
 }
 
+// A broken provider may echo its Authorization header in a successful /models
+// response. Filter before persisting, displaying, or auto-selecting an ID.
+function safeModelId(id: unknown, keys: string[]): id is string {
+  return typeof id === 'string' && id.trim().length > 0 &&
+    !keys.some(key => key && (id === key || (key.length >= 12 && id.includes(key))));
+}
+
 export function publicGateways(gateways: GatewayEndpoint[]): GatewayEndpoint[] {
   return gateways.map((ep) => ({
     ...ep, apiKeys: [], savedKeyCount: ep.apiKeys.length,
+    ...(ep.models ? { models: ep.models.filter(id => safeModelId(id, ep.apiKeys)) } : {}),
     ...(ep.lastError ? { lastError: cleanError(ep.lastError, ep.apiKeys) } : {}),
   }));
 }
@@ -262,7 +270,7 @@ export class GatewayPool {
       ...ep,
       baseUrl: normalizeBaseUrl(ep.baseUrl),
       apiKeys: Array.isArray(ep.apiKeys) ? [...ep.apiKeys] : [],
-      models: Array.isArray(ep.models) ? [...ep.models] : [],
+      models: Array.isArray(ep.models) ? ep.models.filter(id => safeModelId(id, ep.apiKeys ?? [])) : [],
     }));
   }
 
@@ -413,7 +421,7 @@ export class GatewayPool {
 
             const modelIds = rawList
               .map((item) => (typeof item === 'string' ? item : item?.id))
-              .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+              .filter((id): id is string => safeModelId(id, keys));
 
             for (const modelId of modelIds) {
               const dedupeKey = `${ep.id}::${modelId}`;

@@ -66,6 +66,7 @@ const fixture = http.createServer(async (req, res) => {
   }
   if (req.url?.endsWith('/models')) {
     probes.push({ path: req.url, credential: auth(req) });
+    if (req.url === '/echo/models') return json(res, { data: [{ id: model }, { id: 'echo: ' + other }] });
     if (req.url === '/denied/models') return json(res, { error: 'Echo ' + other }, 401);
     return json(res, { data: [{ id: model }, { id: 'custom-mini-local' }] });
   }
@@ -149,7 +150,7 @@ async function contracts() {
   const rejected = await originalFetch(base + cfg, { headers: { Authorization: 'Bearer ' + daemon.token, Origin: 'https://example.org' } });
   assert.equal(rejected.status, 403);
   for (const broken of [{ maxOutputTokens: 0 }, { maxOutputTokens: 64.5 }, { compactAtTokens: 99 },
-    { style: 'auto-upgrade' }, { memoryTools: 0 }, { instructions: 'a'.repeat(1501) }, { reasoningEffort: 'infinite' }]) {
+    { style: 'auto-upgrade' }, { instructionsEnabled: 'yes' }, { memoryTools: 0 }, { instructions: 'a'.repeat(1501) }, { reasoningEffort: 'infinite' }]) {
     await put(cfg, { conversation: broken, locale: 'en' }, 400);
   }
   assert.deepEqual((await api(cfg)).conversation, defaultPrefs);
@@ -174,6 +175,10 @@ async function contracts() {
   assert.equal(probes.pop().credential, 1);
   const fail = await api('/api/gateways/models', { gateways: [route(provider + '/denied', other)] });
   assert.match(fail.endpoints[0].lastError, /401/);
+  const echo = await api('/api/gateways/models', { gateways: [route(provider + '/echo', other)] });
+  assert.deepEqual(echo.models, [model]);
+  assert.deepEqual(echo.endpoints[0].models, [model]);
+  assert.equal(probes.pop().path, '/echo/models');
   console.log('PASS 9.1  validation, Origin, Bearer, cold start, saved-key binding, isolated draft probes, HTTP errors');
 
   await put(cfg, { strictBudget: true, dailyBudgetUsd: 0.000001 });
@@ -1417,6 +1422,54 @@ process.stdout.write('Offline WAV verified');
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
   console.log('PASS 9.25  folded code, copy success and rejection, reveal search hit, width range, reload and reset');
+
+  await open();
+  await tab('conversation');
+  await pref('style').selectOption('technical');
+  await pref('instructions').fill('PRESERVED-INSTRUCTION');
+  await pref('instructionsEnabled').uncheck();
+  await submit();
+  await refresh();
+  const paused = (await api(cfg)).conversation;
+  assert.equal(paused.instructions, 'PRESERVED-INSTRUCTION');
+  assert.equal(paused.instructionsEnabled, false);
+  const instructionTurn = async (label) => {
+    await type(label);
+    await until(() => last().messages.at(-1).content === label, label);
+    await idle();
+    return JSON.stringify(last().messages);
+  };
+  const without = await instructionTurn('personalization off');
+  assert.match(without, /precise technical terminology/);
+  assert.doesNotMatch(without, /PRESERVED-INSTRUCTION/);
+  await open();
+  await choose('暂停指令', '[data-pref=instructionsEnabled]');
+  assert.equal(await pref('instructions').inputValue(), 'PRESERVED-INSTRUCTION');
+  await pref('instructionsEnabled').check();
+  await submit();
+  assert.match(await instructionTurn('personalization on'), /PRESERVED-INSTRUCTION/);
+  await open();
+  await tab('desktop');
+  await desktopPref('broadcast').check();
+  await submit();
+  await demoInput.fill('private instructions excluded');
+  await demoInput.press('Enter');
+  await until(() => last().messages.at(-1).content === 'private instructions excluded', 'broadcast personalization');
+  await idle();
+  assert.doesNotMatch(JSON.stringify(last().messages), /PRESERVED-INSTRUCTION/);
+  assert.equal((await api(cfg)).conversation.instructionsEnabled, true);
+  await page.getByTestId('broadcast-exit').click();
+  await page.getByTestId('broadcast-confirm').click();
+  await input.waitFor();
+  assert.match(await instructionTurn('after broadcast'), /PRESERVED-INSTRUCTION/);
+  await open();
+  await tab('conversation');
+  await dialog.getByTestId('reset-conversation').click();
+  await submit();
+  assert.deepEqual((await api(cfg)).conversation, defaultPrefs);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  console.log('PASS 9.26  personal instructions paused and resumed, style retained, omitted throughout broadcast');
 }
 
 try {

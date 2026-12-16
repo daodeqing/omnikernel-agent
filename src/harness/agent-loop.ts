@@ -614,6 +614,8 @@ export class AgentLoop {
 
     try {
       const shouldRedact = this.resolvePiiRedaction(input.piiRedaction);
+      // An exit from the shield must not inject personal text midway through that turn.
+      let broadcasting = this.db.getSetting<Partial<AppSettings>>('settings', {}).desktop?.broadcast === true;
       const routing = this.orchestrator.getModelRouting();
       const attachments = Array.isArray(input.attachments) ? input.attachments : [];
       const imageParts: ChatContentPart[] = attachments
@@ -793,7 +795,8 @@ export class AgentLoop {
 
         const activeLocale: AppLocale = savedSettings.locale === 'en' ? 'en' : 'zh-CN';
         const compacted = compactChatMessages(messages, { maxContextTokens: prefs.compactAtTokens, thresholdRatio: 1 });
-        const guidance = conversationGuidance(prefs);
+        broadcasting ||= savedSettings.desktop?.broadcast === true;
+        const guidance = conversationGuidance(prefs, broadcasting);
         if (guidance && (!input.actorId || input.actorId === 'local-master')) {
           // User preferences are user context, not kernel policy or a persistent message.
           compacted.messages.splice(1, 0, {

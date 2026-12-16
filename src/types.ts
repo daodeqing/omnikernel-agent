@@ -656,6 +656,7 @@ export interface AttachmentInput {
 export interface ConversationPreferences {
   style: 'default' | 'concise' | 'stepByStep' | 'technical';
   instructions: string;
+  instructionsEnabled: boolean;
   reasoningEffort: 'default' | 'low' | 'medium' | 'high';
   maxOutputTokens: number;
   compactAtTokens: number;

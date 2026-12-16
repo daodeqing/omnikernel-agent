@@ -334,7 +334,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     locale === 'en'
       ? [
           '### Available Commands',
-          '- `/btw <question>` — Ask in a temporary panel. Billed normally. No tools or chat history.',
+          '- `/desktop` — Broadcast mode, privacy, reading and alerts',
+          '- `/settings` · `/model` · `/permissions` — Open settings, routing or permission defaults',
+          '- `/effort [low|medium|high|default]` — Open or change reasoning effort',
+          '- `/btw <question>` — Billed side question, no tools or history write. Recent branch text is shared by default.',
           '- `/skill:name [request]` — Use a trusted skill for this turn only.',
           '- `Ctrl/⌘+F` — Search this branch or browse your questions.',
           '- `/honest [on|off|status|<question>]` — Strict honesty mode (alias `/strict`): surface blockers/missing facts upfront without fabrication',
@@ -347,7 +350,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
         ].join('\n')
       : [
           '### 可用快捷命令',
-          '- `/btw <问题>` — 临时侧问，正常计费，不用工具，不写入对话。',
+          '- `/desktop` — 主播模式、隐私、阅读和提醒',
+          '- `/settings`、`/model`、`/permissions` — 打开设置、模型分工或默认权限',
+          '- `/effort [low|medium|high|default]` — 查看或更改推理强度',
+          '- `/btw <问题>` — 临时侧问，默认引用当前分支近期文字，可在设置中关闭。正常计费，不用工具，不写入对话。',
           '- `/skill:名称 [请求]` — 仅本轮使用已信任的技能。',
           '- `Ctrl/⌘+F` — 搜索本分支，留空浏览历史提问。',
           '- `/honest [on|off|status|<问题>]` — 严格求真模式（别名 `/strict`）：遇做不到或查不到立即在顶部反馈阻塞与缺失项',

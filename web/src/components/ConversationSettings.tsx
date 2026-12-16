@@ -44,7 +44,7 @@ export function ConversationSettings({ prefs, model, onChange, blockKeyPaste }: 
       </label>
     );
   };
-  const toggle = (key: 'memoryTools' | 'reviewAgentChanges' | 'sideQuestionContext', title: string, help: string) => (
+  const toggle = (key: 'instructionsEnabled' | 'memoryTools' | 'reviewAgentChanges' | 'sideQuestionContext', title: string, help: string) => (
     <label className="flex gap-2.5 items-start cursor-pointer">
       <input type="checkbox" className="mt-0.5 accent-[var(--accent)]" data-pref={key} checked={prefs[key]}
         onChange={(e) => update({ [key]: e.target.checked })} />
@@ -80,10 +80,12 @@ export function ConversationSettings({ prefs, model, onChange, blockKeyPaste }: 
             onChange={(e) => { keyPaste.clear(); update({ instructions: e.target.value }); }} />
           {keyPaste.notice && <span role="alert" data-testid="key-paste-warning" className="block text-[var(--status-warn)]">{keyPaste.notice}</span>}
           <span className={hint}>{txt(
-            '风格和指令随桌面主对话发送给当前模型。不要填入密码或密钥。临时侧问与自动任务不附带这些文字。',
-            'Style and instructions go to your model in desktop chats. Omit secrets. Side questions and automation exclude this text.',
+            '不要填入密码或密钥。主播模式、临时侧问和自动任务不附带个人指令。',
+            'Omit secrets. Personal instructions are excluded from broadcasts, side questions and automation.',
           )}</span>
         </label>
+        {toggle('instructionsEnabled', txt('在桌面主对话中使用自定义指令', 'Use custom instructions in desktop chats'),
+          txt('关闭后保留文字，后续请求不再附带。回答风格仍单独生效。', 'Turn off to keep the text without sending it. Response style still applies.'))}
       </div>
       <div className={group + ' grid grid-cols-1 min-[720px]:grid-cols-3 gap-3 space-y-0'}>
         {choice('reasoningEffort', txt('推理强度', 'Reasoning effort'), {

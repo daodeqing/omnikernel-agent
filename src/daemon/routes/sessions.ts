@@ -826,8 +826,8 @@ export async function handleSessionRoutes(
             activeLocale === 'en'
               ? [
                   '### Available Commands',
-                  '- Desktop settings: `/settings`, `/model`, `/permissions`, `/effort [low|medium|high|default]`',
-                  '- `/btw <question>` — Temporary text answer, billed normally, no tools or chat history',
+                  '- Desktop settings · `/settings`, `/desktop`, `/model`, `/permissions`, `/effort [low|medium|high|default]`',
+                  '- `/btw <question>` — Billed side question, no tools or history write. Recent branch text is shared by default.',
                   '- `/skill:name [request]` — Use a trusted skill for this turn only',
                   '- `/honest [on|off|status|<question>]` — Strict honesty mode (alias `/strict`): surface blockers/missing facts upfront without fabrication',
                   '- `/plan <goal>` — Generate a reviewable step-by-step plan',
@@ -839,8 +839,8 @@ export async function handleSessionRoutes(
                 ].join('\n')
               : [
                   '### 可用快捷命令',
-                  '- 桌面设置可用 `/settings`、`/model`、`/permissions`、`/effort [low|medium|high|default]`',
-                  '- `/btw <问题>` — 临时侧问，正常计费，不用工具，不写入对话',
+                  '- 桌面设置可用 `/settings`、`/desktop`、`/model`、`/permissions`、`/effort [low|medium|high|default]`',
+                  '- `/btw <问题>` — 临时侧问，默认引用当前分支近期文字，可在设置中关闭。正常计费，不用工具，不写入对话',
                   '- `/skill:名称 [请求]` — 仅本轮使用已信任的技能',
                   '- `/honest [on|off|status|<问题>]` — 严格求真模式（别名 `/strict`）：遇做不到或查不到立即在顶部反馈阻塞与缺失项',
                   '- `/plan <目标>` — 生成可批注的分步实施计划',

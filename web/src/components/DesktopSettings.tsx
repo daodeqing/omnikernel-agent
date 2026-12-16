@@ -52,8 +52,8 @@ export function DesktopSettings({ value, onChange }: Props) {
           '仅显示当前对话的文字。隐藏旧消息、侧栏、费用、终端、文件和通知。常见密钥、邮箱和 IP 会替换成占位符，粘贴后可先检查再发送。',
           'Shows text from the current chat only. Hides earlier turns, sidebars, costs, terminals, files and notices. Review the masked text before sending.'
         )}</p>
-        <p className={note}>{l('可能漏掉敏感内容。仅保护本窗口，仍使用当前会话的历史和工具权限。退出需要确认。',
-          'Detection is imperfect. Only this window is protected. Existing chat context and tool permissions still apply. Exiting requires confirmation.')}</p>
+        <p className={note}>{l('可能漏掉敏感内容。仅保护本窗口，仍使用当前会话的历史和工具权限。演示期间不附带自定义指令。退出需要确认。',
+          'Detection is imperfect. Only this window is protected. Existing chat context and tool permissions still apply. Personal instructions are omitted. Exiting requires confirmation.')}</p>
       </div>
       <div className={section}>
         {option('blockKeyPaste', l('阻止向普通对话和自定义指令粘贴密钥', 'Block credential pastes in chat and custom instructions'))}

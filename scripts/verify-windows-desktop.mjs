@@ -185,6 +185,7 @@ try {
   assert.equal(requests.length, 4);
   assert.match(requests[3].messages.at(-1).content, /^Share .*•••/);
   assert.doesNotMatch(requests[3].messages.at(-1).content, /demo@|203\.0\.113/);
+  assert.doesNotMatch(JSON.stringify(requests[3].messages), /WEBVIEW-INSTRUCTIONS/);
   await page.getByTestId('broadcast-exit').click();
   await page.getByTestId('broadcast-confirm').click();
   await input.waitFor();

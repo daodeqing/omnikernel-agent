@@ -19,17 +19,24 @@ export function ChatViewport({ children, count, live, searching, waitingForRetry
   const feed = useRef<HTMLDivElement>(null);
   const entered = useRef(false);
   const following = useRef(true);
+  const previousTop = useRef(0);
   const [away, setAway] = useState(false);
-  const update = () => {
+  const update = (scrolled = false) => {
     const node = feed.current;
     if (!node) return;
-    following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
-    setAway(!following.current);
+    const nearEnd = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+    // A taller reply or a shrinking viewport isn't a manual scroll. In particular,
+    // the previous scroll event can arrive after the next streaming chunk.
+    if (nearEnd) following.current = true;
+    else if (!followReplies || searching || (scrolled && node.scrollTop < previousTop.current)) following.current = false;
+    previousTop.current = node.scrollTop;
+    setAway(!nearEnd);
   };
   const jump = () => {
     const node = feed.current;
     if (!node) return;
     node.scrollTop = node.scrollHeight;
+    previousTop.current = node.scrollTop;
     following.current = true;
     setAway(false);
   };
@@ -47,17 +54,20 @@ export function ChatViewport({ children, count, live, searching, waitingForRetry
   useLayoutEffect(() => {
     const node = feed.current;
     if (!node) return;
-    const resize = new ResizeObserver(update);
+    const resize = new ResizeObserver(() => {
+      if (followReplies && following.current && !searching) jump();
+      else update();
+    });
     resize.observe(node);
     // A disclosure or a font change can alter message height without new text.
     if (node.firstElementChild) resize.observe(node.firstElementChild);
     return () => resize.disconnect();
-  }, []);
+  }, [followReplies, searching]);
 
   const label = locale === 'en' ? 'Jump to latest' : '回到最新消息';
   return (
     <div className="flex-1 min-h-0 relative">
-      <div data-testid="chat-viewport" ref={feed} onScroll={update} className={`h-full min-w-0 overflow-y-auto ${className}`}>
+      <div data-testid="chat-viewport" ref={feed} onScroll={() => update(true)} className={`h-full min-w-0 overflow-y-auto ${className}`}>
         {children}
       </div>
       {away && !searching && <button type="button" data-testid="jump-latest" aria-label={label} title={label}

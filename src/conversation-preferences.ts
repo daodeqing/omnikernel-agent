@@ -1,7 +1,7 @@
 import type { ConversationPreferences } from './types.js';
 
 export const defaultConversation: Readonly<ConversationPreferences> = {
-  style: 'default', instructions: '', reasoningEffort: 'default',
+  style: 'default', instructions: '', instructionsEnabled: true, reasoningEffort: 'default',
   maxOutputTokens: 4096, compactAtTokens: 76_800, busySendMode: 'inject',
   reviewAgentChanges: false, memoryTools: true, sideQuestionContext: true,
   swarmConcurrency: 2, swarmTurns: 6,
@@ -25,6 +25,7 @@ export function parseConversation(raw: unknown, previous = defaultConversation):
       case 'reasoningEffort': valid = ['default', 'low', 'medium', 'high'].includes(value); break;
       case 'busySendMode': valid = value === 'inject' || value === 'queue'; break;
       case 'instructions': valid = typeof value === 'string' && value.length <= preferenceLimits.instructions; break;
+      case 'instructionsEnabled':
       case 'sideQuestionContext':
       case 'reviewAgentChanges':
       case 'memoryTools': valid = typeof value === 'boolean'; break;
@@ -47,14 +48,15 @@ export function conversationPreferences(saved?: Partial<ConversationPreferences>
   return { ...defaultConversation, ...saved };
 }
 
-export function conversationGuidance(prefs: ConversationPreferences): string {
+export function conversationGuidance(prefs: ConversationPreferences, broadcasting = false): string {
   const style = {
     default: '',
     concise: 'Lead with the answer. Keep supporting details brief.',
     stepByStep: 'Explain the answer in clear, ordered steps with a concrete example when useful.',
     technical: 'Use precise technical terminology. State assumptions and how to verify the result.',
   }[prefs.style];
-  return [style, prefs.instructions.trim()].filter(Boolean).join('\n');
+  const personal = !broadcasting && prefs.instructionsEnabled ? prefs.instructions.trim() : '';
+  return [style, personal].filter(Boolean).join('\n');
 }
 
 export function supportsReasoningEffort(model: string): boolean {

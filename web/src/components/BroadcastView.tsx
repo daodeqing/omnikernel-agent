@@ -157,7 +157,7 @@ export function BroadcastView({ sessionId, model, messages, running, approval, f
           <div className="flex items-center gap-2 justify-between">
             <p className="text-[11px] leading-relaxed text-[var(--fg-muted)]">
               {command ? l('演示中仅支持文本对话，不运行斜杠指令。', 'Slash commands are disabled during broadcasts.')
-                : l('只发送上方显示的文本，沿用会话上下文与权限，本轮关闭记忆工具。', 'Sends the displayed text with existing context and permissions. Memory tools off.')}
+                : l('只发送上方显示的文本，沿用会话上下文与权限，本轮停用记忆工具和自定义指令。', 'Sends the displayed text with existing context and permissions. Memory tools and personal instructions off.')}
             </p>
             {running || approval ? <button type="button" disabled={busy} className={button + ' shrink-0'} data-testid="broadcast-stop"
               onClick={() => void perform(async () => { await api.abortRun(sessionId); await onRefresh(); })}>
