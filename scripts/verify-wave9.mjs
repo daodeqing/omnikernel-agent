@@ -970,6 +970,10 @@ process.stdout.write('Offline WAV verified');
   await refresh();
   await type('/desktop');
   await desktopPref('broadcast').check();
+  await layout(600);
+  await screenshot('broadcast-settings-600');
+  await layout(1440);
+  await screenshot('broadcast-settings-1440');
   await desktopPref('chatFontSize').selectOption('18');
   await cancel();
   assert.deepEqual((await api(cfg)).desktop, normal);
@@ -1470,6 +1474,88 @@ process.stdout.write('Offline WAV verified');
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
   console.log('PASS 9.26  personal instructions paused and resumed, style retained, omitted throughout broadcast');
+
+  // Assert the actual field reached by Enter. Searching must not activate a
+  // toggle, probe a server, spend a token or discard unsaved edits.
+  const destinations = [
+    ['主播模式', 'Broadcast mode', '[data-desktop=broadcast]'],
+    ['对话正文字号', 'Chat text size', '[data-desktop=chatFontSize]'],
+    ['宽屏对话', 'Wide chat', '[data-desktop=wideChat]'],
+    ['自动滚动', 'Follow replies', '[data-desktop=followReplies]'],
+    ['默认折叠代码块', 'Collapse code blocks', '[data-desktop=collapseCode]'],
+    ['显示思考摘要', 'Reasoning summaries', '[data-desktop=showThinking]'],
+    ['回答完成或出错时提醒', 'Completion and error alerts', '[data-desktop=notifyCompletion]'],
+    ['审批提醒', 'Approval alerts', '[data-desktop=notifyApproval]'],
+    ['回答风格', 'Response style', '[data-pref=style]'],
+    ['自定义指令', 'Custom instructions', '[data-pref=instructions]'],
+    ['暂停或启用自定义指令', 'Enable custom instructions', '[data-pref=instructionsEnabled]'],
+    ['忙时发送方式', 'Send while busy', '[data-pref=busySendMode]'],
+    ['推理强度', 'Reasoning effort', '[data-pref=reasoningEffort]'],
+    ['单次输出上限', 'Output token limit', '[data-pref=maxOutputTokens]'],
+    ['自动压缩阈值', 'Context compaction', '[data-pref=compactAtTokens]'],
+    ['逐次审核文件修改和命令', 'Review file changes and commands', '[data-pref=reviewAgentChanges]'],
+    ['模型记忆工具', 'Memory tools', '[data-pref=memoryTools]'],
+    ['临时侧问引用当前分支', 'Side question context', '[data-pref=sideQuestionContext]'],
+    ['子代理并发上限', 'Concurrent agents', '[data-pref=swarmConcurrency]'],
+    ['每个子代理调用次数', 'Model calls per agent', '[data-pref=swarmTurns]'],
+    ['模型接口地址', 'Gateway URL', '[data-testid=gateway-url]'],
+    ['模型密钥', 'API keys', '[data-testid=gateway-key]'],
+    ['阻止粘贴密钥', 'Block credential pastes', '[data-desktop=blockKeyPaste]'],
+    ['探测模型列表', 'Probe model catalog', '[data-testid=probe-drafts]'],
+    ['试发一条', 'Send test message', '[data-testid=check-chat]'],
+    ['离线演示', 'Offline demo', '[data-testid=toggle-playground]'],
+    ['本地模型驻留', 'Local models', '[data-testid=ttl-provider]'],
+    ['模型分工与默认对话模型', 'Model routing', '[data-role-model=chat]'],
+    ['审查模型', 'Review model', '[data-role-model=reviewer]'],
+    ['文档解析', 'Document parser', '[data-testid=settings-doc-parser-mode]'],
+    ['联网搜索源', 'Web search source', '[data-testid=settings-web-search-mode]'],
+    ['语音输入', 'Voice input', '[data-testid=settings-voice-enabled-toggle]'],
+    ['MCP 应用', 'MCP Apps', '[data-testid=settings-mcp-apps-toggle]'],
+    ['消息通道', 'IM bridge', '[data-testid=settings-im-bridge-toggle]'],
+    ['A2A 集成', 'A2A bridge', '[data-testid=settings-a2a-bridge-toggle]'],
+    ['新会话默认权限', 'Default permissions', '[data-default-permission]'],
+    ['主题与外观', 'Theme and appearance', '[data-testid=settings-theme]'],
+    ['界面语言', 'Language', '[data-testid=settings-locale-select]'],
+    ['发送快捷键', 'Send shortcut', '[data-testid=settings-modified-enter]'],
+    ['每日预算', 'Daily budget', '[data-testid=settings-budget]'],
+    ['严格预算', 'Strict budget', '[data-testid=settings-strict-budget-toggle]'],
+    ['自定义模型价格', 'Custom model prices', '[data-testid=pricing-editor] summary'],
+    ['默认求真模式', 'Honesty by default', '[data-testid=settings-default-honest-toggle]'],
+    ['发送前脱敏', 'Redact before sending', '[data-testid=settings-redaction]'],
+    ['运行日志', 'Runtime logs', '[data-testid=settings-log-query]'],
+  ];
+  const countBeforeFind = posted.length;
+  const probeCount = probes.length;
+  await page.setViewportSize({ width: 600, height: 540 });
+  await open();
+  for (const [zh, en, selector] of destinations) {
+    for (const query of [zh, en]) {
+      await choose(query, selector);
+      const inView = await page.evaluate(() => {
+        const field = document.activeElement;
+        const bounds = field.getBoundingClientRect();
+        return bounds.top >= 0 && bounds.bottom <= innerHeight && bounds.left >= 0 && bounds.right <= innerWidth
+          && field.getClientRects().length > 0 && document.documentElement.scrollWidth <= innerWidth;
+      });
+      assert.ok(inView, 'setting not visible at minimum window size: ' + query);
+    }
+  }
+  await choose('API key', '[data-testid=gateway-key]');
+  await url.first().fill(provider + '/pending');
+  await choose('试发一条', '[data-testid=check-chat-guide]');
+  assert.ok(await testChat.isDisabled());
+  assert.equal(await url.first().inputValue(), provider + '/pending');
+  await tab('routing');
+  await dialog.locator('[data-role-model=chat]').fill('');
+  await choose('试发一条', '[data-testid=check-chat-guide]');
+  assert.equal(await testChat.count(), 0);
+  await cancel();
+  assert.equal(posted.length, countBeforeFind);
+  assert.equal(probes.length, probeCount);
+  assert.deepEqual((await api(cfg)).desktop, normal);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  console.log('PASS 9.27  all', destinations.length, 'settings destinations in both languages at 600x540, including chat test prerequisites');
 }
 
 try {

@@ -331,6 +331,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     if (!open || !jump || !panel.current || jump.tab !== activeTab) return;
     const root = panel.current;
     const target = root.querySelector<HTMLElement>(jump.selector)
+      ?? (jump.selector === '[data-testid=check-chat]' ? root.querySelector<HTMLElement>('[data-testid=check-chat-guide]') : null)
       ?? root.querySelector<HTMLElement>('[data-testid=add-endpoint]')
       ?? root.querySelector<HTMLElement>('[data-settings-panel]');
     setJump(null);
@@ -338,7 +339,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     const disclosure = target.closest('details');
     if (disclosure) disclosure.open = true;
     const focus = target.matches(':disabled') || target.closest('fieldset:disabled')
-      ? (target.closest('fieldset') ?? target) : target;
+      ? (target.closest<HTMLElement>('[data-testid=check-chat-guide], fieldset') ?? target.parentElement ?? target) : target;
     if (focus.tabIndex < 0) focus.tabIndex = -1;
     focus.focus({ preventScroll: true });
     focus.scrollIntoView({ block: 'center' });
@@ -803,8 +804,13 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   </div>
                 </div>
 
-                {checkReady && (
-                  <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius-md)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-3">
+                {!checkReady ? (
+                  <p data-testid="check-chat-guide" tabIndex={-1} className="text-[11px] leading-relaxed text-[var(--fg-muted)] focus:text-[var(--fg-primary)]">
+                    {locale === 'en' ? 'To send a test, select a chat model and a specific enabled gateway under Model routing, then save.'
+                      : '想试发一条？在“模型分工”为对话指定已启用的接口和模型，保存后重新打开设置。'}
+                  </p>
+                ) : (
+                  <div data-testid="check-chat-guide" tabIndex={-1} className="flex flex-wrap items-center gap-2 rounded-[var(--radius-md)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-3">
                     <div className="min-w-0 flex-1 basis-[240px] text-[11px] leading-relaxed text-[var(--fg-muted)]">
                       <div className="text-xs font-medium text-[var(--fg-primary)] break-all">{chatGateway?.name} · {routing.chat.modelId}</div>
                       {checkDirty ? (locale === 'en' ? 'Save changes and reopen settings to test.' : '保存更改后重新打开设置即可试发。')
@@ -936,6 +942,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                               {locale === 'en' ? 'Local Residency Control:' : '本地模型驻留控制：'}
                             </span>
                             <select
+                              data-testid="ttl-provider"
                               value={gw.ttlProvider ?? 'none'}
                               aria-label={locale === 'en' ? 'Residency control' : '驻留控制'}
                               onChange={(e) =>
