@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, X } from 'lucide-react';
 import type { AppLocale, DesktopPreferences, StreamEvent } from '../../../src/types';
-import { desktopNotice, dismissNotice, showSystemNotice } from '../lib/desktop-notices';
+import { desktopNotice, dismissNotice, playNoticeTone, showSystemNotice } from '../lib/desktop-notices';
 
 export function useDesktopAlerts(prefs: DesktopPreferences, locale: AppLocale, paused: boolean) {
   const readyAt = useRef(Date.now());
   const recent = useRef(new Set<string>());
   const [notice, setNotice] = useState<{ label: string } | null>(null);
-  const enabled = !paused && (prefs.notifyCompletion || prefs.notifyApproval);
+  const enabled = !paused && (prefs.notifyCompletion || prefs.notifyApproval || prefs.notifyQuestion);
   const eventReceived = useCallback((event: StreamEvent) => {
     if (!enabled || event.timestamp < readyAt.current || Date.now() - event.timestamp > 10_000) return;
     const label = desktopNotice(event, prefs, locale);
@@ -17,6 +17,7 @@ export function useDesktopAlerts(prefs: DesktopPreferences, locale: AppLocale, p
     recent.current.add(key);
     if (recent.current.size > 128) recent.current.delete(recent.current.values().next().value!);
     setNotice({ label });
+    void playNoticeTone(prefs);
     if (prefs.systemNotices && (document.hidden || !document.hasFocus())) showSystemNotice(label);
   }, [enabled, locale, prefs]);
 

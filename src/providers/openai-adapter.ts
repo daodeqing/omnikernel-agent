@@ -46,7 +46,8 @@ export function buildOpenAiPayload(
     payload.tools = formattedTools;
   }
   const reasoning = supportsReasoningEffort(model);
-  if (reasoning && req.reasoningEffort && req.reasoningEffort !== 'default') {
+  if (req.serviceTier) payload.service_tier = req.serviceTier;
+  if (req.reasoningEffort && supportsReasoningEffort(model, req.reasoningEffort)) {
     payload.reasoning_effort = req.reasoningEffort;
   }
   if (typeof req.temperature === 'number' && !reasoning) {

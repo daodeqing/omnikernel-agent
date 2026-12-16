@@ -53,6 +53,7 @@ export interface SpaceRecord {
   name: string;
   workspace_path: string;
   memory_bank_md: string;
+  project_instructions?: string;
   created_at: number;
   updated_at: number;
 }
@@ -66,6 +67,10 @@ export interface SessionRecord {
   ui_mode: UiMode;
   permission_mode: PermissionMode;
   model_id: string | null;
+  /** null follows the default, 'default' leaves the decision to the model. */
+  reasoning_effort?: ReasoningEffort | null;
+  pinned_at?: number | null;
+  archived_at?: number | null;
   worktree_id?: string | null;
   worktree_path?: string | null;
   created_at: number;
@@ -655,11 +660,24 @@ export interface AttachmentInput {
   errorMessage?: string;
 }
 
+export type ReasoningEffort = 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type StyleWeight = 'less' | 'default' | 'more';
 export interface ConversationPreferences {
+  plannerEffort?: ReasoningEffort | 'inherit';
+  executorEffort?: ReasoningEffort | 'inherit';
+  warmth?: StyleWeight;
+  enthusiasm?: StyleWeight;
+  emoji?: StyleWeight;
+  headings?: StyleWeight;
+  visualAnswers?: StyleWeight;
+  verbosity?: StyleWeight;
+  reasoningSummary?: 'off' | 'auto';
+  persistent?: boolean;
+  speed?: import('./inference-speed.js').RequestSpeed;
   style: 'default' | 'concise' | 'stepByStep' | 'technical';
   instructions: string;
   instructionsEnabled: boolean;
-  reasoningEffort: 'default' | 'low' | 'medium' | 'high';
+  reasoningEffort: ReasoningEffort;
   maxOutputTokens: number;
   compactAtTokens: number;
   busySendMode: 'inject' | 'queue';
@@ -671,11 +689,47 @@ export interface ConversationPreferences {
 }
 
 export interface DesktopPreferences {
+  interfaceSize?: number;
+  codeSize?: number;
+  interfaceFont?: 'system' | 'sans' | 'serif' | 'mono';
+  contentFont?: 'system' | 'sans' | 'serif' | 'mono';
+  codeFont?: 'system' | 'consolas' | 'jetbrains' | 'cascadia';
+  interfaceWeight?: 'normal' | 'medium' | 'bold';
+  motion?: 'system' | 'reduce' | 'full';
+  pointerCursor?: boolean;
+  spellcheck?: boolean;
+  smartPunctuation?: boolean;
+  translucentSidebar?: boolean;
+  diffMarkers?: boolean;
+  contextMeter?: boolean;
+  plainText?: boolean;
+  predictions?: boolean;
+  homeSuggestions?: boolean;
+  fullView?: boolean;
+  fileLocation?: 'app' | 'manager';
+  readAloud?: boolean;
+  readingSpeed?: number;
+  readingVoice?: string;
+  completionWhen?: 'always' | 'unfocused';
+  alertSound?: 'off' | 'chime' | 'bell';
+  alertVolume?: number;
+  notifyQuestion?: boolean;
+  contrast?: number;
+  splitPalette?: boolean;
+  lightColors?: DesktopColors;
+  darkColors?: DesktopColors;
+  reasoningLevels?: ReasoningEffort[];
+  startup?: 'last' | 'new' | 'projects';
+  autoArchiveDays?: 0 | 7 | 30 | 90;
+  showPreviews?: boolean;
+  independentFolder?: string;
+  terminalShell?: 'default' | 'powershell' | 'cmd' | 'sh' | 'bash';
+  localName?: string;
   shortcuts?: import('./desktop-shortcuts.js').DesktopBindings;
   highContrast: boolean;
   broadcast: boolean;
   blockKeyPaste: boolean;
-  chatFontSize: 13 | 14 | 16 | 18;
+  chatFontSize: number;
   wideChat: boolean;
   followReplies: boolean;
   collapseCode: boolean;
@@ -683,6 +737,12 @@ export interface DesktopPreferences {
   notifyApproval: boolean;
   notifyCompletion: boolean;
   systemNotices: boolean;
+}
+
+export interface DesktopColors {
+  accent?: string;
+  background?: string;
+  foreground?: string;
 }
 
 export interface AppSettings {

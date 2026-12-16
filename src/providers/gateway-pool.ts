@@ -704,6 +704,7 @@ export class GatewayPool {
         const official = ep.baseUrl === 'https://api.openai.com/v1';
         const responses = protocol === 'responses' ||
           (official && protocol === 'openai' && /^(?:gpt-6\b|.*-codex\b|codex-)/i.test(modelToUse));
+        req.persistent?.checkDestination(ep, modelToUse, responses);
         const scope = ep.id + '/' + modelToUse + '/';
         let url: string;
         let headers: Record<string, string>;
@@ -779,7 +780,7 @@ export class GatewayPool {
           let parsed: CompleteChatResponse;
 
           if (responses) {
-            parsed = await readResponses(response, modelToUse, ep.id, { ...req, onDelta: wrappedOnDelta }, scope);
+            parsed = await readResponses(response, modelToUse, ep.id, { ...req, onDelta: wrappedOnDelta }, scope, payload);
           } else if (protocol === 'anthropic') {
             if (!wantStream || contentType.includes('application/json')) {
               const json = (await response.json()) as Record<string, unknown>;

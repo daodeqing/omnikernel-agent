@@ -1,20 +1,96 @@
-import React, { useState } from 'react';
-import { Bell, Monitor, ShieldCheck } from 'lucide-react';
-import type { DesktopPreferences, ThemeMode } from '../../../src/types';
+import { useState } from 'react';
+import { RotateCcw, Volume2 } from 'lucide-react';
+import type { DesktopColors, DesktopPreferences, ThemeMode } from '../../../src/types';
 import { desktopDefaults } from '../../../src/desktop-preferences';
-import { noticePermission, showSystemNotice } from '../lib/desktop-notices';
-import { useI18n } from '../lib/i18n';
+import { noticePermission, playNoticeTone, showSystemNotice } from '../lib/desktop-notices';
+import { schemeColors } from '../lib/desktop-theme';
+import { SettingRow, Toggle, Choice, useText } from './SettingRow';
 
 type Props = {
   value: DesktopPreferences;
   theme: ThemeMode;
   onTheme: (mode: ThemeMode) => void;
   onChange: (prefs: DesktopPreferences) => void;
+  notificationsOnly?: boolean;
 };
 
-export function DesktopSettings({ value, onChange, theme, onTheme }: Props) {
-  const { locale, t } = useI18n();
-  const l = (zh: string, en: string) => locale === 'en' ? en : zh;
+function colorContrast(a: string, b: string) {
+  const luminosity = (color: string) => [1,3,5].map(i => parseInt(color.slice(i, i + 2), 16) / 255)
+    .map(n => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)
+    .reduce((v, n, i) => v + n * [0.2126, 0.7152, 0.0722][i], 0);
+  const x = luminosity(a), y = luminosity(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+export function validPalettes(value: DesktopPreferences) {
+  return [false, true].every(dark => {
+    const colors = { ...schemeColors(dark), ...(dark ? value.darkColors : value.lightColors) };
+    return colorContrast(colors.foreground, colors.background) >= 3;
+  });
+}
+
+function Palette({ value, theme, onChange }: Props) {
+  const l = useText();
+  const [dark, setDark] = useState(theme === 'dark' || (theme !== 'light' && document.documentElement.dataset.theme !== 'light'));
+  const key = dark ? 'darkColors' : 'lightColors';
+  const merged = { ...schemeColors(dark), ...value[key] };
+  const presets = [['base', l('默认','Default')], ['paper', l('纸张','Paper')], ['sea', l('海洋','Ocean')]];
+  const preset = presets.find(([id]) => {
+    const p = schemeColors(dark, id);
+    return p.background === merged.background && p.foreground === merged.foreground && p.accent === merged.accent;
+  })?.[0] ?? '';
+  function adjust(change: Partial<DesktopColors>) {
+    const patch = { ...value, [key]: { ...value[key], ...change } };
+    if (!value.splitPalette && change.accent) {
+      const other = dark ? 'lightColors' : 'darkColors';
+      patch[other] = { ...patch[other], accent: change.accent };
+    }
+    onChange(patch);
+  }
+  const colors = [
+    ['accent',l('强调色','Accent color'),l('高亮显示和选中控件的颜色','Highlights and selected controls')],
+    ['background',l('背景','Background'),l('应用内容的背景颜色','Background of the app')],
+    ['foreground',l('前景','Foreground'),l('主要文本颜色','Primary text color')],
+  ] as const;
+  return <>
+    <SettingRow title={l('分别设置浅色和深色模式','Separate light and dark modes')}
+      help={l('开启后可以分别选主题和强调色。背景和前景始终按模式保存。','Choose different presets and accents. Background and text colors are always saved per mode.')}>
+      <Toggle title={l('分别设置浅色和深色模式','Separate light and dark modes')} desktop="splitPalette"
+        checked={!!value.splitPalette} change={splitPalette => onChange({ ...value, splitPalette })}/>
+    </SettingRow>
+    <SettingRow title={l('编辑配色','Edit palette')} help={l('预览其他模式不会改变当前颜色模式。','Preview without changing your current color mode.')}>
+      <div className="chip-filter">
+        <button type="button" aria-pressed={!dark} onClick={() => setDark(false)}>{l('浅色','Light')}</button>
+        <button type="button" aria-pressed={dark} onClick={() => setDark(true)}>{l('深色','Dark')}</button>
+      </div>
+    </SettingRow>
+    <SettingRow title={l('主题','Theme')} help={l('先选择一个预设，再调整颜色和字体','Start with a preset, then customize colors and fonts')}>
+      <Choice title={l('主题','Theme')} testId="color-preset" value={preset}
+        options={preset ? presets.map(([id, title]) => [id, title]) : [['',l('自定义','Custom')],...presets.map(([id,title]) => [id,title] as const)]}
+        onChange={id => {
+          if (!id) return;
+          const next = (isDark: boolean) => id === 'base' ? {} : schemeColors(isDark, id);
+          onChange(value.splitPalette ? { ...value, [key]: next(dark) }
+            : { ...value, darkColors: next(true), lightColors: next(false) });
+        }}/>
+    </SettingRow>
+    {colors.map(([field, name, help]) => <SettingRow key={field} title={name} help={help}>
+      <label className="color-value"><input type="color" aria-label={name} value={merged[field]}
+        data-color={field} onChange={e => adjust({ [field]: e.target.value })} />
+        {merged[field].toUpperCase()}</label>
+    </SettingRow>)}
+    <div className="palette-preview" style={{ background: merged.background, color: merged.foreground }}>
+      <span style={{ fontSize: value.interfaceSize, fontWeight: value.interfaceWeight === 'bold' ? 600 : value.interfaceWeight === 'medium' ? 500 : 400 }}>
+        {l('聊天','Chat')}
+      </span><span data-testid="font-preview" style={{ fontSize: value.chatFontSize }}>{l('对话正文示例 Aa','Chat text Aa')}</span>
+      <code style={{ fontSize: value.codeSize, color: merged.accent }}>print("Hello")</code>
+    </div>
+    {!validPalettes(value) && <p role="alert">{l('前景和背景过于接近，请调整颜色后保存。','Choose more distinct foreground and background colors before saving.')}</p>}
+  </>;
+}
+
+export function DesktopSettings({ value, onChange, theme, onTheme, notificationsOnly }: Props) {
+  const l = useText();
   const [permission, setPermission] = useState(noticePermission);
   const [feedback, setFeedback] = useState('');
   const update = (patch: Partial<DesktopPreferences>) => onChange({ ...value, ...patch });
@@ -32,99 +108,102 @@ export function DesktopSettings({ value, onChange, theme, onTheme }: Props) {
       setFeedback(l('当前窗口不允许系统通知。', 'System notifications unavailable here.'));
     }
   };
-  const section = 'rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-3.5 space-y-3';
-  const heading = 'flex items-center gap-2 text-sm font-semibold';
-  const note = 'text-[11px] leading-relaxed text-[var(--fg-muted)]';
-  const button = 'rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2.5 py-1 text-xs hover:border-[var(--accent)] cursor-pointer';
-  const option = (name: Exclude<keyof DesktopPreferences, 'chatFontSize' | 'shortcuts'>, text: string) => (
-    <label className="flex items-start gap-2 cursor-pointer text-xs font-medium leading-5">
-      <input type="checkbox" className="shrink-0 mt-1 accent-[var(--accent)]" data-desktop={name}
-        checked={value[name]} onChange={e => update({ [name]: e.currentTarget.checked })} />
-      {text}
-    </label>
-  );
-  return (
-    <section data-settings-panel="desktop" className="space-y-3">
-      <div className={section}>
-        <label className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
-          {t.settings.themeLabel}
-          <select className={button + ' bg-[var(--bg-canvas)]'} data-testid="settings-theme" value={theme}
-            onChange={e => onTheme(e.currentTarget.value as ThemeMode)}>
-            <option value="system">{l('跟随系统', 'System')}</option>
-            <option value="light">{t.settings.themeLight}</option>
-            <option value="dark">{t.settings.themeDark}</option>
-            <option value="omarchy">{t.settings.themeOmarchy}</option>
-          </select>
-        </label>
-        {theme === 'omarchy' && <p className={note}>{l('同步 Omarchy 配色。没有配色文件时使用深色。', 'Syncs the Omarchy theme. Uses dark colors if the theme file is unavailable.')}</p>}
-        {option('highContrast', l('提高对比度', 'Increase contrast'))}
-        <p className={note}>{l('加深文字与背景的反差，突出边框和键盘焦点。', 'Make secondary text, borders and keyboard focus easier to see.')}</p>
+  const toggle = (key: keyof DesktopPreferences, title: string, help?: string) =>
+    <SettingRow title={title} help={help}>
+      <Toggle title={title} desktop={key} checked={Boolean(value[key])} change={checked => update({ [key]: checked })} />
+    </SettingRow>;
+  const select = (key: keyof DesktopPreferences, title: string, options: [string,string][], help?: string) =>
+    <SettingRow title={title} help={help}><Choice title={title} desktop={key} value={String(value[key])} options={options}
+      onChange={v => update({ [key]: v })}/></SettingRow>;
+  const size = (key: 'interfaceSize'|'codeSize'|'chatFontSize', title: string, min: number, max: number) =>
+    <SettingRow title={title}><Choice title={title} desktop={key} value={value[key]}
+      options={Array.from({ length: max - min + 1 }, (_,i) => [i+min, (i+min) + ' px'])}
+      onChange={v => update({ [key]: Number(v) })}/></SettingRow>;
+  const slider = (key: 'alertVolume'|'contrast', title: string, help?: string) =>
+    <SettingRow title={title} help={help}><input type="range" aria-label={title} data-desktop={key} min={0} max={100}
+      value={value[key]} onChange={e => update({ [key]: e.target.valueAsNumber })}/><output>{value[key]}</output></SettingRow>;
+  const fonts: [string,string][] = [['system', l('系统默认','System')],['sans', l('无衬线','Sans serif')],
+    ['serif', l('衬线','Serif')],['mono',l('等宽','Monospace')]];
+  return <section data-settings-panel="desktop" className="setting-groups">
+    {!notificationsOnly && <>
+      <div>
+        <h3>{l('视觉风格','Visual style')}</h3>
+        <SettingRow title={l('颜色模式','Color mode')} help={theme === 'omarchy'
+          ? l('同步 Omarchy 配色。没有配色文件时使用深色。','Syncs the Omarchy palette. Uses dark colors if unavailable.')
+          : l('使用浅色或深色模式，或跟随系统设置','Choose light, dark or system appearance')}>
+          <Choice title={l('颜色模式','Color mode')} testId="settings-theme" value={theme}
+            options={[['system',l('跟随系统','System')],['light',l('浅色','Light')],['dark',l('深色','Dark')],['omarchy','Omarchy']]}
+            onChange={v => onTheme(v as ThemeMode)} />
+        </SettingRow>
+        {theme !== 'omarchy' && <Palette key={theme} {...{ value, theme, onChange, onTheme }} />}
+        {slider('contrast',l('对比度','Contrast'),l('调整次要文字和控件的对比度。','Adjust secondary text and borders.'))}
+        {toggle('highContrast',l('提高对比度','Increase contrast'),l('优先突出文字、边框和键盘焦点。','Override the slider for stronger borders, text and focus rings.'))}
       </div>
-      <div className={section + ' bg-[var(--accent-soft)]'}>
-        <h3 className={heading}><ShieldCheck size={16} className="text-[var(--accent)]" />
-          {l('主播模式', 'Broadcast mode')}
-        </h3>
-        {option('broadcast', l('保存后切换到屏幕分享视图', 'Use the screen-sharing view after saving'))}
-        <p className={note}>{l(
-          '断开电脑控制，仅显示当前对话的文字。隐藏旧消息、侧栏、费用、终端、文件和通知。常见密钥、邮箱和 IP 会替换成占位符，粘贴后可先检查再发送。',
-          'Disconnects computer use and shows text from the current chat only. Hides earlier turns, sidebars, costs, terminals, files and notices. Review the masked text before sending.'
-        )}</p>
-        <p className={note}>{l('可能漏掉敏感内容。仅保护本窗口，仍使用当前会话的历史和工具权限。演示期间不附带自定义指令。退出需要确认。',
-          'Detection is imperfect. Only this window is protected. Existing chat context and tool permissions still apply. Personal instructions are omitted. Exiting requires confirmation.')}</p>
+      <div>
+        <h3>{l('字体','Fonts')}</h3>
+        {select('interfaceFont',l('字体','Interface font'), fonts,l('设置菜单和控件的字体','Font for menus and controls'))}
+        {select('interfaceWeight',l('界面字体样式','Interface font style'),[['normal',l('常规','Regular')],['medium',l('中等','Medium')],['bold',l('加粗','Bold')]])}
+        {size('interfaceSize',l('界面字号','Interface font size'),12,18)}
+        {select('contentFont',l('内容字体','Content font'),fonts)}
+        {size('chatFontSize',l('内容字体大小','Content font size'),12,22)}
+        {select('codeFont',l('代码字体','Code font'),[['system',l('系统默认','System')],['consolas','Consolas'],['jetbrains','JetBrains Mono'],['cascadia','Cascadia Code']],
+          l('如果没有安装所选字体，使用系统等宽字体。','Falls back to a system monospace font if unavailable.'))}
+        {size('codeSize',l('代码字体大小','Code font size'),10,22)}
+        {theme === 'omarchy' && <span data-testid="font-preview" style={{ fontSize: value.chatFontSize }}>{l('对话正文示例 Aa','Chat text Aa')}</span>}
       </div>
-      <div className={section}>
-        {option('blockKeyPaste', l('阻止向普通对话和自定义指令粘贴密钥', 'Block credential pastes in chat and custom instructions'))}
-        <p className={note}>{l('仅识别常见格式，不检查附件。含疑似密钥的聊天草稿始终不缓存。主播模式会直接遮挡。',
-          'Recognizes common formats in text only. Drafts with detected credentials are never cached. Broadcast mode masks pasted text.')}</p>
+      <div>
+        <h3>{l('聊天与页面','Chats and pages')}</h3>
+        {select('motion',l('减少动态效果','Reduce motion'),[['system',l('跟随系统','System')],['reduce',l('开启','On')],['full',l('关闭','Off')]])}
+        {toggle('translucentSidebar',l('半透明侧边栏','Translucent sidebar'),l('显示应用背景的颜色。','Let the app background show through.'))}
+        {toggle('wideChat',l('页面全宽显示','Full width pages'))}
+        {toggle('showPreviews',l('显示聊天预览','Show chat previews'))}
+        {toggle('followReplies',l('自动滚动','Follow replies'),l('向上滚动时暂停，回到底部后继续。','Scroll up to pause, return to the end to resume.'))}
+        {toggle('collapseCode',l('默认折叠代码块','Collapse code blocks by default'))}
+        {toggle('showThinking',l('显示思考摘要','Show reasoning summaries'),l('只影响已有摘要的显示。','Show summaries when supplied by the model.'))}
+        {toggle('diffMarkers',l('差异标记','Diff markers'),l('在颜色之外显示 +/−。','Show +/− in addition to color.'))}
+        {toggle('pointerCursor',l('使用指针光标','Use pointer cursor'))}
+        {toggle('smartPunctuation',l('智能标点','Smart punctuation'),l('在普通聊天末尾输入时替换引号、破折号、箭头和数学符号。不会改动粘贴的文本。','Format quotes, dashes, arrows and math symbols in typed prose. Paste stays unchanged.'))}
+        {toggle('spellcheck',l('拼写检查','Spell check'),l('使用当前系统或浏览器提供的词典。','Uses available browser or system dictionaries.'))}
       </div>
-      <div className={section}>
-        <h3 className={heading}><Monitor size={16} />{l('对话显示', 'Chat display')}</h3>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="inline-flex items-center gap-3 text-xs">{l('正文字号', 'Text size')}
-            <select data-desktop="chatFontSize" value={value.chatFontSize}
-              className="bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded-[var(--radius-sm)] px-2 py-1.5"
-              onChange={e => update({ chatFontSize: Number(e.target.value) as DesktopPreferences['chatFontSize'] })}>
-              {[13, 14, 16, 18].map(size => <option key={size} value={size}>{size} px</option>)}
-            </select>
-          </label>
-          <span data-testid="font-preview" style={{ fontSize: value.chatFontSize }}>{l('对话正文示例 Aa', 'Chat text Aa')}</span>
-        </div>
-        {option('wideChat', l('宽屏对话', 'Wide chat'))}
-        {option('followReplies', l('生成回答时自动滚动到底部', 'Follow replies as they arrive'))}
-        <p className={note}>{l('上翻查看旧消息时暂停跟随，回到底部后继续。关闭后可以手动跳到最新消息。',
-          'Scrolling up pauses following until you return to the bottom. With this off, jump to the latest message manually.')}</p>
-        {option('collapseCode', l('默认折叠对话中的代码块', 'Collapse code blocks in chat by default'))}
-        {option('showThinking', l('显示思考摘要', 'Show reasoning summaries'))}
-        <p className={note}>{l('只影响显示，不更改推理强度或计费。', 'Display only. This does not change effort or billing.')}</p>
+      <div>
+        <h3>{l('隐私','Privacy')}</h3>
+        {toggle('broadcast',l('主播模式','Broadcast mode'),l('保存后仅显示本轮文字。隐藏旧消息、文件、终端和通知，断开电脑控制，不附带个人指令。','Show new text only. Hide history, files and notifications, disconnect computer control and omit personal instructions.'))}
+        <p>{l('仅保护本窗口。仍使用原聊天上下文和工具权限，敏感内容可能漏检。退出需要确认。','Applies to this window only. History and tool permissions still apply. Masking can miss sensitive text. Confirm to exit.')}</p>
+        {toggle('blockKeyPaste',l('阻止粘贴密钥','Block credential pastes'),l('应用于聊天和自定义指令中的常见密钥格式，不检查附件。','Covers common formats in chat and custom instructions. Does not inspect attachments.'))}
       </div>
-      <div className={section}>
-        <h3 className={heading}><Bell size={16} />{l('通知', 'Notifications')}</h3>
-        <div className="flex gap-x-6 gap-y-2 flex-wrap">
-          {option('notifyApproval', l('需要审批时', 'When approval is needed'))}
-          {option('notifyCompletion', l('回答完成或出错时', 'When a reply finishes or fails'))}
-        </div>
-        <p className={note}>{l('窗口内显示简短提醒。窗口在后台时，标题也会提示状态。通知不包含对话内容，主播模式下静音。',
-          'Shows short in-app alerts and a title badge in the background. No message content. Muted during broadcasts.')}</p>
-        {(value.notifyApproval || value.notifyCompletion) && (
-          <div className="space-y-2">
-            {permission === 'granted' || value.systemNotices
-              ? option('systemNotices', l('窗口不在前台时同时发送系统通知', 'Also send system notifications in the background'))
-              : null}
-            {permission === 'denied' || permission === 'unavailable' ? (
-              <p className={note}>{l('系统通知不可用，窗口提醒仍可用。', 'System notifications unavailable. In-app alerts still work.')}</p>
-            ) : <button className={button} type="button" data-testid="check-notices" onClick={() => void enableSystem()}>
-              {l('启用并测试系统通知', 'Enable and test system notifications')}
+    </>}
+    <div data-notices="" data-section="notifications">
+      <h3>{l('桌面通知','Desktop notifications')}</h3>
+      {toggle('notifyCompletion',l('轮次完成通知','Turn completion notifications'),l('任务完成或出现错误时提醒。','Notify when a reply finishes or fails.'))}
+      {value.notifyCompletion && select('completionWhen', l('提醒时间','When to notify'),
+        [['unfocused',l('仅在未聚焦时','Only when unfocused')],['always',l('始终','Always')]])}
+      {toggle('notifyApproval',l('启用权限通知','Permission notifications'),l('当对话中需要你批准时显示提醒','Show a reminder when your approval is needed'))}
+      {toggle('notifyQuestion',l('启用问题通知','Question notifications'),l('需求访谈中有新问题等待回答时提醒','Notify when a requirements interview is waiting for your answer'))}
+      {select('alertSound',l('通知提示音','Notification sound'),[['off',l('关闭','Off')],['chime',l('提示音','Chime')],['bell',l('铃声','Bell')]])}
+      {value.alertSound !== 'off' && <>
+        {slider('alertVolume',l('音量','Volume'))}
+        <button type="button" className="desk-button" data-testid="sound-preview" onClick={async () => {
+          const sent = await playNoticeTone(value);
+          setFeedback(sent ? l('已播放提示音。','Preview played.') : l('请检查音量、主播模式或应用声音权限。','Check volume, broadcast mode or audio permissions.'));
+        }}><Volume2 size={16} />{l('试听','Preview')}</button>
+      </>}
+      {(value.notifyApproval || value.notifyCompletion || value.notifyQuestion) && <>
+        {(permission === 'granted' || value.systemNotices) && toggle('systemNotices', l('系统通知','System notifications'),
+          l('窗口不在前台时同时发送系统通知。','Show system notifications when the app is in the background.'))}
+        {permission === 'denied' || permission === 'unavailable'
+          ? <p>{l('系统通知不可用，仍可使用窗口提醒。','System notifications unavailable. In-app alerts still work.')}</p>
+          : <button className="desk-button" type="button" data-testid="check-notices" onClick={() => void enableSystem()}>
+              {l('启用并测试系统通知','Enable and test system notifications')}
             </button>}
-            {feedback && <p role="status" className={note}>{feedback}</p>}
-          </div>
-        )}
-      </div>
-      <button className={button} type="button" data-testid="desktop-reset" onClick={() => {
-        onTheme('omarchy');
-        onChange({ ...desktopDefaults, ...(value.shortcuts ? { shortcuts: value.shortcuts } : {}) });
-      }}>
-        {l('恢复本页默认值', 'Reset this page')}
-      </button>
-    </section>
-  );
+      </>}
+      {feedback && <p role="status">{feedback}</p>}
+      <p>{l('通知不包含对话内容。主播模式下静音。','Alerts contain no chat text. Muted during broadcasts.')}</p>
+    </div>
+    {!notificationsOnly && <div><button className="desk-button" type="button" data-testid="desktop-reset" onClick={() => {
+      onTheme('system');
+      const { shortcuts, startup, autoArchiveDays, independentFolder, terminalShell, localName, reasoningLevels, contextMeter } = value;
+      onChange({ ...desktopDefaults, ...(shortcuts ? { shortcuts } : {}), startup, autoArchiveDays, independentFolder, terminalShell, localName, reasoningLevels, contextMeter,
+        plainText: value.plainText, predictions: value.predictions, fullView: value.fullView });
+    }}><RotateCcw size={15} />{l('恢复外观和通知默认值', 'Reset appearance and notifications')}</button></div>}
+  </section>;
 }

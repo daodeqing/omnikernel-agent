@@ -128,6 +128,10 @@ try {
   await page.locator('[data-pref=style]').selectOption('concise');
   await page.locator('[data-pref=maxOutputTokens]').fill('256');
   await page.locator('[data-settings-tab=safety]').click();
+  // Read the actual WebView2 registration state. Leave the runner's startup preferences untouched.
+  await page.getByTestId('launch-at-login').waitFor();
+  assert.equal(await page.getByTestId('launch-at-login').isChecked(),
+    await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:autostart|is_enabled')));
   await page.getByTestId('settings-modified-enter').check();
   await page.locator('[role=dialog] button[type=submit]').click();
   await page.locator('[role=dialog]').waitFor({ state: 'hidden' });

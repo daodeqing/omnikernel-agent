@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { requestedTier } from '../inference-speed.js';
 import { conversationPreferences } from '../conversation-preferences.js';
 import type { AppConfig } from '../config.js';
 import { getBillingDayString, type OmniDatabase } from '../storage/database.js';
@@ -52,6 +53,7 @@ export class RoleRequestError extends Error {
 }
 
 export interface RoleRequestInput {
+  reasoningEffort?: import('../types.js').ReasoningEffort | null;
   requestId?: string;
   role: UsageRoleTag;
   sessionId?: string | null;
@@ -66,6 +68,7 @@ export interface RoleRequestInput {
   temperature?: number;
   maxTokens?: number;
   responseContext?: Map<string, unknown[]>;
+  persistent?: import('./persistent-turn.js').PersistentTurn;
   locale?: AppLocale;
   strictBudget?: boolean;
   singleAttempt?: boolean;
@@ -185,6 +188,7 @@ export class RoleRequestService {
     gatewayId?: string;
     modelId: string;
     pinGateway: boolean;
+    tier?: 'fast' | 'default';
     pricing: ModelPricing;
     isPlayground: boolean;
     resolvedRole: ModelRole;
@@ -264,11 +268,15 @@ export class RoleRequestService {
       );
     }
 
-    const pricing = resolveModelPricing(modelId, this.getCustomPricing());
+    const speed = this.db.getSetting<Partial<AppSettings>>('settings', {}).conversation?.speed;
+    const tier = requestedTier(speed, matchedGateway, modelId);
+    const fast = tier === 'fast' && speed?.mode === 'fast';
+    const pricing = resolveModelPricing(modelId, fast ? { [modelId]: speed.price } : this.getCustomPricing());
+    if (fast) pricing.pricingVersion += '-fast';
 
     return {
       gatewayId: matchedGateway.id,
-      pinGateway: Boolean(gatewayId),
+      pinGateway: Boolean(gatewayId) || !!tier, tier,
       modelId,
       pricing,
       isPlayground,
@@ -288,15 +296,16 @@ export class RoleRequestService {
     });
 
     const strictBudget = this.isStrictBudgetEnabled() || input.strictBudget === true;
-    const prefs = conversationPreferences(this.db.getSetting<Partial<AppSettings>>('settings', {}).conversation);
+    const saved = this.db.getSetting<Partial<AppSettings>>('settings', {});
+    const prefs = conversationPreferences(saved.conversation);
     const dailyBudgetMicroUsd = this.getDailyBudgetMicroUsd();
 
     if (strictBudget && !locked.pricing.known) {
       throw new RoleRequestError(
         'PRICING_UNKNOWN',
         input.locale === 'zh-CN'
-          ? `严格日预算已拦截未定价的模型“${locked.modelId || '默认'}”。请在设置的“安全与外观”中填写模型价格。`
-          : `Strict budget mode rejects unpriced model '${locked.modelId || '(default)'}'. Set its price in Settings under Safety & Appearance.`,
+          ? `严格日预算已拦截未定价的模型“${locked.modelId || '默认'}”。请在设置的“常规”中填写模型价格。`
+          : `Strict budget mode rejects unpriced model '${locked.modelId || '(default)'}'. Set its price in Settings under General.`,
         { requestId, retryable: false },
       );
     }
@@ -307,7 +316,10 @@ export class RoleRequestService {
         : prefs.maxOutputTokens);
 
     const rates = this.getCustomPricing();
-    const reservedMicroUsd = reserveEstimate(locked.pricing, input.messages, input.tools, maxOutputTokens);
+    const replay = input.persistent?.prepare(input.messages);
+    // Reserve for the entire stateless replay including encrypted provider output and the hosted clock.
+    const reservedMicroUsd = reserveEstimate(locked.pricing, replay?.messages ?? input.messages,
+      replay ? [...(input.tools ?? []), { type: 'clock' }, ...replay.history] : input.tools, maxOutputTokens);
 
     const billingDay = getBillingDayString();
     const holdRes = this.db.reserveCostHold({
@@ -349,17 +361,22 @@ export class RoleRequestService {
       : undefined;
 
     try {
+      const agentEffort = input.role === 'planner' ? prefs.plannerEffort : input.role === 'executor' ? prefs.executorEffort : undefined;
       const resp = await this.gatewayPool.completeChat({
         gatewayId: locked.gatewayId,
-        pinGateway: input.singleAttempt || locked.pinGateway,
-        singleAttempt: input.singleAttempt,
+        pinGateway: !!input.persistent || input.singleAttempt || locked.pinGateway,
+        singleAttempt: !!input.persistent || input.singleAttempt,
+        persistent: input.persistent,
         model: locked.modelId || undefined,
         messages: input.messages,
         tools: input.tools,
         stream: input.stream !== false,
         temperature: input.temperature,
         maxTokens: maxOutputTokens,
-        reasoningEffort: prefs.reasoningEffort,
+        reasoningEffort: input.reasoningEffort ?? (agentEffort && agentEffort !== 'inherit' ? agentEffort : prefs.reasoningEffort),
+        serviceTier: locked.tier,
+        reasoningSummary: input.role === 'chat' && input.sessionId && !saved.desktop?.broadcast && saved.desktop?.showThinking !== false
+          ? prefs.reasoningSummary : 'off',
         responseContext: input.responseContext,
         locale: input.locale,
         onDelta: wrappedOnDelta,
@@ -367,7 +384,7 @@ export class RoleRequestService {
       });
 
       const actualRates = resolveModelPricing(resp.modelUsed || locked.modelId, rates);
-      const finalPricing = Object.hasOwn(rates, locked.modelId) || !actualRates.known ? locked.pricing : actualRates;
+      const finalPricing = locked.tier === 'fast' || Object.hasOwn(rates, locked.modelId) || !actualRates.known ? locked.pricing : actualRates;
       const actualMicroUsd = computeUsageMicroUsd(
         finalPricing,
         resp.promptTokens,

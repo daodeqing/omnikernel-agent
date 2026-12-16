@@ -12,6 +12,7 @@ import {
   ListChecks,
   Loader2,
   Paperclip,
+  Plus,
   Shield,
   Split,
   Square,
@@ -30,10 +31,18 @@ import { api, ApiError } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
 import { useKeyPasteGuard } from '../hooks/useKeyPasteGuard';
+import { shortcutKey } from '../hooks/useKeyboardShortcuts';
+import type { DesktopBindings } from '../../../src/desktop-shortcuts';
+import { type ReasoningControls, SessionControls, smartText } from './SessionControls';
 import { VoiceButton } from './VoiceButton';
 import type { SideQuestion } from '../hooks/useSessionStream';
 
 export interface ComposerPreferences {
+  previousPrompts: string[];
+  spellcheck?: boolean;
+  smartPunctuation?: boolean;
+  bindings?: DesktopBindings;
+  reasoning: ReasoningControls;
   defaultModelId?: string;
   commandNotice?: string;
   voiceInputEnabled?: boolean;
@@ -134,7 +143,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   sessionId,
   spaceId,
   compact = false,
-  defaultModelId,
+  defaultModelId, previousPrompts, spellcheck, smartPunctuation, bindings, reasoning,
   commandNotice,
   waitingForRetry,
   modifiedEnter,
@@ -270,7 +279,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       { command: '/settings', desc: locale === 'en' ? 'Open settings' : '打开设置' },
       { command: '/model', desc: locale === 'en' ? 'Model and gateway assignments' : '选择各角色的模型和网关' },
       { command: '/permissions', desc: locale === 'en' ? 'Default permissions for new chats' : '查看新会话默认权限' },
-      { command: '/effort', desc: locale === 'en' ? 'Reasoning effort · low, medium, high or default' : '推理强度 · low、medium、high 或 default' },
+      { command: '/effort', desc: locale === 'en' ? 'Reasoning effort · none, minimal, low, medium, high, xhigh, max or default' : '推理强度 · none、minimal、low、medium、high、xhigh、max 或 default' },
       { command: '/compact', desc: t.composer.slashCompactDesc },
       { command: '/handoff', desc: t.composer.slashHandoffDesc },
       { command: '/arena', desc: t.composer.slashArenaDesc },
@@ -377,7 +386,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   const canSend =
     (value.trim().length > 0 || attachments.some((a) => a.uploadStage !== 'error')) &&
     (sideMode ? !(sideQuestion && !sideQuestion.answer && !sideQuestion.error) : !hasUploadingAttachment) &&
-    !disabled;
+    !disabled && !reasoning.busy;
 
   const patchAttachmentById = (
     localId: string,
@@ -491,9 +500,23 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     }
   };
 
+  const prediction = !isRunning && !sideMode && !skillMode && !activeAtMention && value.trim().length >= 2
+    ? previousPrompts.find(p => p.length > value.length && p.startsWith(value)) : undefined;
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-    if (isRunning && e.key === 'Enter' && e.altKey && !e.shiftKey && !sideMode && !skillMode) {
+    const key = shortcutKey(e.nativeEvent);
+    if (key && bindings && (key === bindings.send || key === bindings.queue || key === bindings.steer)) {
+      e.preventDefault();
+      if (!canSend || e.repeat) return;
+      if (key === bindings.send) onSend(primaryMode);
+      else if (isRunning && !sideMode && !skillMode) onSend(mustQueue || key === bindings.queue ? 'queue' : 'inject');
+      return;
+    }
+    if (prediction && e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
+        e.currentTarget.selectionStart === value.length) {
+      e.preventDefault(); onChange(prediction); setCursorPos(prediction.length); return;
+    }
+    if (isRunning && e.key === 'Enter' && (e.altKey || (!modifiedEnter && (e.ctrlKey || e.metaKey))) && !e.shiftKey && !sideMode && !skillMode) {
       e.preventDefault();
       if (canSend && !mustQueue) onSend(alternateMode);
       return;
@@ -583,6 +606,9 @@ export const DualComposer: React.FC<DualComposerProps> = ({
     return Array.from(new Set(merged.filter(Boolean)));
   }, [availableModels, modelId]);
 
+  const modelControls = <SessionControls model={modelId} models={modelList} defaultModel={defaultModelId}
+    onModel={onChangeModel} reasoning={reasoning} />;
+
   const renderAttachmentStatus = (att: AttachmentInput) => {
     if (att.uploadStage === 'uploading') {
       return (
@@ -656,7 +682,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
 
   return (
     <div
-      className={`relative ${compact ? 'px-2.5 py-2' : 'px-4 pt-2.5 pb-3'} border-t border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]`}
+      className={`composer-region relative ${compact ? 'px-2.5 py-2' : 'px-4 pt-2.5 pb-3'} border-t border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]`}
       onDragOver={(e) => {
         e.preventDefault();
         setDragging(true);
@@ -893,7 +919,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       />
 
       <div
-        className={`rounded-2xl border bg-[var(--bg-surface)] shadow-[var(--shadow-sm)] transition-colors ${
+        className={`composer-box rounded-2xl border bg-[var(--bg-surface)] shadow-[var(--shadow-sm)] transition-colors ${
           dragging || isRunning
             ? 'border-[var(--accent)]'
             : 'border-[var(--border-subtle)] focus-within:border-[var(--accent)]/60'
@@ -901,7 +927,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
       >
         <textarea
           ref={textareaRef}
-          data-testid="message-composer"
+          data-testid="message-composer" spellCheck={spellcheck}
           aria-keyshortcuts={modifiedEnter ? 'Control+Enter Meta+Enter' : 'Enter'}
           value={value}
           onChange={(e) => {
@@ -910,7 +936,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
             setAtDismissed(false);
             setSlashIdx(0);
             setCursorPos(e.target.selectionStart);
-            onChange(e.target.value);
+            onChange(smartPunctuation
+                ? smartText(e.target.value, e.nativeEvent as InputEvent, e.target.selectionStart) : e.target.value);
           }}
           onClick={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart)}
           onKeyUp={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart)}
@@ -931,7 +958,9 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           } bg-transparent text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none resize-none leading-relaxed`}
         />
 
-        {keyPaste.notice && <p role="alert" data-testid="key-paste-warning" className="px-3 pb-2 text-xs text-[var(--status-warn)]">{keyPaste.notice}</p>}
+                  {prediction && <button type="button" className="prediction" data-testid="prediction" onClick={() => onChange(prediction)}>
+            <span>{prediction.slice(value.length)}</span><kbd>Tab</kbd></button>}
+{keyPaste.notice && <p role="alert" data-testid="key-paste-warning" className="px-3 pb-2 text-xs text-[var(--status-warn)]">{keyPaste.notice}</p>}
         {/* Bottom Action Bar */}
         {compact ? (
           <div
@@ -949,20 +978,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               >
                 <Paperclip className="w-3 h-3" strokeWidth={1.5} />
               </button>
-              {voiceButton}
-
-              <select
-                value={modelId}
-                data-testid="session-model"
-                onChange={(e) => onChangeModel(e.target.value)}
-                aria-label={t.composer.modelSelectLabel}
-                className="min-w-0 flex-1 max-w-[160px] px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)]"
-              >
-                <option value="">{defaultModelId
-                  ? (locale === 'en' ? 'Default · ' : '默认 · ') + defaultModelId
-                  : t.composer.noModelOption}</option>
-                {modelList.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
+                {modelControls}
+                {voiceButton}
             </div>
 
             <button
@@ -970,7 +987,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
               disabled={!canSend}
               onClick={() => onSend(primaryMode)}
               aria-label={sendLabel} title={`${sendLabel} · ${keyLabel}`}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap transition-opacity"
+              className="send-action inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap transition-opacity"
             >
               <ArrowUp className="w-3 h-3" strokeWidth={1.8} />
               <span>{sendLabel}</span>
@@ -982,6 +999,15 @@ export const DualComposer: React.FC<DualComposerProps> = ({
             className="omni-composer-toolbar flex items-center justify-between gap-1 px-2.5 py-1.5 border-t border-[var(--border-subtle)] text-[11px] flex-wrap"
           >
             <div className="flex flex-wrap items-center gap-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title={t.composer.attachTitle}
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <Plus className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+                <span className="omni-composer-detail">{t.composer.attach}</span>
+              </button>
               <button
                 type="button"
                 onClick={cyclePermission}
@@ -998,18 +1024,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 <span>{permissionLabels[permissionMode]}</span>
               </button>
 
-              <select
-                value={modelId}
-                data-testid="session-model"
-                onChange={(e) => onChangeModel(e.target.value)}
-                aria-label={t.composer.modelSelectLabel}
-                className="omni-model-choice max-w-[126px] min-w-[80px] px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] omni-mono truncate cursor-pointer focus:outline-none focus:border-[var(--accent)] shrink-0"
-              >
-                <option value="">{defaultModelId
-                  ? (locale === 'en' ? 'Default · ' : '默认 · ') + defaultModelId
-                  : t.composer.noModelOption}</option>
-                {modelList.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
+
 
               <button
                 type="button"
@@ -1053,17 +1068,6 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                title={t.composer.attachTitle}
-                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                <Paperclip className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                <span className="omni-composer-detail">{t.composer.attach}</span>
-              </button>
-
-              {voiceButton}
             </div>
 
             <div className="flex flex-wrap items-center gap-1 ml-auto">
@@ -1098,6 +1102,8 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 <span className="omni-composer-action">{t.composer.plan}</span>
               </button>
 
+              {modelControls}
+              {voiceButton}
               {isRunning && !sideMode && !skillMode && !mustQueue && (
                 <button
                   type="button"
@@ -1116,7 +1122,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
                 disabled={!canSend}
                 onClick={() => onSend(primaryMode)}
                 aria-label={sendLabel} title={`${sendLabel} · ${keyLabel}`}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 whitespace-nowrap shrink-0 cursor-pointer transition-opacity"
+                className="send-action inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 whitespace-nowrap shrink-0 cursor-pointer transition-opacity"
               >
                 <ArrowUp className="w-3.5 h-3.5 shrink-0" strokeWidth={1.8} />
                 <span>{sendLabel}</span>

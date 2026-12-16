@@ -24,6 +24,8 @@ import type {
   WorkspaceFileEntry,
 } from '../../../src/types';
 import { api } from '../lib/api';
+import { desktopInvoke } from '../lib/login-launch';
+import { ChatDisplay } from './ChatViewport';
 import { useI18n } from '../lib/i18n';
 import {
   detectLanguage,
@@ -48,6 +50,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
 }) => {
   const { locale, t } = useI18n();
   const [viewMode, setViewMode] = useState<'files' | 'symbols'>('files');
+  const { fileLocation } = React.useContext(ChatDisplay);
   const [workspaceRoot, setWorkspaceRoot] = useState('');
   const [dirCache, setDirCache] = useState<Record<string, WorkspaceFileEntry[]>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
@@ -200,6 +203,23 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
     }
   };
 
+  const openItem = async (relative: string, directory: boolean, shiftKey: boolean) => {
+    const invoke = desktopInvoke();
+    if (!invoke || (fileLocation === 'manager') === shiftKey) {
+      return directory ? handleToggleDir(relative) : openFilePath(relative);
+    }
+    // Use only project entries returned by the daemon. Never open or run a file association.
+    const parts = relative.split(/[\\/]/);
+    if (!workspaceRoot || parts.some(part => !part || part === '..' || part === '.' || part.includes(':'))) {
+      setError(locale === 'en' ? 'Invalid project entry' : '项目路径无效');
+      return;
+    }
+    const sep = workspaceRoot.includes('\\') ? '\\' : '/';
+    const path = [workspaceRoot.replace(/[\\/]+$/, ''), ...parts].join(sep);
+    try { await invoke('plugin:opener|reveal_item_in_dir', { paths: [path] }); }
+    catch { setError(locale === 'en' ? 'Could not locate the file. Shift-click to preview in the app.' : '无法定位文件。按住 Shift 点击可在应用内预览。'); }
+  };
+
   const handleJumpSymbol = (sym: RepoSymbolEntry) => {
     void openFilePath(sym.filePath, sym.line);
   };
@@ -296,7 +316,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
           <div key={entry.path}>
             <button
               type="button"
-              onClick={() => void handleToggleDir(entry.path)}
+              onClick={event => void openItem(entry.path, true, event.shiftKey)}
               style={{ paddingLeft: `${10 + depth * 14}px` }}
               className="w-full pr-2.5 py-1.5 flex items-center gap-1.5 text-xs text-left hover:bg-[var(--bg-hover)] text-[var(--fg-primary)] cursor-pointer transition-colors"
             >
@@ -322,7 +342,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
         <button
           key={entry.path}
           type="button"
-          onClick={() => void openFilePath(entry.path)}
+          onClick={event => void openItem(entry.path, false, event.shiftKey)}
           style={{ paddingLeft: `${26 + depth * 14}px` }}
           className={`w-full pr-2.5 py-1.5 flex items-center justify-between gap-2 text-xs text-left cursor-pointer transition-colors ${
             active
@@ -552,7 +572,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                 <button
                   key={relPath}
                   type="button"
-                  onClick={() => void openFilePath(relPath)}
+                  onClick={event => void openItem(relPath, false, event.shiftKey)}
                   className={`w-full px-3 py-1.5 flex items-center gap-2 text-xs text-left cursor-pointer transition-colors ${
                     active
                       ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'

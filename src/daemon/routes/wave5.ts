@@ -65,12 +65,14 @@ export async function handleWave5Routes(
         : ctx.resolveWorkspaceDir(sessionId);
 
     try {
+      const preferred = ctx.getAppSettings().desktop?.terminalShell ?? 'default';
+      const shells = { default: undefined, powershell: 'powershell.exe', cmd: 'cmd.exe', sh: '/bin/sh', bash: '/bin/bash' };
       const created = await ctx.ptyManager.createSession({
         sessionId,
         spaceId: session.space_id,
         actorId: principal.actorId,
         cwd,
-        shell: typeof body.shell === 'string' ? body.shell : undefined,
+        shell: typeof body.shell === 'string' ? body.shell : shells[preferred],
         cols: typeof body.cols === 'number' ? body.cols : undefined,
         rows: typeof body.rows === 'number' ? body.rows : undefined,
       });

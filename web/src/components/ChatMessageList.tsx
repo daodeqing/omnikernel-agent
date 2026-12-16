@@ -30,6 +30,8 @@ import type { LiveStreamState } from '../hooks/useSessionStream';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { CommandBlock } from './CommandBlock';
+import { HomeSuggestions } from './HomeSuggestions';
+import { useReadAloud } from './ReadAloud';
 import { ChatDisplay, ChatViewport } from './ChatViewport';
 import { MemoMarkdown } from './MemoMarkdown';
 import { PlanReviewCard } from './PlanReviewCard';
@@ -284,6 +286,7 @@ export interface ChatMessageListProps {
   ) => Promise<void>;
   onApprovePlan: (planId: string, mode: 'execute' | 'revise') => Promise<void>;
   onSend: (mode: SendMode, explicitText?: string) => Promise<void>;
+  onSuggestion?: (text: string) => void;
   searching: boolean;
 }
 
@@ -317,10 +320,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onTogglePlanStepStatus,
   onApprovePlan,
   onSend,
+  onSuggestion,
   searching,
 }) => {
   const { locale, t } = useI18n();
-  const { wideChat } = React.useContext(ChatDisplay);
+  const display = React.useContext(ChatDisplay);
+  const { wideChat, plainText } = display;
+  const readAloud = useReadAloud(display, activeSessionId);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const citationById = React.useMemo(() => {
     const map = new Map<string, CitationRecord>();
@@ -336,7 +342,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           '### Available Commands',
           '- `/desktop` — Broadcast mode, privacy, reading and alerts',
           '- `/settings` · `/model` · `/permissions` — Open settings, routing or permission defaults',
-          '- `/effort [low|medium|high|default]` — Open or change reasoning effort',
+          '- `/effort [none|minimal|low|medium|high|xhigh|max|default]` — Open or change reasoning effort',
           '- `/btw <question>` — Billed side question, no tools or history write. Recent branch text is shared by default.',
           '- `/skill:name [request]` — Use a trusted skill for this turn only.',
           '- `Ctrl/⌘+F` — Search this branch or browse your questions.',
@@ -352,7 +358,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           '### 可用快捷命令',
           '- `/desktop` — 主播模式、隐私、阅读和提醒',
           '- `/settings`、`/model`、`/permissions` — 打开设置、模型或默认权限',
-          '- `/effort [low|medium|high|default]` — 查看或更改推理强度',
+          '- `/effort [none|minimal|low|medium|high|xhigh|max|default]` — 查看或更改推理强度',
           '- `/btw <问题>` — 临时侧问，默认引用当前分支近期文字，可在设置中关闭。正常计费，不用工具，不写入对话。',
           '- `/skill:名称 [请求]` — 仅本轮使用已信任的技能。',
           '- `Ctrl/⌘+F` — 搜索本分支，留空浏览历史提问。',
@@ -508,8 +514,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     if (msg.role === 'user') {
       return (
         <div key={msg.id} className="group flex flex-col items-end">
-          <div data-branch-message={msg.id} className="max-w-[85%] [overflow-wrap:anywhere] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-sm)]">
-            {msg.content && <MemoMarkdown content={msg.content} />}
+          <div data-branch-message={msg.id} className="user-message max-w-[85%] [overflow-wrap:anywhere] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-sm)]">
+            {msg.content && (plainText ? <div className="plain-message">{msg.content}</div> : <MemoMarkdown content={msg.content} />)}
           </div>
           <div className="mt-1 px-1 flex max-w-full items-center gap-2 text-[11px] text-[var(--fg-muted)]">
             {msg.branch_label && (
@@ -559,6 +565,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               {(msg.prompt_tokens > 0 || msg.completion_tokens > 0) && (
                 <span>{msg.prompt_tokens + msg.completion_tokens} tok</span>
               )}
+              {readAloud(msg.id, msg.content)}
               {msg.content && (
                 <button
                   type="button"
@@ -711,7 +718,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           availableModels.length === 0 &&
           !localPlaygroundEnabled &&
           !onboardingDismissed ? (
-            <div className="py-10 flex flex-col items-center justify-center">
+            <div className="welcome-offline py-10 flex flex-col items-center justify-center">
               <div className="w-full max-w-[540px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-md)] space-y-5">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3">
@@ -773,11 +780,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               </div>
             </div>
           ) : (
-            <div className="py-16 flex flex-col items-center justify-center text-center text-xs text-[var(--fg-muted)] space-y-3">
-              <div className="p-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--accent)]">
-                <Sparkles className="w-5 h-5" strokeWidth={1.5} />
-              </div>
-              <p className="text-sm font-medium text-[var(--fg-primary)] tracking-tight">
+              <div className="chat-welcome flex flex-col items-center text-center text-xs text-[var(--fg-muted)] space-y-3">
+                <p className="text-[var(--fg-primary)] tracking-tight">
                 {t.chat.readyTitle}
               </p>
               {localPlaygroundEnabled && (
@@ -794,6 +798,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 </div>
               )}
               <p className="max-w-md leading-relaxed">{t.chat.readySubtitle}</p>
+                {onSuggestion && activeSessionId && <HomeSuggestions key={activeSessionId} sessionId={activeSessionId} fill={onSuggestion} />}
             </div>
           )
         ) : (

@@ -795,6 +795,12 @@ fn terminate_daemon_state(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .setup(|app| {
             let (daemon_info, child) = ensure_or_spawn_daemon(app.handle())
                 .map_err(|e| Box::<dyn std::error::Error>::from(e))?;

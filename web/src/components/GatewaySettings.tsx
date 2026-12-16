@@ -42,11 +42,18 @@ import type {
 import { api } from '../lib/api';
 import { conversationPreferences, parseConversation } from '../../../src/conversation-preferences';
 import { desktopPreferences } from '../../../src/desktop-preferences';
-import { SettingsSearch } from './SettingsSearch';
+import { SettingsNavigation, usePageNames, type DetailPage, type SettingsPage, type ToolPage } from './SettingsNavigation';
+import { DataSettings, type LocalData } from './DataSettings';
+import { AboutPage, ToolDetails, isToolPage } from './ToolDetails';
+import { ReadingSettings } from './ReadAloud';
+import { changeLoginLaunch, loginLaunch } from '../lib/login-launch';
+import { GeneralSettings } from './GeneralSettings';
+import { SettingRow } from './SettingRow';
 import { ShortcutSettings } from './ShortcutSettings';
-import { DesktopSettings } from './DesktopSettings';
+import { DesktopSettings, validPalettes } from './DesktopSettings';
 import { ConversationSettings } from './ConversationSettings';
 import { canTranscribe, chatCandidate, PLAYGROUND_BASE_URL } from '../../../src/model-selection';
+import { parseSpeed } from '../../../src/inference-speed';
 import { ModelPrices, priceDrafts, readPrices } from './ModelPrices';
 import { GatewayCredentials } from './GatewayCredentials';
 import { useI18n } from '../lib/i18n';
@@ -56,7 +63,8 @@ export interface GatewaySettingsProps {
   onSaveModifiedEnter: (enabled: boolean) => void;
   open: boolean;
   initialTab?: SettingsTab;
-  onOpenTool: (name: 'skills' | 'browser' | 'computer') => void;
+  onOpenTool: (name: ToolPage) => void;
+  localData: LocalData;
   settings: AppSettings;
   genes?: GeneDefinition[];
   probedModels: string[];
@@ -117,6 +125,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   open,
   initialTab = 'providers',
   onOpenTool,
+  localData,
   settings,
   genes = [],
   probedModels,
@@ -131,6 +140,9 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   onClose,
 }) => {
   const { locale, t } = useI18n();
+  const names = usePageNames();
+  const [detail, setDetail] = useState<DetailPage | null>(null);
+  const [shortcutReset, setShortcutReset] = useState(0);
   const [activeTab, setActiveTab] = useState<SettingsTab>('providers');
   const [gateways, setGateways] = useState<GatewayEndpoint[]>(settings.gateways);
   const [routing, setRouting] = useState<ModelRoutingConfig>(settings.modelRouting);
@@ -148,6 +160,18 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [piiRedaction, setPiiRedaction] = useState<boolean>(settings.piiRedaction);
   const [themeMode, setThemeMode] = useState<ThemeMode>(settings.themeMode);
   const [allowLanRemote, setAllowLanRemote] = useState<boolean>(settings.allowLanRemote);
+  const [webAccess, setWebAccess] = useState<boolean>();
+  const [localAccess, setLocalAccess] = useState<boolean>();
+  const access = (id: string) => !!genes.find(g => g.id === id)?.enabled;
+  const [plugins, setPlugins] = useState<boolean>();
+  const [login, setLogin] = useState<boolean | 'error'>();
+  const [loginDraft, setLoginDraft] = useState<boolean>();
+  useEffect(() => {
+    let active = true;
+    if (open) void loginLaunch().then(value => { if (active) setLogin(value); })
+      .catch(() => { if (active) setLogin('error'); });
+    return () => { active = false; };
+  }, [open]);
   const [draftModifiedEnter, setDraftModifiedEnter] = useState(modifiedEnter);
   useEffect(() => { if (open) setDraftModifiedEnter(modifiedEnter); }, [open, modifiedEnter]);
   const [selectedLocale, setSelectedLocale] = useState<AppLocale>(locale);
@@ -284,6 +308,11 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     }
   };
 
+  useEffect(() => () => {
+    revision.current++;
+    prevOpenRef.current = false;
+  }, []);
+
   // Initialize one draft on opening. Background refresh must never reset edits.
   useEffect(() => {
     if (prevOpenRef.current === open) return;
@@ -296,6 +325,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       return;
     }
     original.current = settings;
+    setDetail(null);
     setActiveTab(initialTab);
     setProbeError(null);
     setProbeNotice(null);
@@ -321,23 +351,24 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   }, [open, settings, probedModels, locale, initialTab]);
 
   const panel = useRef<HTMLDivElement>(null);
-  const [jump, setJump] = useState<{ tab: SettingsTab; selector: string } | null>(null);
+  const [jump, setJump] = useState<{ tab: SettingsPage; selector: string } | null>(null);
   useEffect(() => {
     if (!open || !panel.current) return;
     panel.current.scrollTop = 0;
-    if (activeTab === initialTab && activeTab !== 'providers') {
+    if (!detail && activeTab === initialTab && activeTab !== 'providers') {
       const selector = activeTab === 'shortcuts' ? '[data-shortcut=mode]'
         : activeTab === 'desktop' ? '[data-desktop=broadcast]' : activeTab === 'routing' ? '[data-role-model=chat]'
         : activeTab === 'conversation' ? '[data-pref=reasoningEffort]' : '[data-default-permission]';
       const target = panel.current.querySelector<HTMLElement>(selector);
       target?.focus({ preventScroll: true });
     }
-  }, [open, activeTab, initialTab]);
+  }, [open, activeTab, initialTab, detail]);
 
   useEffect(() => {
-    if (!open || !jump || !panel.current || jump.tab !== activeTab) return;
+    if (!open || !jump || !panel.current || jump.tab !== (detail ?? activeTab)) return;
     const root = panel.current;
     const target = root.querySelector<HTMLElement>(jump.selector)
+      ?? (jump.selector.startsWith('[data-color') || jump.selector === '[data-testid=color-preset]' ? root.querySelector<HTMLElement>('[data-testid=settings-theme]') : null)
       ?? (jump.selector === '[data-testid=check-chat]' ? root.querySelector<HTMLElement>('[data-testid=check-chat-guide]') : null)
       ?? root.querySelector<HTMLElement>('[data-testid=add-endpoint]')
       ?? root.querySelector<HTMLElement>('[data-settings-panel]');
@@ -350,7 +381,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     if (focus.tabIndex < 0) focus.tabIndex = -1;
     focus.focus({ preventScroll: true });
     focus.scrollIntoView({ block: 'center' });
-  }, [jump, activeTab, open]);
+  }, [jump, activeTab, detail, open]);
 
   if (!open) return null;
 
@@ -595,6 +626,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   };
 
   const handleSelectTab = (nextTab: SettingsTab) => {
+    setDetail(null);
     setActiveTab(nextTab);
     if (nextTab === 'diagnostics') {
       void loadLogs();
@@ -603,38 +635,46 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     }
   };
 
-  const handleSave = async (e: React.FormEvent, tool?: 'skills' | 'browser' | 'computer') => {
+  const handleSave = async (e: React.FormEvent, tool?: ToolPage) => {
     e.preventDefault();
     setSaving(true);
     setProbeError(null);
     try {
       const en = locale === 'en';
+      if (!validPalettes(desktop)) {
+        handleSelectTab('desktop');
+        throw new Error(en ? 'Choose more distinct text and background colors.' : '文字和背景颜色过于接近，请检查浅色和深色配色。');
+      }
       const budget = Number(dailyBudgetUsd);
       if (!dailyBudgetUsd.trim() || !Number.isFinite(budget) || budget < 0 || (budget > 0 && budget < 0.000001)) {
-        setActiveTab('safety');
+        handleSelectTab('safety');
         throw new Error(en ? 'Use 0 for unlimited, or at least $0.000001.' : '请输入至少 0.000001 美元，0 表示不限额。');
       }
+      if (prefs.speed) try { parseSpeed(prefs.speed); } catch {
+        jumpTo('safety', '[data-pref=speed]');
+        throw new Error(en ? 'Enter positive fast input and output prices, up to six decimal places.' : '快速模式需要大于 0 的输入和输出价格，最多六位小数。');
+      }
       try { parseConversation(prefs); } catch {
-        setActiveTab('conversation');
+        handleSelectTab('conversation');
         throw new Error(en ? 'Check the output limit and compaction threshold.' : '请检查输出上限和压缩阈值。');
       }
       const changed = (key: string) => edited.current.has(key) && !missing.includes(key);
       if (changed('voice') && voiceEnabledDraft && voiceConfig.provider === 'openai_stt' &&
           !gateways.some((g) => canTranscribe(g) && g.id === voiceConfig.sttGatewayId)) {
-        setActiveTab('capabilities');
+        handleSelectTab('capabilities');
         throw new Error(en ? 'Select an enabled speech gateway before using transcription.' : '请先选择已启用的语音服务商。录音仅发送给该服务商。');
       }
       let customPricing: AppSettings['customPricing'];
       if (changed('pricing')) {
         try { customPricing = readPrices(prices); } catch {
-          setActiveTab('safety');
+          handleSelectTab('safety');
           throw new Error(en ? 'Use unique model IDs, input and output prices, and up to six decimals. Prices cannot be negative.'
             : '请填写不重复的模型 ID、输入价和输出价。价格不能为负数，最多六位小数。');
         }
       }
       if (changed('search') && webSearchConfig.mode === 'mcp' &&
           (!webSearchConfig.mcpServerId?.trim() || !webSearchConfig.mcpToolName?.trim())) {
-        setActiveTab('capabilities');
+        handleSelectTab('capabilities');
         throw new Error(en ? 'Enter the MCP server ID and search tool name.' : '请填写 MCP 服务 ID 和搜索工具名。');
       }
       const applyGene = (id: string, val: boolean) =>
@@ -646,6 +686,11 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
           pinnedVersion: docParserConfig.pinnedVersion?.trim(), pinnedSha256: docParserConfig.pinnedSha256?.trim(),
         });
       }
+      if (changed('search') && !(webAccess ?? access('web_research'))) {
+        jumpTo('configuration', '[data-testid=allow-web-search]');
+        throw new Error(en ? 'Enable web search before changing its source.' : '请先启用网页搜索，再更改搜索源。');
+      }
+      if (webAccess && !access('web_research')) await applyGene('web_research', true);
       if (changed('search')) {
         await api.saveWebSearchConfig({
           mode: webSearchConfig.mode, searxngUrl: webSearchConfig.searxngUrl?.trim(),
@@ -676,9 +721,24 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       await onSaveAll({
         gateways: gatewaysDirty ? gateways : undefined, routing: routingDirty ? routing : undefined, settings: patch,
       });
-      if (tool && tool !== 'computer') {
+      if (tool === 'skills' || tool === 'browser') {
         const gene = tool === 'skills' ? 'skills_registry' : 'controlled_browser';
         if (!genes?.find(g => g.id === gene)?.enabled) await applyGene(gene, true);
+      }
+      if (webAccess === false && access('web_research')) await applyGene('web_research', false);
+      if (localAccess !== undefined && localAccess !== access('local_rag')) await applyGene('local_rag', localAccess);
+      if (plugins !== undefined && plugins !== !!genes.find(g => g.id === 'ts_extensions')?.enabled) {
+        await applyGene('ts_extensions', plugins);
+      }
+      if (loginDraft !== undefined && typeof login === 'boolean' && loginDraft !== login) {
+        try {
+          await changeLoginLaunch(loginDraft);
+          setLogin(loginDraft);
+        } catch {
+          handleSelectTab('safety');
+          throw new Error(en ? 'Other settings saved. Check the login item in your system settings.'
+            : '其他设置已保存。无法确认登录时启动，请在系统的启动项中检查。');
+        }
       }
       onSaveModifiedEnter(draftModifiedEnter);
       onClose();
@@ -719,80 +779,62 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     ['computer', 'live_pilot', en ? 'Computer control' : '电脑控制', en ? 'Select one supported window on Windows.' : '选择一个支持的 Windows 窗口。'],
   ] as const;
 
+  const activePage = detail ?? activeTab;
+  const selectDetail = (page: DetailPage) => {
+    setJump(null);
+    setDetail(page);
+    if (page === 'notifications') setActiveTab('desktop');
+    if (page === 'configuration') setActiveTab('conversation');
+    if (page === 'voice') setActiveTab('capabilities');
+  };
+  const jumpTo = (tab: SettingsPage, selector: string) => {
+    const main = tabs.find(t => t.id === tab);
+    if (main) handleSelectTab(main.id);
+    else selectDetail(tab as DetailPage);
+    if (tab === 'shortcuts') setShortcutReset(n => n + 1);
+    setJump({ tab, selector });
+  };
+  const primary = detail === null;
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[color-mix(in_srgb,var(--bg-canvas)_74%,transparent)] backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t.settings.title}
-    >
-      <div className="w-full max-w-[1030px] h-[min(788px,90vh)] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
-        {/* Modal Header */}
-        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Settings className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
-            <h2 className="text-sm font-semibold truncate">{t.settings.title}</h2>
-          </div>
-          <SettingsSearch tabs={tabs} bindings={desktop.shortcuts} onPick={(tab, selector) => {
-            handleSelectTab(tab);
-            setJump({ tab, selector });
-          }} />
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t.common.close}
-            className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
-          >
-            <X className="w-4 h-4" strokeWidth={1.5} />
-          </button>
-        </div>
-
-        <div className="flex-1 min-h-0 flex flex-col min-[930px]:flex-row">
-        <div role="tablist" aria-label={t.settings.title}
-          className="p-2 border-b min-[930px]:border-b-0 min-[930px]:border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] grid grid-cols-3 min-[930px]:flex min-[930px]:flex-col min-[930px]:w-40 gap-1 shrink-0 overflow-y-auto max-h-[31vh] min-[930px]:max-h-none">
-          {tabs.map(({ id, label, icon: Icon }, index) => {
-            const active = activeTab === id;
-            return (
-              <button key={id} type="button" role="tab" id={'settings-tab-' + id} aria-controls="settings-content"
-                data-settings-tab={id} aria-selected={active} tabIndex={active ? 0 : -1}
-                onClick={() => handleSelectTab(id)}
-                onKeyDown={event => {
-                  const delta = ['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 0;
-                  if (!delta && event.key !== 'Home' && event.key !== 'End') return;
-                  event.preventDefault();
-                  const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs[tabs.length - 1]
-                    : tabs[(index + delta + tabs.length) % tabs.length];
-                  handleSelectTab(next.id);
-                  document.getElementById('settings-tab-' + next.id)?.focus();
-                }}
-                className={'relative inline-flex min-w-0 items-center justify-center min-[930px]:justify-start gap-2 px-2 py-1.5 min-[930px]:py-2.5 text-xs font-medium cursor-pointer rounded-[var(--radius-sm)] ' +
-                  (active ? 'text-[var(--fg-primary)] bg-[var(--accent-soft)]' : 'text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]')}>
-                <Icon size={15} strokeWidth={1.7} className={active ? 'text-[var(--accent)] shrink-0' : 'shrink-0'} />
-                <span className="min-w-0 leading-4 [overflow-wrap:anywhere]">{label}</span>
-                {active && <span data-settings-active-bar={id} aria-hidden="true"
-                  className="absolute inset-x-1 bottom-0 h-0.5 min-[930px]:inset-x-auto min-[930px]:left-0 min-[930px]:inset-y-1 min-[930px]:h-auto min-[930px]:w-0.5 rounded-full bg-[var(--accent)]" />}
-              </button>
-            );
-          })}
-        </div>
-
-        <form onSubmit={handleSave} onChangeCapture={() => { formVersion.current++; if (probeError) setProbeError(null); if (probeNotice) setProbeNotice(null); }} className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-          <div id="settings-content" role="tabpanel" aria-labelledby={'settings-tab-' + activeTab} ref={panel} className="flex-1 overflow-y-auto p-3 min-[700px]:p-5 space-y-4">
-            {(activeTab === 'capabilities' || activeTab === 'integrations') && missing.length > 0 && (
+    <div className="settings-dialog fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={t.settings.title}>
+      <SettingsNavigation tabs={tabs} active={activePage} select={handleSelectTab} detail={selectDetail}
+        jump={jumpTo} bindings={desktop.shortcuts} close={onClose} />
+      <form onSubmit={handleSave} onChangeCapture={() => { formVersion.current++; if (probeError) setProbeError(null); if (probeNotice) setProbeNotice(null); }}
+        className="settings-sheet">
+        <div id="settings-content" role="tabpanel" aria-labelledby={'settings-tab-' + activePage} ref={panel} className="settings-scroll">
+          <div className="settings-body">
+            <div className="settings-heading">
+              <h2 tabIndex={-1}>{names[activePage][0]}</h2><p>{names[activePage][1]}</p>
+            </div>
+            {detail && isToolPage(detail) && <ToolDetails key={detail} page={detail} sessionId={localData.activeId}
+              routing={routing} genes={genes} disabled={saving || checking || probing || desktop.broadcast}
+              selectModel={() => jumpTo('routing','[data-role-model=reviewer]')}
+              launch={e => { if (e.currentTarget.form?.reportValidity()) void handleSave(e, detail); }} />}
+            {detail === 'about' && <AboutPage />}
+            {(detail === 'import' || detail === 'data' || detail === 'storage' || detail === 'archived' || detail === 'memory') &&
+              <DataSettings key={detail} page={detail} data={localData} />}
+            {(primary || detail === 'voice') && (activeTab === 'capabilities' || activeTab === 'integrations') && missing.length > 0 && (
               <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-[var(--status-warn)]">
                 {locale === 'en' ? 'Unavailable settings will stay unchanged' : '以下设置读取失败，保存时会保留原值'} · {missing.join(', ')}
                 <button type="button" onClick={() => void loadCapabilities()} className="underline cursor-pointer">{locale === 'en' ? 'Retry' : '重新读取'}</button>
               </div>
             )}
-            {activeTab === 'desktop' && <DesktopSettings value={desktop} onChange={setDesktop} theme={themeMode} onTheme={setThemeMode} />}
-            {activeTab === 'shortcuts' && <section data-settings-panel="shortcuts">
-              <ShortcutSettings value={desktop.shortcuts} onChange={shortcuts => setDesktop({ ...desktop, shortcuts })} />
+            {activeTab === 'desktop' && (primary || detail === 'notifications') &&
+              <DesktopSettings value={desktop} onChange={setDesktop} theme={themeMode} onTheme={setThemeMode} notificationsOnly={detail === 'notifications'} />}
+            {primary && activeTab === 'shortcuts' && <section data-settings-panel="shortcuts">
+              <ShortcutSettings modified={draftModifiedEnter} changeModified={setDraftModifiedEnter} resetSignal={shortcutReset}
+                value={desktop.shortcuts} onChange={shortcuts => setDesktop({ ...desktop, shortcuts })} />
             </section>}
-            {activeTab === 'conversation' && (
-              <ConversationSettings blockKeyPaste={desktop.blockKeyPaste} prefs={prefs} onChange={setPrefs} model={routing.chat.modelId} />
-            )}
+            {activeTab === 'conversation' && (primary || detail === 'configuration') &&
+              <ConversationSettings blockKeyPaste={desktop.blockKeyPaste} prefs={prefs} onChange={setPrefs}
+                model={routing.chat.modelId} routing={routing} modified={draftModifiedEnter}
+                localAccess={localAccess ?? access('local_rag')} webAccess={webAccess ?? access('web_research')}
+                changeLocal={setLocalAccess} changeWeb={setWebAccess} webSource={webSearchConfig.mode}
+                openSearch={() => jumpTo('capabilities','[data-testid=settings-web-search-mode]')}
+                openPermissions={() => jumpTo('safety','[data-default-permission]')} permission={defaultPermissionMode}
+                manage={() => selectDetail('memory')} agentOnly={detail === 'configuration'} />}
             {/* Tab 1: Providers */}
-            {activeTab === 'providers' && (
+            {primary && activeTab === 'providers' && (
               <section className="space-y-4" data-settings-panel="providers">
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div>
@@ -1220,7 +1262,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             )}
 
             {/* Tab 2: Model Roles */}
-            {activeTab === 'routing' && (
+            {primary && activeTab === 'routing' && (
               <section className="space-y-4" data-settings-panel="routing">
                 <div>
                   <h3 className="text-xs font-semibold text-[var(--fg-primary)]">
@@ -1298,9 +1340,10 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             )}
 
             {/* Tab 3: Capabilities & Sources (Wave 6 Unified Entry) */}
-            {activeTab === 'capabilities' && (
+            {activeTab === 'capabilities' && (primary || detail === 'voice') && (
               <section className="space-y-4 text-xs" data-settings-panel="capabilities">
-                <h3 className="font-medium">{en ? 'Desktop tools' : '桌面工具'}</h3>
+                {primary && <>
+                  <h3 className="font-medium">{en ? 'Desktop tools' : '桌面工具'}</h3>
                 <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]">
                   {toolLinks.map(([name, gene, title, description]) => {
                     const enabled = genes?.find(g => g.id === gene)?.enabled;
@@ -1503,6 +1546,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     />
                   </label>
                 </fieldset>
+                </>}
 
                 {/* 3. Voice Input Adapter */}
                 <fieldset disabled={disabledSource('voice')} onChangeCapture={() => edited.current.add('voice')} className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
@@ -1651,11 +1695,12 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     </div>
                   )}
                 </fieldset>
+                {detail === 'voice' && <ReadingSettings value={desktop} change={setDesktop}/>}
               </section>
             )}
 
             {/* Tab 4: Integrations & Channels (Wave 7 Optional Packs — all default OFF) */}
-            {activeTab === 'integrations' && (
+            {primary && activeTab === 'integrations' && (
               <section className="space-y-4 text-xs" data-settings-panel="integrations">
                 <div>
                   <h3 className="text-xs font-semibold text-[var(--fg-primary)]">
@@ -1765,110 +1810,20 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             )}
 
             {/* Tab 5: Safety, Theme & Language */}
-            {activeTab === 'safety' && (
-              <section className="space-y-4" data-settings-panel="safety">
+            {primary && activeTab === 'safety' && (
+              <section className="setting-groups" data-settings-panel="safety">
+                <GeneralSettings login={loginDraft ?? login} changeLogin={setLoginDraft}
+                  plugins={plugins ?? !!genes.find(g => g.id === 'ts_extensions')?.enabled} changePlugins={setPlugins}
+                  gateway={chatGateway} model={routing.chat.modelId} value={desktop} onChange={setDesktop} language={selectedLocale}
+                  setLanguage={setSelectedLocale} modified={draftModifiedEnter} changeModified={setDraftModifiedEnter}
+                  permission={defaultPermissionMode} setPermission={setDefaultPermissionMode} prefs={prefs} setPrefs={setPrefs} />
                 <div>
-                  <h3 className="text-xs font-semibold text-[var(--fg-primary)]">
-                    {t.settings.safetyHeading}
-                  </h3>
-                  <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
-                    {t.settings.safetyDesc}
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 min-[640px]:grid-cols-2 min-[820px]:grid-cols-3 gap-3 text-xs">
-                  <label className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
-                    <span className="text-[var(--fg-muted)] block">{t.settings.dailyBudgetLabel} · {locale === 'en' ? '0 = unlimited' : '0 表示不限额'}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      data-testid="settings-budget" required
-                      value={dailyBudgetUsd}
-                      onChange={(e) => setDailyBudgetUsd(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] tabular-nums omni-mono focus:outline-none focus:border-[var(--accent)]"
-                    />
-                  </label>
-
-                  <label className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
-                    <span className="text-[var(--fg-muted)] block">{t.settings.defaultScopeLabel}</span>
-                    <select
-                      data-default-permission
-                      value={defaultPermissionMode}
-                      onChange={(e) =>
-                        setDefaultPermissionMode(e.target.value as PermissionMode)
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
-                    >
-                      <option value="readonly">{t.composer.scopeReadonly}</option>
-                      <option value="workspace">{t.composer.scopeWorkspace}</option>
-                      <option value="auto">{t.composer.scopeAuto}</option>
-                    </select>
-                  </label>
-
-                  <label className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
-                    <span className="text-[var(--fg-muted)] block">{t.settings.languageLabel}</span>
-                    <select
-                      data-testid="settings-locale-select"
-                      value={selectedLocale}
-                      onChange={(e) => {
-                        const next = e.target.value === 'en' ? 'en' : 'zh-CN';
-                        setSelectedLocale(next);
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
-                    >
-                      <option value="zh-CN">简体中文</option>
-                      <option value="en">English</option>
-                    </select>
-                  </label>
-                </div>
-
-                <label className="flex items-start gap-2.5 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer text-xs">
-                  <input type="checkbox" data-testid="settings-modified-enter" checked={draftModifiedEnter}
-                    onChange={(e) => setDraftModifiedEnter(e.target.checked)} className="mt-0.5 accent-[var(--accent)]" />
-                  <span>
-                    <span className="block font-medium">{locale === 'en' ? 'Send with Ctrl/⌘+Enter' : '用 Ctrl/⌘+Enter 发送'}</span>
-                    <span className="block mt-0.5 text-[11px] text-[var(--fg-muted)]">{locale === 'en' ? 'Enter inserts a new line. Tab still queues while running. This device only.' : '开启后 Enter 换行，运行中仍可用 Tab 排队。仅在本机生效。'}</span>
-                  </span>
-                </label>
-
-                {/* Plain-language Permission Preset Guide */}
-                <div
-                  data-testid="permission-presets-guide"
-                  className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5 text-[11px]"
-                >
-                  <div className="font-medium text-[var(--fg-primary)]">
-                    {locale === 'en' ? 'When Approval Prompts Appear' : '哪些操作需要确认'}
-                  </div>
-                  <div className="grid grid-cols-1 min-[640px]:grid-cols-3 gap-2 text-[var(--fg-muted)]">
-                    <div>
-                      <span className="font-medium text-[var(--fg-primary)]">
-                        {t.composer.scopeReadonly}:{' '}
-                      </span>
-                      {locale === 'en'
-                        ? 'Prompts before every file write, edit, or shell command.'
-                        : '每次写入、修改文件或执行命令都会弹窗确认。'}
-                    </div>
-                    <div>
-                      <span className="font-medium text-[var(--fg-primary)]">
-                        {t.composer.scopeWorkspace}:{' '}
-                      </span>
-                      {locale === 'en'
-                        ? 'Allows safe edits inside the workspace; prompts on shell commands, deletes, or outside paths.'
-                        : '允许工作区内常规编辑。执行命令、删除或写入外部文件前需确认。'}
-                    </div>
-                    <div>
-                      <span className="font-medium text-[var(--fg-primary)]">
-                        {t.composer.scopeAuto}:{' '}
-                      </span>
-                      {locale === 'en'
-                        ? 'Auto-runs normal workspace tasks; still prompts on destructive, out-of-workspace, or external-send actions.'
-                        : '自动执行常规任务。高风险删除、写入外部文件或向外发送前仍需确认。'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-2.5 text-xs">
+                  <h3>{en ? 'Budget and privacy' : '预算与隐私'}</h3>
+                  <SettingRow title={t.settings.dailyBudgetLabel} help={en ? '0 = unlimited' : '0 表示不限额'}>
+                    <input type="number" aria-label={t.settings.dailyBudgetLabel} min={0} step="any" data-testid="settings-budget" required
+                      value={dailyBudgetUsd} onChange={e => setDailyBudgetUsd(e.target.value)} />
+                  </SettingRow>
+<div className="settings-checklist">
                   <label className="flex items-start gap-2.5 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer hover:border-[var(--accent)]">
                     <input
                       type="checkbox"
@@ -1948,6 +1903,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     </div>
                   </label>
                 </div>
+                </div>
                 <ModelPrices rows={prices} selectedModel={routing.chat.modelId ?? ''} models={modelChoices}
                   expanded={edited.current.has('pricing')}
                   onChange={(next) => { edited.current.add('pricing'); setPrices(next); }} />
@@ -1955,7 +1911,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             )}
 
             {/* Tab 4: Logs */}
-            {activeTab === 'diagnostics' &&
+            {primary && activeTab === 'diagnostics' &&
               (() => {
                 const filteredLogs = daemonLogs.filter((line) => {
                   if (
@@ -2083,11 +2039,12 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   </section>
                 );
               })()}
+            </div>
           </div>
 
           {probeError && <div role="alert" className="mx-5 mb-2 px-3 py-2 text-xs max-h-20 overflow-auto break-words text-[var(--status-danger)]">{probeError}</div>}
-          <div className="px-5 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-end gap-2 shrink-0">
-            {activeTab === 'diagnostics' ? (
+          <div className="settings-footer">
+            {primary && activeTab === 'diagnostics' ? (
               <button
                 type="button"
                 onClick={onClose}
@@ -2114,10 +2071,8 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                 </button>
               </>
             )}
-          </div>
-        </form>
         </div>
-      </div>
+      </form>
     </div>
   );
 };

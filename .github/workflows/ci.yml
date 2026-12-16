@@ -116,6 +116,7 @@ jobs:
           node --check scripts/verify-windows-desktop.mjs
           node --check scripts/verify-desktop-window.mjs
           node --check scripts/verify-wave10.mjs
+          node --check scripts/verify-wave11.mjs
 
       - name: Typecheck
         shell: bash
@@ -150,8 +151,9 @@ jobs:
         shell: bash
         run: node scripts/verify-phase3.mjs
 
-      - name: Run Wave 1–10 end-to-end regressions
+      - name: Run Wave 1–11 end-to-end regressions
         env:
+          OMNIKERNEL_WAVE11_SCREENSHOT_DIR: ${{ runner.temp }}/wave11-ui
           OMNIKERNEL_WAVE10_SCREENSHOT_DIR: ${{ runner.temp }}/wave10-ui
           OMNIKERNEL_WAVE9_SCREENSHOT_DIR: ${{ runner.temp }}/wave9-ui
           OMNIKERNEL_WAVE8_SCREENSHOT_DIR: ${{ runner.temp }}/wave8-ui
@@ -164,6 +166,15 @@ jobs:
       - name: Verify real Chromium UI
         shell: bash
         run: npm run verify:ui
+
+      - name: Upload Wave 11 project and settings fixture screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wave11-ui-${{ matrix.os }}
+          path: ${{ runner.temp }}/wave11-ui/*.png
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload Wave 10 desktop fixture screenshots
         if: always()

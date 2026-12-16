@@ -81,6 +81,7 @@ import {
   handleStaticUi,
   McpAppSandboxManager,
 } from './routes/sandbox.js';
+import { existingFolder, handleDesktopRoutes } from './routes/desktop.js';
 import { handleSessionRoutes } from './routes/sessions.js';
 import { handleWave3Routes } from './routes/wave3.js';
 import { handleWave4Routes } from './routes/wave4.js';
@@ -310,6 +311,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     },
   });
   const extensionManager = new ExtensionManager({
+    enabled: () => geneCatalog.isEnabled('ts_extensions'),
     dataDir: config.dataDir,
     workspaceDir: config.workspaceDir,
     toolRegistry,
@@ -588,7 +590,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     );
     return {
       locale: isValidLocale(stored.locale) ? stored.locale : 'zh-CN',
-      themeMode: isValidThemeMode(stored.themeMode) ? stored.themeMode : 'omarchy',
+      themeMode: isValidThemeMode(stored.themeMode) ? stored.themeMode : process.platform === 'linux' ? 'omarchy' : 'dark',
       uiMode: isValidUiMode(stored.uiMode) ? stored.uiMode : 'control',
       defaultPermissionMode: isValidPermissionMode(stored.defaultPermissionMode)
         ? stored.defaultPermissionMode
@@ -643,6 +645,12 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (patch.desktop !== undefined) {
       try {
         nextStored.desktop = parseDesktop(patch.desktop, desktopPreferences(current.desktop));
+        const folder = nextStored.desktop.independentFolder;
+        if (folder && folder !== current.desktop?.independentFolder) nextStored.desktop.independentFolder = existingFolder(folder);
+        const shell = nextStored.desktop.terminalShell;
+        if (shell && shell !== 'default' && (process.platform === 'win32') !== ['cmd', 'powershell'].includes(shell)) {
+          throw new Error('Unsupported shell on this operating system.');
+        }
       } catch (err) {
         throw new HttpRequestError(400, (err as Error).message);
       }
@@ -821,6 +829,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (await handleWave5Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave6Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave7Routes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleDesktopRoutes(routeCtx, method, pathname, req, res)) return;
     if (await handleSessionRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleGatewayRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleAutomationRoutes(routeCtx, method, pathname, segments, url, req, res)) return;

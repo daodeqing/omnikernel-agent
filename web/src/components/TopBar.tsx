@@ -35,7 +35,7 @@ export interface TopBarProps {
   spaces: SpaceRecord[];
   activeSpaceId: string;
   onSelectSpace: (spaceId: string) => void;
-  onCreateSpace: (input: { name: string; workspacePath: string }) => Promise<void>;
+  onCreateSpace: () => void;
   onDeleteSpace?: (spaceId: string) => Promise<void>;
   uiMode: UiMode;
   modeShortcut: string;
@@ -105,9 +105,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const { locale, toggleLocale, t } = useI18n();
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
-  const [creatingSpace, setCreatingSpace] = useState(false);
-  const [newSpaceName, setNewSpaceName] = useState('');
-  const [newSpacePath, setNewSpacePath] = useState('');
+
   const [microOpen, setMicroOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
@@ -120,7 +118,6 @@ export const TopBar: React.FC<TopBarProps> = ({
       const target = e.target as Node | null;
       if (spaceMenuOpen && spaceMenuRef.current && target && !spaceMenuRef.current.contains(target)) {
         setSpaceMenuOpen(false);
-        setCreatingSpace(false);
       }
       if (microOpen && microRef.current && target && !microRef.current.contains(target)) {
         setMicroOpen(false);
@@ -147,18 +144,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const cacheHitPct = Math.round((budget.cacheHitRate || 0) * 100);
   const coldStartOverBudget = coldStart.totalTokens >= coldStart.budgetLimit;
 
-  const handleCreateSpaceSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newSpaceName.trim()) return;
-    await onCreateSpace({
-      name: newSpaceName.trim(),
-      workspacePath: newSpacePath.trim() || activeSpace?.workspace_path || '.',
-    });
-    setNewSpaceName('');
-    setNewSpacePath('');
-    setCreatingSpace(false);
-    setSpaceMenuOpen(false);
-  };
+
 
   // A daemon connection and a saved route do not prove that a model can reply.
   const configured = locale === 'en' ? 'Configured' : '已配置';
@@ -183,10 +169,10 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"
-          onClick={onToggleLeftDrawer}
+          data-testid="toggle-sidebar" onClick={onToggleLeftDrawer}
           title={t.topbar.toggleLeftDrawer}
           aria-label={t.topbar.toggleLeftDrawer}
-          className="inline-flex min-[1440px]:hidden shrink-0 items-center justify-center w-8 h-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer relative transition-colors"
+          className="inline-flex shrink-0 items-center justify-center w-8 h-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer relative transition-colors"
         >
           <LayoutPanelLeft className="w-4 h-4" strokeWidth={1.5} />
           {pendingApprovalsCount > 0 && (
@@ -214,7 +200,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="inline-flex items-center gap-1 min-[760px]:gap-1.5 px-2 min-[760px]:px-2.5 py-1 rounded-[var(--radius-md)] text-xs bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] max-w-[min(100%,96px)] min-[760px]:max-w-[min(100%,140px)] min-[960px]:max-w-[min(100%,190px)] cursor-pointer transition-colors"
           >
             <span className="truncate font-medium text-[var(--fg-primary)]">
-              {localizeDefaultName(activeSpace?.name ?? 'Default Workspace', locale)}
+              {activeSpace?.id.startsWith('loose-') ? (locale === 'en' ? 'Chats · ' : '项目外 · ') : ''}{localizeDefaultName(activeSpace?.name ?? 'Default Workspace', locale)}
             </span>
             <ChevronDown className="w-3.5 h-3.5 text-[var(--fg-muted)] shrink-0" strokeWidth={1.5} />
           </button>
@@ -222,14 +208,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           {spaceMenuOpen && (
             <div className="absolute left-0 top-full mt-1.5 w-72 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-lg)] p-1.5 z-50">
               <div className="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)] flex items-center justify-between">
-                <span>{t.topbar.workspacesHeading}</span>
+                <span>{locale === 'en' ? 'Projects' : '项目'}</span>
                 <button
                   type="button"
-                  onClick={() => setCreatingSpace((v) => !v)}
+                  onClick={() => { setSpaceMenuOpen(false); onCreateSpace(); }}
                   className="inline-flex items-center gap-0.5 text-[var(--accent)] hover:underline cursor-pointer"
                 >
                   <Plus className="w-3 h-3" strokeWidth={1.5} />
-                  <span>{t.topbar.newWorkspace}</span>
+                  <span>{locale === 'en' ? 'New project' : '新建项目'}</span>
                 </button>
               </div>
 
@@ -252,7 +238,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       className="flex-1 min-w-0 text-left flex flex-col cursor-pointer"
                     >
                       <span className="font-medium truncate">
-                        {localizeDefaultName(sp.name, locale)}
+                        {sp.id.startsWith('loose-') ? (locale === 'en' ? 'Chats · ' : '项目外 · ') : ''}{localizeDefaultName(sp.name, locale)}
                       </span>
                       <span className="text-[11px] text-[var(--fg-muted)] omni-mono truncate">
                         {sp.workspace_path}
@@ -273,42 +259,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ))}
               </div>
 
-              {creatingSpace && (
-                <form
-                  onSubmit={handleCreateSpaceSubmit}
-                  className="mt-1.5 pt-1.5 border-t border-[var(--border-subtle)] space-y-1.5 px-1"
-                >
-                  <input
-                    type="text"
-                    value={newSpaceName}
-                    onChange={(e) => setNewSpaceName(e.target.value)}
-                    placeholder={t.topbar.workspaceNamePlaceholder}
-                    className="w-full px-2 py-1 text-xs rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
-                  />
-                  <input
-                    type="text"
-                    value={newSpacePath}
-                    onChange={(e) => setNewSpacePath(e.target.value)}
-                    placeholder={t.topbar.workspacePathPlaceholder}
-                    className="w-full px-2 py-1 text-xs omni-mono rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
-                  />
-                  <div className="flex justify-end gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setCreatingSpace(false)}
-                      className="px-2 py-1 text-[11px] rounded-[var(--radius-sm)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] cursor-pointer"
-                    >
-                      {t.common.cancel}
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-2 py-1 text-[11px] rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium cursor-pointer"
-                    >
-                      {t.common.create}
-                    </button>
-                  </div>
-                </form>
-              )}
+
             </div>
           )}
         </div>

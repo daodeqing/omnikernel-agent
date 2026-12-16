@@ -17,7 +17,7 @@ import { applyThemeState } from '../lib/ws-client';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   locale: 'zh-CN',
-  themeMode: 'omarchy',
+  themeMode: 'dark',
   uiMode: 'control',
   defaultPermissionMode: 'workspace',
   dailyBudgetUsd: 10,
@@ -58,7 +58,10 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   const [spaces, setSpaces] = useState<SpaceRecord[]>([]);
   const [activeSpaceId, setActiveSpaceId] = useState<string>('default-space');
   const [sessions, setSessions] = useState<SessionInboxItem[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string>('default-session');
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => {
+    try { return localStorage.getItem('omnikernel.lastChat') || 'default-session'; }
+    catch { return 'default-session'; }
+  });
   const [genes, setGenes] = useState<GeneDefinition[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [omarchyPalette, setOmarchyPalette] = useState<OmarchyPalette | null>(null);
@@ -90,7 +93,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   const autoDiscoveryRef = useRef(false);
 
   const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0],
+    () => sessions.find((s) => s.id === activeSessionId && !s.archived_at) ?? sessions.find(s => !s.archived_at),
     [sessions, activeSessionId],
   );
 
@@ -127,8 +130,8 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
       setProbedModels(Array.from(new Set(discovered)));
 
       setActiveSessionId((prev) => {
-        if (prev && data.sessions.some((s) => s.id === prev)) return prev;
-        return data.sessions[0]?.id ?? 'default-session';
+        if (prev && data.sessions.some((s) => s.id === prev && !s.archived_at)) return prev;
+        return data.sessions.find(s => !s.archived_at)?.id ?? 'default-session';
       });
 
       setActiveSpaceId((prev) => {
@@ -184,16 +187,17 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   }, [applyBootstrapData]);
 
   const handleCreateSession = useCallback(
-    async (uiMode: UiMode, locale: AppLocale, onCreated?: (id: string) => void) => {
+    async (uiMode: UiMode, locale: AppLocale, onCreated?: (id: string) => void, spaceId?: string) => {
       try {
         const titlePrefix = locale === 'en' ? 'Chat' : '对话';
         const created = await api.createSession({
-          spaceId: activeSpace?.id ?? activeSpaceId,
-          title: `${titlePrefix} ${sessions.length + 1}`,
+          spaceId: spaceId ?? activeSpace?.id ?? activeSpaceId,
+          title: `${titlePrefix} ${sessions.length + 1}`, autoTitle: true,
           uiMode,
           permissionMode: settings.defaultPermissionMode,
         });
         await refreshBootstrap();
+        setActiveSpaceId(created.space_id);
         setActiveSessionId(created.id);
         onCreated?.(created.id);
       } catch (err) {

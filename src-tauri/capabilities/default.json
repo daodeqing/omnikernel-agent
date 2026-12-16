@@ -3,5 +3,11 @@
   "identifier": "default",
   "description": "Default capability for OmniKernel Agent main window",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "autostart:allow-is-enabled",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "opener:allow-reveal-item-in-dir"
+  ]
 }

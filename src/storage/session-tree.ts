@@ -97,6 +97,39 @@ export class SessionTree {
     fs.writeFileSync(jsonlPath, content ? `${content}\n` : '', 'utf8');
   }
 
+  /** Import a single visible text branch. One transaction and one mirror write per file. */
+  importTextChat(spaceId: string, title: string, messages: { role: 'user' | 'assistant'; content: string }[]): SessionRecord {
+    const db = this.omniDb.db;
+    let mirror: string | null = null;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const chat = this.omniDb.createSession({ spaceId, title, permissionMode: 'readonly' });
+      const insert = db.prepare('INSERT INTO messages (id, session_id, parent_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      let parent: string | null = null;
+      for (const { role, content } of messages) {
+        const id = crypto.randomUUID();
+        insert.run(id, chat.id, parent, role, content, Date.now());
+        parent = id;
+      }
+      const result = this.omniDb.updateSession(chat.id, { active_leaf_id: parent })!;
+      const filename = this.getSessionJsonlPath(chat.id);
+      if (filename) {
+        const rows = this.getSessionTree(chat.id).nodes.map(node => JSON.stringify(node)).join('\n');
+        const fd = fs.openSync(filename, 'wx', 0o600);
+        mirror = filename;
+        try { fs.writeFileSync(fd, rows + '\n'); }
+        finally { fs.closeSync(fd); }
+      }
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } finally {
+        if (mirror) fs.rmSync(mirror, { force: true });
+      }
+      throw error;
+    }
+  }
+
   appendMessage(input: {
     id?: string;
     sessionId: string;

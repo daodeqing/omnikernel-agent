@@ -343,6 +343,33 @@ export const api = {
     return requestJson<BootstrapPayload>('/api/bootstrap');
   },
 
+  createProject(input: { name: string; workspacePath?: string; instructions?: string; uiMode: UiMode }) {
+    return requestJson<{ space: SpaceRecord; session: SessionRecord }>('/api/desktop/projects', { method: 'POST', body: JSON.stringify(input) });
+  },
+  newIndependentChat(uiMode: UiMode) {
+    return requestJson<SessionRecord>('/api/desktop/chat', { method: 'POST', body: JSON.stringify({ uiMode }) });
+  },
+  searchChats(query: string) {
+    return requestJson<{ ids: string[] }>('/api/desktop/search', { method: 'POST', body: JSON.stringify({ query }) });
+  },
+  autoArchive(activeId: string) {
+    return requestJson<{ archived: number }>('/api/desktop/auto-archive', { method: 'POST', body: JSON.stringify({ activeId }) });
+  },
+  folders(path: string) {
+    return requestJson<{ folder: string; parent: string; children: { name: string; path: string }[] }>(
+      '/api/desktop/folders', { method: 'POST', body: JSON.stringify({ path }) });
+  },
+  checkWorkspaceTools() {
+    return requestJson<{ node: string; sqlite: string; arch: string; platform: string;
+      terminal: { preferredBackend: string; rustPortablePtyAvailable: boolean; pythonPtyHelperAvailable: boolean } }>('/api/desktop/tools');
+  },
+  desktopStorage() {
+    return requestJson<{ messages: number; chats: number; databaseBytes: number; documents: number; platform: string; defaultFolder: string }>('/api/desktop/storage');
+  },
+  importChat(input: { spaceId: string; title: string; confirmed: true; messages: { role: string; content: string }[] }) {
+    return requestJson<SessionRecord>('/api/desktop/import', { method: 'POST', body: JSON.stringify(input) });
+  },
+
   async createSpace(input: {
     name: string;
     workspacePath: string;
@@ -357,7 +384,7 @@ export const api = {
 
   async updateSpace(
     id: string,
-    patch: { name?: string; workspacePath?: string; memoryBankMd?: string },
+    patch: { name?: string; workspacePath?: string; memoryBankMd?: string; projectInstructions?: string },
   ): Promise<SpaceRecord> {
     const res = await requestJson<SpaceRecord | { space: SpaceRecord }>(
       `/api/spaces/${encodeURIComponent(id)}`,
@@ -400,6 +427,7 @@ export const api = {
   async createSession(input: {
     spaceId?: string;
     title: string;
+    autoTitle?: boolean;
     uiMode?: UiMode;
     permissionMode?: PermissionMode;
     modelId?: string | null;
@@ -416,9 +444,9 @@ export const api = {
     patch: Partial<
       Pick<
         SessionRecord,
-        'title' | 'status' | 'active_leaf_id' | 'ui_mode' | 'permission_mode' | 'model_id'
+        'title' | 'status' | 'active_leaf_id' | 'ui_mode' | 'permission_mode' | 'model_id' | 'reasoning_effort'
       >
-    >,
+    > & { pinned?: boolean; archived?: boolean },
   ): Promise<SessionRecord> {
     const res = await requestJson<SessionRecord | { session: SessionRecord }>(
       `/api/sessions/${encodeURIComponent(id)}`,

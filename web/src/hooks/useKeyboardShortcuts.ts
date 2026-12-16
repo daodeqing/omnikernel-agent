@@ -1,11 +1,11 @@
 import { useEffect } from 'react';
-import { actions, type DesktopBindings } from '../../../src/desktop-shortcuts';
+import { actions, type DesktopBindings, type ShortcutAction } from '../../../src/desktop-shortcuts';
 import type { UiMode } from '../../../src/types';
 
 export interface KeyboardShortcutsOptions {
   disabled: boolean;
   bindings: DesktopBindings;
-  onUtility: (name: 'temporary' | 'skills' | 'browser' | 'computer') => void;
+  onUtility: (name: ShortcutAction) => void;
   uiMode: UiMode;
   modals: {
     paletteOpen: boolean;
@@ -29,6 +29,14 @@ export interface KeyboardShortcutsOptions {
   onToggleLeftRailOrDrawer: () => void;
   onCollapseSidebars: () => void;
   onToggleRightInspector: () => void;
+}
+
+export function shortcutKey(e: KeyboardEvent) {
+  if (e.getModifierState('AltGraph') || e.isComposing || e.keyCode === 229) return '';
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.altKey && !e.shiftKey) return 'Ctrl+Alt+' + e.key.toUpperCase();
+  if (mod && !e.altKey) return (e.shiftKey ? 'Ctrl+Shift+' : 'Ctrl+') + e.key.toUpperCase();
+  return !mod && e.altKey && !e.shiftKey ? 'Alt+' + e.key : '';
 }
 
 export function useKeyboardShortcuts(opts: KeyboardShortcutsOptions): void {
@@ -80,12 +88,12 @@ export function useKeyboardShortcuts(opts: KeyboardShortcutsOptions): void {
         return;
       }
 
-      const key = mod && !e.altKey
-        ? e.shiftKey ? 'Ctrl+Shift+' + e.key.toUpperCase() : 'Ctrl+' + e.key
-        : !mod && e.altKey && !e.shiftKey ? 'Alt+' + e.key : '';
-      if (!key || e.getModifierState('AltGraph')) return;
+      const key = shortcutKey(e);
+      if (!key) return;
       const action = actions.find(name => bindings[name] === key);
       if (!action) return;
+      // Only the composer can send. It also owns IME, attachment and queue checks.
+      if (action === 'send' || action === 'steer' || action === 'queue') return;
       if (Object.values(modals).some(Boolean) && action !== 'settings' && action !== 'collapse') return;
       e.preventDefault();
       if (e.repeat) return;

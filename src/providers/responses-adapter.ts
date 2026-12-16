@@ -14,8 +14,9 @@ function items(value: unknown): WireItem[] {
 export function buildResponsesPayload(
   req: CompleteChatRequest, model: string, stream: boolean, tools: unknown[] | undefined, scope: string,
 ): Record<string, unknown> {
-  const input: WireItem[] = [];
-  for (const msg of req.messages) {
+  const replay = req.persistent?.prepare(req.messages);
+  const input: WireItem[] = [...(replay?.history ?? [])];
+  for (const msg of replay?.messages ?? req.messages) {
     if (msg.role === 'tool') {
       input.push({ type: 'function_call_output', call_id: msg.tool_call_id, output: extractMessageText(msg.content) });
       continue;
@@ -34,13 +35,21 @@ export function buildResponsesPayload(
     }
   }
   const payload: WireItem = { model, input, stream, store: false, max_output_tokens: req.maxTokens ?? 4096 };
+  if (req.serviceTier) payload.service_tier = req.serviceTier;
   if (tools?.length) {
     payload.tools = items(tools).map((tool) => ({
       type: 'function', ...(tool.function as WireItem), strict: false,
     }));
   }
-  if (req.reasoningEffort && req.reasoningEffort !== 'default' && supportsReasoningEffort(model)) {
+  if (req.persistent) {
+    payload.include = ['reasoning.encrypted_content'];
+    payload.tools = [...items(payload.tools), { type: 'clock' }];
+    payload.reasoning = { experimental: { persistent: { deadline: '24h' } } };
+  } else if (req.reasoningEffort && req.reasoningEffort !== 'default' && supportsReasoningEffort(model, req.reasoningEffort)) {
     payload.reasoning = { effort: req.reasoningEffort };
+  }
+  if (req.reasoningSummary === 'auto' && supportsReasoningEffort(model)) {
+    payload.reasoning = { ...(payload.reasoning as WireItem | undefined), summary: 'auto' };
   }
   return payload;
 }
@@ -50,10 +59,12 @@ function tokenCount(value: unknown): number {
 }
 
 export async function readResponses(
-  response: Response, model: string, gatewayId: string, req: CompleteChatRequest, scope: string,
+  response: Response, model: string, gatewayId: string, req: CompleteChatRequest, scope: string, payload: WireItem,
 ): Promise<CompleteChatResponse> {
   let final: WireItem | undefined;
   let streamed = '';
+  let summary = '';
+  const showSummary = req.reasoningSummary === 'auto' && supportsReasoningEffort(model);
   const event = (line: string) => {
     if (!line.startsWith('data:')) return;
     const raw = line.slice(5).trim();
@@ -64,6 +75,9 @@ export async function readResponses(
         streamed += chunk.delta;
         req.onDelta?.({ text: chunk.delta });
       }
+    } else if (showSummary && chunk.type === 'response.reasoning_summary_text.delta' && typeof chunk.delta === 'string') {
+      summary += chunk.delta;
+      req.onDelta?.({ reasoning: chunk.delta });
     } else if (chunk.type === 'response.completed' || chunk.type === 'response.incomplete') {
       final = chunk.response as WireItem;
     } else if (chunk.type === 'error' || chunk.type === 'response.failed') {
@@ -97,6 +111,11 @@ export async function readResponses(
     const text = output.filter((item) => item.type === 'message')
       .flatMap((item) => items(item.content))
       .map((part) => String(part.text ?? part.refusal ?? '')).join('');
+    if (showSummary && !summary) {
+      summary = output.filter(row => row.type === 'reasoning').flatMap(row => items(row.summary))
+        .filter(part => part.type === 'summary_text' && typeof part.text === 'string').map(part => part.text).join('\n');
+      if (summary) req.onDelta?.({ reasoning: summary });
+    }
     if (!streamed && text) req.onDelta?.({ text });
     const usage = final.usage as WireItem | undefined;
     const details = usage?.input_tokens_details as WireItem | undefined;
@@ -112,21 +131,25 @@ export async function readResponses(
         }
         const args = safeParseToolArguments(item.arguments);
         if ('_raw' in args) throw new Error('Incomplete function arguments');
-        if (!toolCalls.length && encrypted.length) req.responseContext?.set(scope + item.call_id, encrypted);
+        if (!req.persistent && !toolCalls.length && encrypted.length) req.responseContext?.set(scope + item.call_id, encrypted);
         toolCalls.push({ id: item.call_id, name: item.name, arguments: args, rawArguments: item.arguments });
       }
     }
+    const stopped = final.status === 'incomplete'
+      ? (final.incomplete_details as WireItem | undefined)?.reason === 'reasoning_deadline_exceeded'
+        ? 'reasoning_deadline_exceeded' : 'length'
+      : req.persistent?.accept(items(payload.input), output, toolCalls.map(call => call.id));
     return {
-      content: text || streamed, toolCalls, gatewayId,
+      content: text || streamed, toolCalls: stopped ? [] : toolCalls, gatewayId, ...(summary && { reasoningContent: summary }),
       modelUsed: typeof final.model === 'string' ? final.model : model,
       promptTokens: tokenCount(usage?.input_tokens), completionTokens: tokenCount(usage?.output_tokens),
       cachedTokens: tokenCount(details?.cached_tokens),
-      finishReason: final.status === 'incomplete' ? 'length' : toolCalls.length ? 'tool_calls' : 'stop',
+      finishReason: stopped ?? (toolCalls.length ? 'tool_calls' : 'stop'),
     };
   } catch {
     // Never repeat a billable request after a successful HTTP response with incomplete data.
     throw new StreamInterruptedError('Responses stream failed or closed before completion', {
-      partialDelivered: !!streamed, unknownUsage: true,
+      partialDelivered: !!(streamed || summary), unknownUsage: true,
     });
   }
 }

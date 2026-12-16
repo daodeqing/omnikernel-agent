@@ -1,4 +1,5 @@
 import { conversationGuidance, conversationPreferences } from '../conversation-preferences.js';
+import { PersistentTurn } from '../providers/persistent-turn.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { AppConfig } from '../config.js';
@@ -437,6 +438,18 @@ export class AgentLoop {
       ...(input.explicitSkill ? { branchLabel: `skill:${input.explicitSkill.key} · ${input.explicitSkill.hash.slice(0, 12)}` } : {}),
     });
 
+    if (!session.active_leaf_id) {
+      // Titles appear in project pickers, exports and desktop history. Avoid surfacing
+      // paths, codes, pasted credentials or text from privacy-sensitive turns.
+      const first = input.content.trim().split(/\r?\n/, 1)[0].trim();
+      const desktop = this.db.getSetting<Partial<AppSettings>>('settings', {}).desktop;
+      const safe = !desktop?.broadcast && desktop?.showPreviews !== false &&
+        !input.explicitSkill && !input.memoryDisabled && !input.piiRedaction && input.actorId === 'local-master' &&
+        first.length > 1 && !/^[\/@#>$]|[\\/=@]|\d{5,}|[a-z0-9_-]{20,}|[\u0000-\u001f\u202a-\u202e\u2066-\u2069]|密钥|密码|令牌|验证码|passw|api.?key|token|secret|bearer/i.test(first);
+      const title = safe ? Array.from(first).slice(0, 40).join('') : null;
+      this.db.titleNewChat(session.id, title ? title + (first.length > title.length ? '…' : '') : null);
+    }
+
     for (const doc of resolvedDocAttachments) {
       this.db.createMessageAttachment({
         messageId: userMessage.id,
@@ -641,6 +654,7 @@ export class AgentLoop {
       }
 
       const responseContext = new Map<string, unknown[]>();
+      let persistent: PersistentTurn | undefined;
       const skillContext = input.explicitSkill ? {
         messageId: userMessageId,
         instructions: `[User-selected skill ${input.explicitSkill.key}, this turn only. No permission grants or automatic script execution.]\n${input.explicitSkill.body}`,
@@ -780,10 +794,18 @@ export class AgentLoop {
 
         const activeTools = this.toolRegistry.getActiveToolSchemas(sessionId, memoryDisabled);
 
+        if (step === 0 && prefs.persistent && input.actorId === 'local-master' && !input.memoryDisabled &&
+            (!input.modelOverride || input.modelOverride === session.model_id) && !input.roleOverride &&
+            !session.reasoning_effort && !broadcasting) {
+          persistent = PersistentTurn.start(this.gatewayPool.getGateways(), routing, session.model_id);
+        }
+        if (persistent && (!prefs.persistent || savedSettings.desktop?.broadcast || session.reasoning_effort)) {
+          throw new Error(savedSettings.locale === 'en' ? 'Persistent mode stopped after a settings change.' : '设置已更改，Persistent 模式已停止。');
+        }
         const hasPinnedModel = Boolean(input.modelOverride?.trim() || session.model_id?.trim());
         const role: ModelRole =
           input.roleOverride ??
-          (step === 0 || hasPinnedModel ? 'chat' : routing.executor.modelId ? 'executor' : 'chat');
+          (step === 0 || hasPinnedModel || persistent ? 'chat' : routing.executor.modelId ? 'executor' : 'chat');
         const routeTarget = routing[role] ?? routing.chat;
         const explicitModel =
           input.modelOverride?.trim() ||
@@ -796,7 +818,10 @@ export class AgentLoop {
         const activeLocale: AppLocale = savedSettings.locale === 'en' ? 'en' : 'zh-CN';
         const compacted = compactChatMessages(messages, { maxContextTokens: prefs.compactAtTokens, thresholdRatio: 1 });
         broadcasting ||= savedSettings.desktop?.broadcast === true;
-        const guidance = conversationGuidance(prefs, broadcasting);
+        // Project instructions are explicit user context, separate from on-demand project memory.
+        const project = !broadcasting && !memoryDisabled && space?.project_instructions?.trim();
+        const guidance = [conversationGuidance(prefs, broadcasting),
+          project ? '[Project instructions]\n' + project : ''].filter(Boolean).join('\n');
         if (guidance && (!input.actorId || input.actorId === 'local-master')) {
           // User preferences are user context, not kernel policy or a persistent message.
           compacted.messages.splice(1, 0, {
@@ -813,9 +838,11 @@ export class AgentLoop {
           sessionId,
           runId,
           stepId: `step_${step + 1}`,
-          gatewayId: routeTarget.gatewayId,
-          modelId: explicitModel,
+          persistent,
+          gatewayId: persistent?.gatewayId ?? routeTarget.gatewayId,
+          modelId: persistent?.modelId ?? explicitModel,
           sessionModelId: session.model_id,
+          reasoningEffort: role === 'chat' ? session.reasoning_effort : undefined,
           messages: compacted.messages,
           responseContext,
           tools: activeTools,
@@ -855,7 +882,12 @@ export class AgentLoop {
           }
         }
 
-        const suffix = resp.finishReason === 'length' || resp.finishReason === 'max_tokens'
+        const suffix = resp.finishReason === 'persistent_unconfirmed'
+          ? (activeLocale === 'en' ? '\n\n[Provider did not confirm the Persistent deadline. Stopped before running more tools.]'
+            : '\n\n[服务商未确认有效的 Persistent 截止时间，已停止后续工具调用。]')
+          : resp.finishReason === 'reasoning_deadline_exceeded'
+          ? (activeLocale === 'en' ? '\n\n[Persistent deadline reached.]' : '\n\n[已达到 Persistent 模式的时间上限。]')
+          : resp.finishReason === 'length' || resp.finishReason === 'max_tokens'
           ? (activeLocale === 'en' ? '\n\n[Output limit reached. Raise it in Conversation settings.]' : '\n\n[已达到输出上限，可在「对话与执行」中调高。]') : '';
         if (suffix) {
           resp.toolCalls = [];
@@ -1180,6 +1212,8 @@ export class AgentLoop {
           completionTokens: resp.completionTokens,
           cachedTokens: resp.cachedTokens,
         });
+
+        if (persistent && suffix) break;
 
         // If gentle Codex Enter steering arrived mid-stream, continue immediately without aborting!
         if (runState.steeringBuffer.length > 0) {

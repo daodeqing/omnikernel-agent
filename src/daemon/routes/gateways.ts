@@ -357,6 +357,7 @@ export async function handleGatewayRoutes(
         throw new HttpRequestError(400, `Capability ${geneId} is a locked security invariant`);
       }
       gene = ctx.geneCatalog.setGeneEnabled(geneId, body.enabled) ?? gene;
+      if (geneId === 'ts_extensions' && !body.enabled) ctx.extensionManager.unload();
       if (geneId === 'live_pilot' && !body.enabled) ctx.livePilotBridge.stopAll();
       if (geneId === 'omarchy_theme_sync') {
         if (body.enabled) {

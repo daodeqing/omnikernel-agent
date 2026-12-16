@@ -223,6 +223,7 @@ function mapSpaceRow(row: SqlRow): SpaceRecord {
     name: asString(row.name),
     workspace_path: asString(row.workspace_path),
     memory_bank_md: asString(row.memory_bank_md, ''),
+    project_instructions: asString(row.project_instructions, ''),
     created_at: asNumber(row.created_at),
     updated_at: asNumber(row.updated_at),
   };
@@ -239,6 +240,9 @@ function mapSessionRow(row: SqlRow): SessionRecord {
     permission_mode: asString(row.permission_mode, 'workspace') as PermissionMode,
     model_id: asNullableString(row.model_id),
     worktree_id: asNullableString(row.worktree_id),
+    reasoning_effort: asNullableString(row.reasoning_effort) as SessionRecord['reasoning_effort'],
+    pinned_at: row.pinned_at == null ? null : asNumber(row.pinned_at),
+    archived_at: row.archived_at == null ? null : asNumber(row.archived_at),
     worktree_path: asNullableString(row.worktree_path),
     created_at: asNumber(row.created_at),
     updated_at: asNumber(row.updated_at),
@@ -1187,6 +1191,14 @@ export class OmniDatabase {
         CREATE INDEX IF NOT EXISTS idx_a2a_artifacts_task ON a2a_artifacts(task_id, created_at ASC);
       `);
     });
+
+    runMigration(8, 'desktop_chat_preferences', () => {
+      this.addColumnIfMissing('spaces', 'project_instructions', "TEXT NOT NULL DEFAULT ''");
+      this.addColumnIfMissing('sessions', 'reasoning_effort', 'TEXT');
+      this.addColumnIfMissing('sessions', 'pinned_at', 'INTEGER');
+      this.addColumnIfMissing('sessions', 'archived_at', 'INTEGER');
+    this.addColumnIfMissing('sessions', 'auto_title', 'INTEGER NOT NULL DEFAULT 0');
+    });
   }
 
   getRawDb(): DatabaseSync {
@@ -1286,7 +1298,7 @@ export class OmniDatabase {
 
   updateSpace(
     id: string,
-    patch: { name?: string; workspacePath?: string; memoryBankMd?: string },
+    patch: { name?: string; workspacePath?: string; memoryBankMd?: string; projectInstructions?: string },
   ): SpaceRecord | undefined {
     const existing = this.getSpace(id);
     if (!existing) {
@@ -1302,10 +1314,10 @@ export class OmniDatabase {
     this.db
       .prepare(
         `UPDATE spaces
-         SET name = ?, workspace_path = ?, memory_bank_md = ?, updated_at = ?
+         SET name = ?, workspace_path = ?, memory_bank_md = ?, project_instructions = ?, updated_at = ?
          WHERE id = ?`,
       )
-      .run(name, workspacePath, memoryBankMd, updatedAt, id);
+      .run(name, workspacePath, memoryBankMd, patch.projectInstructions ?? existing.project_instructions ?? '', updatedAt, id);
 
     return this.getSpace(id);
   }
@@ -1319,8 +1331,19 @@ export class OmniDatabase {
     if (!existing) {
       return { deleted: false, reason: `Space not found: ${id}` };
     }
-    this.db.prepare('DELETE FROM spaces WHERE id = ?').run(id);
-    return { deleted: true };
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM spaces WHERE id = ?').run(id);
+      if (!this.db.prepare('SELECT 1 FROM sessions WHERE archived_at IS NULL LIMIT 1').get()) {
+        const spaceId = this.getSpace('default-space')?.id ?? this.listSpaces()[0].id;
+        this.createSession({ spaceId, title: 'Main Session', autoTitle: true, permissionMode: 'readonly' });
+      }
+      this.db.exec('COMMIT');
+      return { deleted: true };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   // --- Sessions ---
@@ -1361,6 +1384,7 @@ export class OmniDatabase {
     id?: string;
     spaceId: string;
     title: string;
+    autoTitle?: boolean;
     uiMode?: UiMode;
     permissionMode?: PermissionMode;
     modelId?: string | null;
@@ -1378,8 +1402,8 @@ export class OmniDatabase {
     this.db
       .prepare(
         `INSERT INTO sessions (
-           id, space_id, title, status, active_leaf_id, ui_mode, permission_mode, model_id, worktree_id, worktree_path, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           id, space_id, title, status, active_leaf_id, ui_mode, permission_mode, model_id, worktree_id, worktree_path, created_at, updated_at, auto_title
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1394,9 +1418,16 @@ export class OmniDatabase {
         worktreePath,
         now,
         now,
+        input.autoTitle ? 1 : 0,
       );
 
     return this.getSession(id)!;
+  }
+
+  /** Apply the first ordinary prompt once, without any model call. Explicit titles always win. */
+  titleNewChat(id: string, candidate: string | null) {
+    this.db.prepare('UPDATE sessions SET title = COALESCE(?, title), auto_title = 0 WHERE id = ? AND auto_title = 1')
+      .run(candidate, id);
   }
 
   updateSession(
@@ -1410,6 +1441,9 @@ export class OmniDatabase {
         | 'ui_mode'
         | 'permission_mode'
         | 'model_id'
+        | 'reasoning_effort'
+        | 'pinned_at'
+        | 'archived_at'
         | 'worktree_id'
         | 'worktree_path'
       >
@@ -1437,16 +1471,21 @@ export class OmniDatabase {
     this.db
       .prepare(
         `UPDATE sessions
-         SET title = ?, status = ?, active_leaf_id = ?, ui_mode = ?, permission_mode = ?, model_id = ?, worktree_id = ?, worktree_path = ?, updated_at = ?
+         SET title = ?, auto_title = CASE WHEN ? THEN 0 ELSE auto_title END, status = ?, active_leaf_id = ?, ui_mode = ?, permission_mode = ?, model_id = ?,
+             reasoning_effort = ?, pinned_at = ?, archived_at = ?, worktree_id = ?, worktree_path = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
         title,
+        patch.title !== undefined ? 1 : 0,
         status,
         activeLeafId,
         uiMode,
         permissionMode,
         modelId,
+        (patch.reasoning_effort !== undefined ? patch.reasoning_effort : existing.reasoning_effort) ?? null,
+        (patch.pinned_at !== undefined ? patch.pinned_at : existing.pinned_at) ?? null,
+        (patch.archived_at !== undefined ? patch.archived_at : existing.archived_at) ?? null,
         worktreeId,
         worktreePath,
         updatedAt,
@@ -1463,9 +1502,9 @@ export class OmniDatabase {
     }
     this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
     const remaining = this.listSessions();
-    if (remaining.length === 0) {
+    if (!remaining.some((s) => !s.archived_at)) {
       const replacement = this.createSession({
-        spaceId: existing.space_id,
+        spaceId: existing.space_id, autoTitle: true,
         title: 'Main Session',
         uiMode: existing.ui_mode,
         permissionMode: existing.permission_mode,

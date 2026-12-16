@@ -1,4 +1,4 @@
-import { supportsReasoningEffort } from '../../../src/conversation-preferences';
+import { chatEfforts, isEffort } from '../../../src/conversation-preferences';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppLocale,
@@ -863,6 +863,22 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   useEffect(() => {
     setMemoryDisabledForTurn(false);
     if (!activeSessionId) return;
+    if (draftSession.current !== activeSessionId) {
+      setComposerText('');
+      setComposerAttachments([]);
+      setNodes([]);
+      setActiveLeafId(null);
+      setCheckpoints([]);
+      setQueuedItems([]);
+      setPlans([]);
+      setArtifacts([]);
+      setActiveArtifactId(null);
+      setActiveCitation(null);
+      setSessionCitations([]);
+      setLatestReview(null);
+      setLastRetryPayload(null);
+      setGitDiff(null);
+    }
     void loadSessionDetails(activeSessionId);
     if (getAuthToken()) {
       wsRef.current?.connect(activeSessionId);
@@ -1018,19 +1034,18 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         } else if (command !== 'effort') {
           setCommandNotice(en ? 'Use /' + command + ' without arguments.' : '请直接输入 /' + command + '，无需参数。');
           return;
-        } else if (level === 'default' || level === 'low' || level === 'medium' || level === 'high') {
-          const selected = activeSession?.model_id || callbacksRef.current.settings.modelRouting.chat.modelId;
-          if (level !== 'default' && !supportsReasoningEffort(selected.split('/').at(-1) ?? '')) {
+      } else if (isEffort(level)) {
+        if (level !== 'default' && !chatEfforts(callbacksRef.current.settings, activeSession?.model_id).includes(level)) {
             setCommandNotice(en ? 'Select a compatible reasoning model first.' : '当前模型不支持此设置，请先选择兼容的推理模型。');
             return;
           }
           if (savingEffort.current) return;
           savingEffort.current = true;
           try {
-            const saved = await api.saveSettings({ conversation: { reasoningEffort: level } });
-            callbacksRef.current.onSavedSettings(saved);
+          const saved = await api.updateSession(activeSessionId, { reasoning_effort: level });
+          callbacksRef.current.onSetSessions((prev) => prev.map((s) => s.id === saved.id ? { ...s, reasoning_effort: saved.reasoning_effort } : s));
             if (activeSessionRef.current !== activeSessionId) return;
-            const label = { default: '模型默认', low: '低', medium: '中', high: '高' }[level];
+            const label = { default: '模型默认', none: '关闭推理', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' }[level];
             setCommandNotice(en ? 'Reasoning effort for compatible models · ' + level : '兼容模型的推理强度已设为' + label);
           } catch (err) {
             if (activeSessionRef.current === activeSessionId) setCommandNotice(err instanceof Error ? err.message : String(err));
@@ -1039,7 +1054,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
             savingEffort.current = false;
           }
         } else {
-          setCommandNotice(en ? 'Use /effort low, medium, high or default.' : '可用参数为 /effort low、medium、high 或 default。');
+          setCommandNotice(en ? 'Use /effort none, minimal, low, medium, high, xhigh, max or default.' : '可用参数为 /effort none、minimal、low、medium、high、xhigh、max 或 default。');
           return;
         }
         if (!explicitText && latestText.current === composerText) {

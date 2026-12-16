@@ -8,6 +8,7 @@ import {
   getWorkspaceGitDiff,
   revertWorkspaceGitFile,
 } from '../../runtime/git-diff.js';
+import { chatPatch } from './desktop.js';
 import { answerSideQuestion } from './side-question.js';
 import { captureScreenshot } from '../../runtime/screenshot.js';
 import type {
@@ -64,7 +65,8 @@ export async function handleSessionRoutes(
   // GET /api/bootstrap
   if (method === 'GET' && pathname === '/api/bootstrap') {
     sendJson(res, 200, {
-      spaces: ctx.db.listSpaces(),
+      spaces: ctx.db.listSpaces().map(s => getRequestPrincipal(req).role === 'master' ? s
+        : { ...s, memory_bank_md: '', project_instructions: '' }),
       sessions: ctx.db.listSessions(),
       genes: ctx.geneCatalog.listGenes(),
       settings: ctx.getAppSettings(getRequestPrincipal(req).role === 'master'),
@@ -98,7 +100,13 @@ export async function handleSessionRoutes(
   if (method === 'PATCH' && segments.length === 3 && segments[1] === 'spaces') {
     const spaceId = segments[2];
     const body = await readJsonBody(req);
+    assertMasterPrincipal(req, 'PATCH /api/spaces/:id');
+    if (body.projectInstructions !== undefined &&
+        (typeof body.projectInstructions !== 'string' || body.projectInstructions.length > 1500)) {
+      throw new HttpRequestError(400, 'Invalid project instructions.');
+    }
     const updated = ctx.db.updateSpace(spaceId, {
+      ...(typeof body.projectInstructions === 'string' ? { projectInstructions: body.projectInstructions.trim() } : {}),
       ...(typeof body.name === 'string' ? { name: body.name.trim() } : {}),
       ...(typeof body.workspacePath === 'string'
         ? { workspacePath: body.workspacePath.trim() }
@@ -115,6 +123,7 @@ export async function handleSessionRoutes(
   // DELETE /api/spaces/:id
   if (method === 'DELETE' && segments.length === 3 && segments[1] === 'spaces') {
     const spaceId = segments[2];
+    assertMasterPrincipal(req, 'DELETE /api/spaces/:id');
     const result = ctx.db.deleteSpace(spaceId);
     if (!result.deleted) {
       throw new HttpRequestError(400, result.reason || `Unable to delete space: ${spaceId}`);
@@ -194,7 +203,7 @@ export async function handleSessionRoutes(
       typeof body.title === 'string' && body.title.trim() ? body.title.trim() : defaultTitle;
     const session = ctx.db.createSession({
       spaceId: requestedSpaceId,
-      title,
+      title, autoTitle: body.autoTitle === true,
       uiMode: isValidUiMode(body.uiMode) ? body.uiMode : settings.uiMode,
       permissionMode: isValidPermissionMode(body.permissionMode)
         ? body.permissionMode
@@ -238,6 +247,7 @@ export async function handleSessionRoutes(
       assertMasterPrincipal(req, 'PATCH /api/sessions/:id');
       const body = await readJsonBody(req);
       const updated = ctx.db.updateSession(sessionId, {
+        ...chatPatch(ctx, sessionId, body),
         ...(typeof body.title === 'string' ? { title: body.title } : {}),
         ...(typeof body.status === 'string'
           ? { status: body.status as 'idle' | 'running' | 'awaiting_approval' | 'completed' | 'error' }
@@ -632,6 +642,7 @@ export async function handleSessionRoutes(
 
     // POST /api/sessions/:id/send
     if (method === 'POST' && segments.length === 4 && segments[3] === 'send') {
+      if (ctx.db.getSession(sessionId)?.archived_at) throw new HttpRequestError(409, 'Restore this chat before sending.');
       const body = await readJsonBody(req);
       const content = typeof body.content === 'string' ? body.content : '';
       const attachments = Array.isArray(body.attachments)
@@ -688,6 +699,7 @@ export async function handleSessionRoutes(
       const trimmedContent = effectiveContent.trim();
 
       if (trimmedContent === '/reload' || trimmedContent.startsWith('/reload ')) {
+        if (!ctx.geneCatalog.isEnabled('ts_extensions')) throw new HttpRequestError(403, 'Capability disabled: ts_extensions');
         const sess = ctx.db.getSession(sessionId);
         if (!sess) {
           throw new HttpRequestError(404, `Session not found: ${sessionId}`);
@@ -826,7 +838,7 @@ export async function handleSessionRoutes(
             activeLocale === 'en'
               ? [
                   '### Available Commands',
-                  '- Desktop settings · `/settings`, `/desktop`, `/model`, `/permissions`, `/effort [low|medium|high|default]`',
+                  '- Desktop settings · `/settings`, `/desktop`, `/model`, `/permissions`, `/effort [none|minimal|low|medium|high|xhigh|max|default]`',
                   '- `/btw <question>` — Billed side question, no tools or history write. Recent branch text is shared by default.',
                   '- `/skill:name [request]` — Use a trusted skill for this turn only',
                   '- `/honest [on|off|status|<question>]` — Strict honesty mode (alias `/strict`): surface blockers/missing facts upfront without fabrication',
@@ -839,7 +851,7 @@ export async function handleSessionRoutes(
                 ].join('\n')
               : [
                   '### 可用快捷命令',
-                  '- 桌面设置可用 `/settings`、`/desktop`、`/model`、`/permissions`、`/effort [low|medium|high|default]`',
+                  '- 桌面设置可用 `/settings`、`/desktop`、`/model`、`/permissions`、`/effort [none|minimal|low|medium|high|xhigh|max|default]`',
                   '- `/btw <问题>` — 临时侧问，默认引用当前分支近期文字，可在设置中关闭。正常计费，不用工具，不写入对话',
                   '- `/skill:名称 [请求]` — 仅本轮使用已信任的技能',
                   '- `/honest [on|off|status|<问题>]` — 严格求真模式（别名 `/strict`）：遇做不到或查不到立即在顶部反馈阻塞与缺失项',

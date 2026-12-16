@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { KeyRound, MessageSquare, X } from 'lucide-react';
+import { BookOpen, GitCompare, KeyRound, MessageSquare, X } from 'lucide-react';
 import type {
   AppSettings,
   HandoffDraft,
   PermissionMode,
+  ReasoningEffort,
   PlanStep,
   UiMode,
 } from '../../src/types';
@@ -14,7 +15,12 @@ import { BroadcastView } from './components/BroadcastView';
 import { useDesktopAlerts } from './hooks/useDesktopAlerts';
 import { chatOptions, PLAYGROUND_BASE_URL } from '../../src/model-selection';
 import { I18nProvider, localizeDefaultName, useI18n } from './lib/i18n';
+import { workspaceStyles } from './lib/desktop-theme';
+import { containsCredential } from './lib/credential-guard';
 import { applyThemeState } from './lib/ws-client';
+import { useProjectNavigation } from './hooks/useProjectNavigation';
+import { requestedTier } from '../../src/inference-speed';
+import { chatEfforts, defaultConversation, effortLevels, supportsPersistent } from '../../src/conversation-preferences';
 import { useBootstrap } from './hooks/useBootstrap';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useSessionStream, type InspectorTab } from './hooks/useSessionStream';
@@ -26,7 +32,7 @@ import { CommandPalette, type PaletteAction } from './components/CommandPalette'
 import { DualComposer } from './components/DualComposer';
 import { ConversationSearch, SearchButton } from './components/ConversationSearch';
 import { EcosystemPanel } from './components/EcosystemPanel';
-import { GatewaySettings, type SettingsTab } from './components/GatewaySettings';
+import type { SettingsTab } from './components/GatewaySettings';
 import { GeneMatrixDrawer } from './components/GeneMatrixDrawer';
 import { HandoffModal } from './components/HandoffModal';
 import { InboxTreeSidebar } from './components/InboxTreeSidebar';
@@ -38,6 +44,8 @@ import { TopBar } from './components/TopBar';
 import { TemporaryChat } from './components/TemporaryChat';
 import { WindowAccessNotice } from './components/WindowAccessNotice';
 import { VisualCanvasView } from './components/VisualCanvasView';
+
+const GatewaySettings = React.lazy(() => import('./components/GatewaySettings').then(m => ({default:m.GatewaySettings})));
 
 function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const { locale, t } = useI18n();
@@ -89,22 +97,22 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
   // Keep the same inspector (including edited forms and browser state) when
   // the window crosses the split-tiling breakpoint.
-  const [narrow, setNarrow] = useState(() => window.innerWidth < 960);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const width = React.useSyncExternalStore(observeWorkspace, workspaceBreakpoint);
+  const narrow = width < 960;
+  const docked = width >= 1440 || (width >= 1120 && !rightInspectorOpen);
+  const showDrawer = !docked && leftDrawerOpen;
   const rightDrawerOpen = narrow && rightInspectorOpen && uiMode === 'control';
-  useEffect(() => {
-    const sizes = window.matchMedia('(min-width: 960px)');
-    const update = () => setNarrow(!sizes.matches);
-    update();
-    sizes.addEventListener('change', update);
-    return () => sizes.removeEventListener('change', update);
-  }, []);
+
+  useEffect(() => { if (docked) setLeftDrawerOpen(false); }, [docked]);
   const toggleLeft = useCallback(() => {
     if (uiMode === 'visual') setVisualRailOpen(v => !v);
+    else if (docked) setSidebarCollapsed(v => !v);
     else {
       if (narrow) setRightInspectorOpen(false);
       setLeftDrawerOpen(v => !v);
     }
-  }, [uiMode, narrow]);
+  }, [uiMode, narrow, docked]);
   const [visualRailOpen, setVisualRailOpen] = useState(true);
   const [tokenInput, setTokenInput] = useState('');
   const [strictHonesty, setStrictHonesty] = useState(false);
@@ -298,12 +306,49 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     handleAutoOpenInspector('sources');
   }, [uiMode, handleToggleUiMode, stream, boot.activeSessionId, boot.activeSpace?.id, boot.activeSpaceId, handleAutoOpenInspector]);
 
+  const navigation = useProjectNavigation(boot, uiMode, locale, desktop, presenting || isMobileRoute,
+    handleSelectSession, () => setTemporary(true),
+    () => { setSettingsTab('safety'); setSettingsOpen(true); setLeftDrawerOpen(false); },
+    () => {
+      if (uiMode === 'visual') handleToggleUiMode('control');
+      if (narrow) setRightInspectorOpen(false);
+      if (docked) setSidebarCollapsed(false);
+      else setLeftDrawerOpen(true);
+    });
+  const { projects } = navigation;
+  const openedChat = React.useRef('');
+  useEffect(() => {
+    if (!boot.bootstrapReady || !boot.activeSession || openedChat.current === boot.activeSession.id) return;
+    openedChat.current = boot.activeSession.id;
+    if (desktop.fullView && !boot.activeSession.message_count && !narrow && !isMobileRoute && !presenting && uiMode === 'control') {
+      handleAutoOpenInspector('files');
+    }
+  }, [boot.bootstrapReady, boot.activeSession, desktop.fullView, narrow, isMobileRoute, presenting, uiMode, handleAutoOpenInspector]);
+  const previousPrompts = useMemo(() => desktop.predictions ? stream.ancestryChain
+    .filter(m => m.role === 'user' && m.content.length <= 300 && !containsCredential(m.content) && !m.content.startsWith('/'))
+    .map(m => m.content).slice(-25).reverse() : [], [stream.ancestryChain, desktop.predictions]);
+  const [savingChoice, setSavingChoice] = useState(false);
+  const context = useMemo(() => desktop.contextMeter ? ({
+    used: stream.ancestryChain.reduce((sum, m) => sum + Math.ceil((m.content.length + 12) / 3.5), 0),
+    limit: boot.settings.conversation?.compactAtTokens ?? defaultConversation.compactAtTokens,
+  }) : undefined, [desktop.contextMeter, stream.ancestryChain, boot.settings.conversation?.compactAtTokens]);
+
   function openUtility(name: string) {
     switch (name) {
+      case 'newChatAlt':
+      case 'newChat': projects.newChat(boot.activeSpace?.id ?? boot.activeSpaceId); break;
+      case 'newProject': projects.newProject(); break;
+      case 'independent': projects.newIndependent(); break;
+      case 'searchChats': navigation.search(); break;
       case 'keybindings': setSettingsTab('shortcuts'); setSettingsOpen(true); break;
       case 'temporary': setTemporary(true); break;
       case 'computer': openComputer(); break;
       case 'skills': openSkills(); break;
+      case 'hooks': case 'worktrees': case 'extensions': handleOpenAutomationTab(name); break;
+      case 'files': case 'terminal': case 'diff': case 'review':
+        if (uiMode === 'visual') handleToggleUiMode('control');
+        handleAutoOpenInspector(name === 'review' ? 'diff' : name);
+        break;
       case 'browser':
         setBrowserOpenSignal(n => n + 1);
         if (uiMode === 'control') handleAutoOpenInspector('canvas');
@@ -312,7 +357,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   }
 
   useKeyboardShortcuts({
-    disabled: isMobileRoute || presenting || temporary || !boot.bootstrapReady,
+    disabled: isMobileRoute || presenting || temporary || Boolean(navigation.dialog) || !boot.bootstrapReady,
     bindings,
     onUtility: openUtility,
     uiMode,
@@ -348,7 +393,11 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     onToggleLeftRailOrDrawer: toggleLeft,
     onCollapseSidebars: () => {
       setLeftDrawerOpen(false);
-      if (rightDrawerOpen) handleCloseDesktopInspector();
+      if (uiMode === 'visual') setVisualRailOpen(false);
+      else {
+        setSidebarCollapsed(true);
+        if (rightInspectorOpen) handleCloseDesktopInspector();
+      }
     },
     onToggleRightInspector: handleToggleRightInspector,
   });
@@ -372,6 +421,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
   const paletteActions: PaletteAction[] = useMemo(() => {
     const base: PaletteAction[] = [
+      { id: 'new-project', group: t.palette.groupTasks, label: locale === 'en' ? 'New project' : '新建项目', run: projects.newProject },
+      { id: 'independent', group: t.palette.groupTasks, label: locale === 'en' ? 'New standalone chat' : '新建独立聊天', run: projects.newIndependent },
+      { id: 'search-chats', group: t.palette.groupView, label: locale === 'en' ? 'Search chats' : '搜索聊天', run: navigation.search },
       {
         id: 'new-session',
         group: t.palette.groupTasks,
@@ -558,6 +610,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     ];
 
     for (const s of boot.sessions) {
+      if (s.archived_at) continue;
       base.push({
         id: `session-${s.id}`,
         group: t.palette.groupSessions,
@@ -633,7 +686,39 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       </div>
     );
 
+  const saveSessionChoice = async (patch: { permission_mode?: PermissionMode; model_id?: string | null; reasoning_effort?: ReasoningEffort | null }) => {
+    const id = boot.activeSessionId;
+    if (!id || savingChoice) return;
+    setSavingChoice(true);
+    try {
+      const saved = await api.updateSession(id, patch);
+      boot.setSessions((prev) => prev.map((s) => s.id === id ? {
+        ...s, reasoning_effort: saved.reasoning_effort, ...(patch.permission_mode !== undefined ? { permission_mode: saved.permission_mode } : {}),
+        ...(patch.model_id !== undefined ? { model_id: saved.model_id } : {}),
+      } : s));
+    } catch (err) {
+      boot.setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally { setSavingChoice(false); }
+  };
+  const onChangePermission = (mode: PermissionMode) => saveSessionChoice({ permission_mode: mode });
+  const onChangeModel = (id: string) => saveSessionChoice({ model_id: id || null });
+
+  const chosenModel = boot.activeSession?.model_id || boot.settings.modelRouting.chat.modelId;
+  const forced = boot.settings.gateways.find(g => chosenModel.startsWith(g.id + '/'));
+  const chosenProvider = forced || boot.settings.gateways.find(g => g.id === boot.settings.modelRouting.chat.gatewayId);
   const composerPreferences = {
+    bindings, previousPrompts, spellcheck: desktop.spellcheck,
+    smartPunctuation: desktop.smartPunctuation,
+    reasoning: {
+      busy: savingChoice, context,
+      persistent: !!boot.settings.conversation?.persistent && !presenting && !stream.memoryDisabledForTurn &&
+        supportsPersistent(chosenProvider, forced ? chosenModel.slice(forced.id.length + 1) : chosenModel),
+      tier: requestedTier(boot.settings.conversation?.speed, chosenProvider, forced ? chosenModel.slice(forced.id.length + 1) : chosenModel),
+      levels: chatEfforts(boot.settings, boot.activeSession?.model_id), shown: desktop.reasoningLevels ?? effortLevels,
+      override: boot.activeSession?.reasoning_effort, fallback: boot.settings.conversation?.reasoningEffort ?? 'default' as const,
+      onChange: (value: ReasoningEffort | null) => void saveSessionChoice({ reasoning_effort: value }),
+      onSettings: () => { setSettingsTab('providers'); setSettingsOpen(true); },
+    },
     defaultModelId: boot.settings.modelRouting.chat.modelId,
     commandNotice: stream.commandNotice,
     voiceInputEnabled: Boolean(boot.genes.find((g) => g.id === 'voice_input')?.enabled),
@@ -791,7 +876,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   };
 
   const fullWorkspacePath = boot.activeSession?.worktree_path || boot.activeSpace?.workspace_path || '';
-  const workspaceBasename =
+  const workspaceBasename = !boot.activeSession?.worktree_path && boot.activeSpace &&
+    fullWorkspacePath.endsWith(boot.activeSpace.id) ? boot.activeSpace.name :
     fullWorkspacePath
       .replace(/\\/g, '/')
       .replace(/\/+$/, '')
@@ -802,21 +888,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const activePermissionMode =
     boot.activeSession?.permission_mode ?? boot.settings.defaultPermissionMode;
 
-  const saveSessionChoice = async (patch: { permission_mode?: PermissionMode; model_id?: string | null }) => {
-    const id = boot.activeSessionId;
-    if (!id) return;
-    try {
-      const saved = await api.updateSession(id, patch);
-      boot.setSessions((prev) => prev.map((s) => s.id === id ? {
-        ...s, ...(patch.permission_mode !== undefined ? { permission_mode: saved.permission_mode } : {}),
-        ...(patch.model_id !== undefined ? { model_id: saved.model_id } : {}),
-      } : s));
-    } catch (err) {
-      boot.setErrorBanner(err instanceof Error ? err.message : String(err));
-    }
-  };
-  const onChangePermission = (mode: PermissionMode) => saveSessionChoice({ permission_mode: mode });
-  const onChangeModel = (id: string) => saveSessionChoice({ model_id: id || null });
+
 
   const onTogglePii = async () => {
     try {
@@ -936,7 +1008,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   return (
     <div className="omni-workbench h-dvh w-full max-w-[100vw] flex flex-col bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden"
       data-contrast={!isMobileRoute && desktop.highContrast ? 'more' : undefined}
-      style={{ '--chat-font-size': desktop.chatFontSize + 'px' } as React.CSSProperties}>
+      data-motion={desktop.motion} data-pointer={desktop.pointerCursor} data-glass={desktop.translucentSidebar}
+      data-markers={desktop.diffMarkers} data-palette={boot.settings.themeMode !== 'omarchy'}
+      data-adjust-contrast={desktop.contrast !== 45} style={workspaceStyles(desktop)}>
       {temporary ? <TemporaryChat accessNotice={windowAccess} settings={boot.settings} modifiedEnter={modifiedEnter}
         setBudget={boot.setBudget} close={() => setTemporary(false)} /> : windowAccess}
       {alerts.banner}
@@ -944,16 +1018,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         modeShortcut={bindings.mode}
         spaces={boot.spaces}
         activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
-        onSelectSpace={(id) => {
-          boot.setActiveSpaceId(id);
-          const match = boot.sessions.find((s) => s.space_id === id);
-          if (match) boot.setActiveSessionId(match.id);
-        }}
-        onCreateSpace={async (input) => {
-          const sp = await api.createSpace(input);
-          await boot.refreshBootstrap();
-          boot.setActiveSpaceId(sp.id);
-        }}
+        onSelectSpace={projects.selectProject}
+        onCreateSpace={projects.newProject}
         onDeleteSpace={boot.handleDeleteSpace}
         uiMode={uiMode}
         onToggleUiMode={handleToggleUiMode}
@@ -1032,14 +1098,35 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         />
       ) : (
         <div
+          data-dock={docked && !sidebarCollapsed ? 'full' : 'rail'}
           className={`omni-workspace-grid ${
             rightInspectorOpen ? 'omni-workspace-grid--inspector-open' : ''
           } flex-1 min-h-0 overflow-hidden relative`}
         >
-          {/* Left Sidebar (>= 1440 full, 960-1439 56px rail, < 960 drawer) */}
-          <div className="omni-mobile-hide omni-tiling-hide h-full min-h-0 overflow-hidden">
-            <div className="hidden min-[1440px]:block h-full">
-              <InboxTreeSidebar
+          {showDrawer && (
+            <div aria-hidden="true" onClick={() => setLeftDrawerOpen(false)}
+              className="fixed inset-x-0 top-[var(--topbar-height)] bottom-0 z-30 backdrop-blur-[1px]"
+              style={{ backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 68%, transparent)' }} />
+          )}
+          <div className={showDrawer
+            ? 'omni-tiling-drawer fixed top-[var(--topbar-height)] bottom-0 left-0 z-40 w-[min(320px,88vw)] bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] shadow-[var(--shadow-lg)] flex flex-col overflow-hidden'
+            : 'omni-mobile-hide omni-tiling-hide h-full min-h-0 overflow-hidden flex flex-col'}>
+            {showDrawer && (
+              <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between text-xs">
+                <span className="font-medium">{t.sidebar.drawerTitle}</span>
+                <button
+                  type="button"
+                  onClick={() => setLeftDrawerOpen(false)}
+                  aria-label={t.common.close}
+                  className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                </button>
+              </div>
+            )}
+            <div className="flex-1 min-h-0">
+              <InboxTreeSidebar projects={projects} newChatShortcut={bindings.newChat || bindings.newChatAlt} compactRail={!showDrawer && (!docked || sidebarCollapsed)}
+                  onExpandRail={toggleLeft}
                 activeSpace={boot.activeSpace}
                 sessions={boot.sessions}
                 activeSessionId={boot.activeSessionId}
@@ -1067,88 +1154,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                 }}
               />
             </div>
-            <div className="hidden min-[960px]:block min-[1440px]:hidden h-full">
-              <InboxTreeSidebar
-                compactRail
-                activeSpace={boot.activeSpace}
-                sessions={boot.sessions}
-                activeSessionId={boot.activeSessionId}
-                nodes={stream.nodes}
-                activeLeafId={stream.activeLeafId}
-                inboxReviews={stream.inboxReviews}
-                onAckScheduleExecution={stream.handleAckScheduleExecution}
-                onOpenScheduleOrSwarm={handleOpenAutomationTab}
-                onSelectSession={handleSelectSession}
-                onCreateSession={() =>
-                  void boot.handleCreateSession(uiMode, locale, () => {
-                    setArenaOpen(false);
-                    setLeftDrawerOpen(false);
-                  })
-                }
-                onRenameSession={boot.handleRenameSession}
-                onDeleteSession={boot.handleDeleteSession}
-                onOpenCommandPalette={() => setPaletteOpen(true)}
-                onSelectLeaf={stream.handleSelectLeaf}
-                onForkFromNode={stream.handleForkFromNode}
-                onPruneNode={stream.handlePruneNode}
-                onSaveMemoryBank={async () => {}}
-                onExpandRail={() => setLeftDrawerOpen(true)}
-              />
-            </div>
           </div>
-
-          {leftDrawerOpen && (
-            <div
-              aria-hidden="true"
-              onClick={() => setLeftDrawerOpen(false)}
-              className="fixed inset-x-0 top-[var(--topbar-height)] bottom-0 z-30 backdrop-blur-[1px] min-[1440px]:hidden"
-              style={{ backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 68%, transparent)' }}
-            />
-          )}
-          {leftDrawerOpen && (
-            <div className="omni-tiling-drawer fixed top-[var(--topbar-height)] bottom-0 left-0 z-40 w-[min(320px,88vw)] bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] shadow-[var(--shadow-lg)] flex flex-col overflow-hidden min-[1440px]:hidden">
-              <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between text-xs">
-                <span className="font-medium">{t.sidebar.drawerTitle}</span>
-                <button
-                  type="button"
-                  onClick={() => setLeftDrawerOpen(false)}
-                  aria-label={t.common.close}
-                  className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" strokeWidth={1.5} />
-                </button>
-              </div>
-              <div className="flex-1 min-h-0">
-                <InboxTreeSidebar
-                  activeSpace={boot.activeSpace}
-                  sessions={boot.sessions}
-                  activeSessionId={boot.activeSessionId}
-                  nodes={stream.nodes}
-                  activeLeafId={stream.activeLeafId}
-                  inboxReviews={stream.inboxReviews}
-                  onAckScheduleExecution={stream.handleAckScheduleExecution}
-                  onOpenScheduleOrSwarm={handleOpenAutomationTab}
-                  onSelectSession={handleSelectSession}
-                  onCreateSession={() =>
-                    void boot.handleCreateSession(uiMode, locale, () => {
-                      setArenaOpen(false);
-                      setLeftDrawerOpen(false);
-                    })
-                  }
-                  onRenameSession={boot.handleRenameSession}
-                  onDeleteSession={boot.handleDeleteSession}
-                  onOpenCommandPalette={() => setPaletteOpen(true)}
-                  onSelectLeaf={stream.handleSelectLeaf}
-                  onForkFromNode={stream.handleForkFromNode}
-                  onPruneNode={stream.handlePruneNode}
-                  onSaveMemoryBank={async (spaceId, md) => {
-                    await api.updateSpace(spaceId, { memoryBankMd: md });
-                    await boot.refreshBootstrap();
-                  }}
-                />
-              </div>
-            </div>
-          )}
 
           {/* Center Pane */}
           <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-[var(--bg-canvas)]">
@@ -1174,13 +1180,13 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
               />
             ) : (
               <>
-                <div className="h-10 px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-3 text-xs shrink-0">
+                <div className="chat-titlebar h-10 px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-3 text-xs shrink-0">
                   <div className="flex items-center gap-2 min-w-0">
                     <MessageSquare
                       className="w-3.5 h-3.5 text-[var(--fg-muted)] shrink-0"
                       strokeWidth={1.5}
                     />
-                    <span className="font-medium text-[var(--fg-primary)] truncate">
+                    <span className="font-semibold text-[var(--fg-primary)] truncate">
                       {localizeDefaultName(boot.activeSession?.title ?? 'Main Session', locale)}
                     </span>
                     {workspaceBasename && (
@@ -1193,7 +1199,16 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                     )}
                   </div>
                   <div className="flex items-center gap-2 text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
-                    <SearchButton onOpen={openFind} />
+                    <button type="button" className="chat-header-action" data-testid="open-changes"
+                    onClick={() => handleAutoOpenInspector('diff')} aria-label={locale === 'en' ? 'Changes' : '变更'}>
+                    <GitCompare size={15} /><span className="hidden min-[880px]:inline">{locale === 'en' ? 'Changes' : '变更'}</span>
+                  </button>
+                  <button type="button" className="chat-header-action" data-testid="open-sources"
+                    onClick={() => { stream.setSourcesSubTab('citations'); handleAutoOpenInspector('sources'); }}
+                    aria-label={locale === 'en' ? 'Sources' : '来源'}>
+                    <BookOpen size={15}/><span className="hidden min-[880px]:inline">{locale === 'en' ? 'Sources' : '来源'}</span>
+                  </button>
+                  <SearchButton onOpen={openFind} />
                     <span>{turnCount} {t.chat.turnsUnit}</span>
                   </div>
                 </div>
@@ -1230,6 +1245,10 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   onTogglePlanStepStatus={handlePlanStepStatus}
                   onApprovePlan={handlePlanApprove}
                   onSend={stream.handleSend}
+                  onSuggestion={desktop.homeSuggestions && !stream.composerText && !stream.isRunning ? text => {
+                    stream.handleComposerChange(text);
+                    document.querySelector<HTMLTextAreaElement>('[data-testid=message-composer]')?.focus();
+                  } : undefined}
                   searching={findSignal > 0}
                 />
 
@@ -1293,6 +1312,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       </ChatDisplay.Provider>
 
       {/* Drawers & Modals */}
+      {navigation.dialog}
       <GeneMatrixDrawer
         open={genesOpen}
         genes={boot.genes}
@@ -1305,7 +1325,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         onClose={() => setGenesOpen(false)}
       />
 
-      <GatewaySettings
+      {settingsOpen && <React.Suspense fallback={null}><GatewaySettings
         modifiedEnter={modifiedEnter}
         onSaveModifiedEnter={(enabled) => {
           setModifiedEnter(enabled);
@@ -1315,6 +1335,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         open={settingsOpen}
         initialTab={settingsTab}
         onOpenTool={openUtility}
+        localData={{ activeId: boot.activeSessionId, sessions: boot.sessions, space: boot.activeSpace, refresh: boot.refreshBootstrap }}
         settings={boot.settings}
         genes={boot.genes}
         probedModels={boot.availableModels}
@@ -1343,7 +1364,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           await boot.refreshBootstrap();
         }}
         onClose={() => setSettingsOpen(false)}
-      />
+      /></React.Suspense>}
 
       <HandoffModal
         open={handoffOpen}
@@ -1420,6 +1441,16 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       {renderAuthModal()}
     </div>
   );
+}
+
+function workspaceBreakpoint() {
+  const w = window.innerWidth;
+  return w < 960 ? 600 : w < 1120 ? 960 : w < 1440 ? 1120 : 1440;
+}
+
+function observeWorkspace(onResize: () => void) {
+  window.addEventListener('resize', onResize);
+  return () => window.removeEventListener('resize', onResize);
 }
 
 export function App() {
