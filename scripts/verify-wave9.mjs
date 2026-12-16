@@ -156,6 +156,15 @@ async function contracts() {
   await assert.rejects(request('custom-mini-local', { strictBudget: false }), { code: 'PRICING_UNKNOWN' });
   assert.equal(posted.length, 0);
   await put('/api/pricing', { customPricing: { 'custom-mini-local': { inputUsdPerMillion: 4, outputUsdPerMillion: 10 } } });
+  const existingRates = (await api('/api/pricing')).customPricing;
+  assert.deepEqual((await api(cfg)).customPricing, existingRates);
+  for (const bad of [null, [], { broken: { input: '', output: 1 } }, { invalid: { input: -1, output: 0 } },
+    { empty: { input: 0, output: 0.0000001 } }, { invalid: { input: 1, output: 1, cachedInput: -5 } }]) {
+    await put('/api/pricing', { customPricing: bad }, 400);
+    await put(cfg, { customPricing: bad, dailyBudgetUsd: 0 }, 400);
+  }
+  assert.equal((await api(cfg)).dailyBudgetUsd, 10);
+  assert.deepEqual((await api(cfg)).customPricing, existingRates);
   await save({ maxOutputTokens: 320, reasoningEffort: 'medium' });
   const priced = await request('custom-mini-local', { maxTokens: 2000 });
   assert.equal(priced.actualMicroUsd, 680);
@@ -545,9 +554,48 @@ async function desktop(defaultPrefs) {
   await dialog.getByTestId('settings-search-mcp-tool').waitFor();
   assert.equal(await dialog.getByTestId('settings-search-mcp-tool').inputValue(), 'find_notes');
   await cancel();
+  console.log('PASS 9.8  saved MCP name reached real HTTP tools/call, partial settings outage preserved source, no external UI traffic');
+
+  const extraModel = 'local/desktop-extra';
+  const unchanged = (await api('/api/pricing')).customPricing;
+  const countBefore = posted.length;
+  await assert.rejects(request(extraModel), { code: 'PRICING_UNKNOWN' });
+  assert.equal(posted.length, countBefore);
+  const rates = dialog.getByTestId('pricing-editor');
+  const showPrices = async () => {
+    await open();
+    await tab('safety');
+    await rates.locator('summary').click();
+  };
+  await showPrices();
+  await dialog.getByTestId('price-add').click();
+  const row = rates.locator('[data-price-row]').last();
+  await row.locator('[data-price=model]').fill(extraModel);
+  await row.locator('[data-price=input]').fill('3');
+  await dialog.locator('button[type=submit]').click();
+  await dialog.getByRole('alert').filter({ hasText: '模型 ID' }).waitFor();
+  assert.deepEqual((await api('/api/pricing')).customPricing, unchanged);
+  await row.locator('[data-price=output]').fill('6');
+  await row.locator('[data-price=cache]').fill('0.5');
+  for (const width of [800, 799, 600]) await layout(width);
+  await screenshot('pricing-600');
+  await submit();
+  await refresh();
+  assert.deepEqual((await api('/api/pricing')).customPricing, {
+    ...unchanged, [extraModel]: { inputUsdPerMillion: 3, outputUsdPerMillion: 6, cachedInputUsdPerMillion: 0.5 },
+  });
+  const charged = await request(extraModel);
+  assert.equal(charged.actualMicroUsd, 110 * 3 + 10 * 0.5 + 20 * 6);
+  await showPrices();
+  assert.equal(await row.locator('[data-price=cache]').inputValue(), '0.5');
+  await row.locator('[data-price=delete]').click();
+  await submit();
+  assert.deepEqual((await api('/api/pricing')).customPricing, unchanged);
+  await assert.rejects(request(extraModel), { code: 'PRICING_UNKNOWN' });
+  assert.equal(posted.length, countBefore + 1);
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
-  console.log('PASS 9.8  saved MCP name reached real HTTP tools/call, partial settings outage preserved source, no external UI traffic');
+  console.log('PASS 9.9  custom pricing in Chromium, precise cache charge, validation, deletion and strict preflight');
 }
 
 try {

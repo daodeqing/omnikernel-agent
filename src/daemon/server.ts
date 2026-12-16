@@ -23,6 +23,7 @@ import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
 import { ToolRegistry } from '../harness/tool-registry.js';
 import { conversationPreferences, parseConversation } from '../conversation-preferences.js';
+import { parseCustomPricing } from '../model-pricing.js';
 import { GatewayDraftError, GatewayPool, PLAYGROUND_BASE_URL, publicGateways } from '../providers/gateway-pool.js';
 import { LocalModelLifecycleManager } from '../providers/local-model-lifecycle.js';
 import { RoleRequestService } from '../providers/role-request-service.js';
@@ -612,7 +613,10 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
           ? stored.localPlaygroundEnabled && hasPlaygroundGw
           : hasPlaygroundGw,
       gateways: includePersonal ? publicGateways(gateways) : [],
-      ...(includePersonal ? { conversation: conversationPreferences(stored.conversation) } : {}),
+      ...(includePersonal ? {
+        conversation: conversationPreferences(stored.conversation),
+        customPricing: roleRequestService.getCustomPricing(),
+      } : {}),
       modelRouting: orchestrator.getModelRouting(),
     };
   }
@@ -626,6 +630,14 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     let securityPolicyChanged = false;
     const gateways = Array.isArray(patch.gateways)
       ? gatewayPool.resolveDrafts(patch.gateways as GatewayEndpoint[]) : null;
+    let pricing: AppSettings['customPricing'];
+    if (patch.customPricing !== undefined) {
+      try {
+        pricing = parseCustomPricing(patch.customPricing);
+      } catch (err) {
+        throw new HttpRequestError(400, (err as Error).message);
+      }
+    }
     if (patch.conversation !== undefined) {
       const previous = conversationPreferences(current.conversation);
       try {
@@ -693,6 +705,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     }
 
     db.setSetting('settings', nextStored);
+    if (pricing) roleRequestService.setCustomPricing(pricing);
 
     if (gateways) {
       gatewayPool.saveGateways(gateways);

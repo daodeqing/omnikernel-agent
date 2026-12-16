@@ -482,7 +482,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <div className="flex justify-between">
                   <span className="text-[var(--fg-muted)]">{t.topbar.todaySpend}</span>
                   <span className={budget.exceeded ? 'text-[var(--status-danger)] font-semibold' : ''}>
-                    ${budget.todaySpendUsd.toFixed(4)} / ${budget.dailyBudgetUsd.toFixed(2)}
+                    ${budget.todaySpendUsd.toFixed(4)} / {budget.dailyBudgetUsd === 0
+                      ? (locale === 'en' ? 'Unlimited' : '不限额')
+                      : '$' + budget.dailyBudgetUsd.toFixed(budget.dailyBudgetUsd < 0.01 ? 6 : 2)}
                   </span>
                 </div>
                 {(budget.heldMicroUsd ?? 0) > 0 && (

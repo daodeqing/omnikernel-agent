@@ -1,3 +1,4 @@
+import { type CustomPricingMap, standardRate } from '../model-pricing.js';
 import { buildResponsesPayload, readResponses } from './responses-adapter.js';
 import type { AppConfig } from '../config.js';
 import type { OmniDatabase } from '../storage/database.js';
@@ -44,22 +45,7 @@ export interface ProbeModelsResult {
 const GATEWAYS_KV_KEY = 'gateways';
 export const PRICING_VERSION = '2026-12-w9';
 
-// Standard text rates per million tokens (input, output, cache), 2026-12-16.
-// Exact IDs and dated snapshots only. Unknown providers require manual rates in strict mode.
-const textRates = new Map<string, [number, number, number]>([
-  ['gpt-6.3-astra', [8, 40, 0.4]],
-  ['gpt-6.2-sol', [2, 10, 0.1]],
-  ['gpt-6.1-terra', [1, 5, 0.05]],
-  ['gpt-6-luna', [0.1, 0.5, 0.01]],
-  ['gpt-5.5', [5, 30, 0.5]],
-  ['gpt-5.4', [2.5, 15, 0.25]],
-  ['gpt-5.4-mini', [0.75, 4.5, 0.075]],
-  ['gpt-5.4-nano', [0.2, 1.25, 0.02]],
-  ['gpt-5', [1.25, 10, 0.125]],
-  ['gpt-5-mini', [0.25, 2, 0.025]],
-  ['gpt-5-nano', [0.05, 0.4, 0.005]],
-  ['gpt-4o-mini', [0.15, 0.6, 0.075]],
-]);
+export type { CustomPricingMap } from '../model-pricing.js';
 
 export interface ModelPricing {
   known: boolean;
@@ -71,11 +57,6 @@ export interface ModelPricing {
   /** Integer micro-USD per 1,000,000 cached input tokens */
   cachedInputMicroPerMillion: number;
 }
-
-export type CustomPricingMap = Record<
-  string,
-  { inputUsdPerMillion: number; outputUsdPerMillion: number; cachedInputUsdPerMillion?: number }
->;
 
 export function resolveModelPricing(
   modelId: string,
@@ -101,7 +82,7 @@ export function resolveModelPricing(
     };
   }
 
-  const rate = textRates.get(lower.replace(/-\d{4}-\d{2}-\d{2}$/, ''));
+  const rate = standardRate(trimmed);
   const demo = (PLAYGROUND_MODELS as readonly string[]).includes(lower);
   const known = demo || Boolean(rate);
   const [inputUsd, outputUsd, cachedUsd] = rate ?? (demo ? [0, 0, 0] : [1.5, 6, 1.5]);

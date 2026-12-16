@@ -264,7 +264,9 @@ export class RoleRequestService {
     if (strictBudget && !locked.pricing.known) {
       throw new RoleRequestError(
         'PRICING_UNKNOWN',
-        `Strict budget mode rejects unpriced model '${locked.modelId || '(default)'}' (configure pricing or disable strictBudget).`,
+        input.locale === 'zh-CN'
+          ? `严格日预算已拦截未定价的模型“${locked.modelId || '默认'}”。请在设置的“安全与外观”中填写模型价格。`
+          : `Strict budget mode rejects unpriced model '${locked.modelId || '(default)'}'. Set its price in Settings under Safety & Appearance.`,
         { requestId, retryable: false },
       );
     }
@@ -275,7 +277,11 @@ export class RoleRequestService {
         ? Math.max(1, Math.floor(input.maxTokens))
         : prefs.maxOutputTokens);
 
-    let reservedMicroUsd = computeUsageMicroUsd(locked.pricing, promptUpper, maxOutputTokens, 0);
+    const rates = this.getCustomPricing();
+    const maxPromptRate = Math.max(locked.pricing.inputMicroPerMillion, locked.pricing.cachedInputMicroPerMillion);
+    let reservedMicroUsd = computeUsageMicroUsd(
+      { ...locked.pricing, inputMicroPerMillion: maxPromptRate }, promptUpper, maxOutputTokens, 0,
+    );
     if (
       reservedMicroUsd === 0 &&
       (locked.pricing.inputMicroPerMillion > 0 || locked.pricing.outputMicroPerMillion > 0)
@@ -338,7 +344,6 @@ export class RoleRequestService {
         signal: input.signal,
       });
 
-      const rates = this.getCustomPricing();
       const actualRates = resolveModelPricing(resp.modelUsed || locked.modelId, rates);
       const finalPricing = Object.hasOwn(rates, locked.modelId) || !actualRates.known ? locked.pricing : actualRates;
       const actualMicroUsd = computeUsageMicroUsd(

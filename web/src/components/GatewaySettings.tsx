@@ -39,6 +39,7 @@ import type {
 import { api } from '../lib/api';
 import { conversationPreferences, parseConversation } from '../../../src/conversation-preferences';
 import { ConversationSettings } from './ConversationSettings';
+import { ModelPrices, priceDrafts, readPrices } from './ModelPrices';
 import { GatewayCredentials } from './GatewayCredentials';
 import { useI18n } from '../lib/i18n';
 
@@ -121,6 +122,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   const [routing, setRouting] = useState<ModelRoutingConfig>(settings.modelRouting);
   const [dailyBudgetUsd, setDailyBudgetUsd] = useState(String(settings.dailyBudgetUsd));
   const [prefs, setPrefs] = useState(() => conversationPreferences(settings.conversation));
+  const [prices, setPrices] = useState(() => priceDrafts(settings.customPricing));
   const [strictBudget, setStrictBudget] = useState<boolean>(Boolean(settings.strictBudget));
   const [defaultStrictHonesty, setDefaultStrictHonesty] = useState<boolean>(
     Boolean(settings.defaultStrictHonesty),
@@ -289,6 +291,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
     setGateways(settings.gateways);
     setRouting(settings.modelRouting);
     setDailyBudgetUsd(String(settings.dailyBudgetUsd));
+    setPrices(priceDrafts(settings.customPricing));
     setStrictBudget(Boolean(settings.strictBudget));
     setDefaultStrictHonesty(Boolean(settings.defaultStrictHonesty));
     setDefaultPermissionMode(settings.defaultPermissionMode);
@@ -507,6 +510,14 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         throw new Error(en ? 'Check the output limit and compaction threshold.' : '请检查输出上限和压缩阈值。');
       }
       const changed = (key: string) => edited.current.has(key) && !missing.includes(key);
+      let customPricing: AppSettings['customPricing'];
+      if (changed('pricing')) {
+        try { customPricing = readPrices(prices); } catch {
+          setActiveTab('safety');
+          throw new Error(en ? 'Use unique model IDs, input and output prices, and up to six decimals. Prices cannot be negative.'
+            : '请填写不重复的模型 ID、输入价和输出价。价格不能为负数，最多六位小数。');
+        }
+      }
       if (changed('search') && webSearchConfig.mode === 'mcp' &&
           (!webSearchConfig.mcpServerId?.trim() || !webSearchConfig.mcpToolName?.trim())) {
         setActiveTab('capabilities');
@@ -537,6 +548,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       if (changed('MCP Apps')) await applyGene('mcp_apps', mcpAppsEnabledDraft);
       const base = original.current;
       const patch: Partial<AppSettings> = {};
+      if (customPricing) patch.customPricing = customPricing;
       if (budget !== base.dailyBudgetUsd) patch.dailyBudgetUsd = budget;
       if (strictBudget !== Boolean(base.strictBudget)) patch.strictBudget = strictBudget;
       if (defaultStrictHonesty !== Boolean(base.defaultStrictHonesty)) patch.defaultStrictHonesty = defaultStrictHonesty;
@@ -612,7 +624,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
           </button>
         </div>
 
-        {/* 4-Tab Bar with synced explicit underline indicator */}
+        {/* Settings sections wrap on narrow tiled windows. */}
         <div
           role="tablist"
           aria-label={t.settings.title}
@@ -1759,6 +1771,9 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     </div>
                   </label>
                 </div>
+                <ModelPrices rows={prices} selectedModel={routing.chat.modelId ?? ''} models={modelChoices}
+                  expanded={edited.current.has('pricing')}
+                  onChange={(next) => { edited.current.add('pricing'); setPrices(next); }} />
               </section>
             )}
 

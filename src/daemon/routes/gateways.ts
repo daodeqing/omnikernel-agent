@@ -1,3 +1,4 @@
+import { parseCustomPricing } from '../../model-pricing.js';
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -197,38 +198,13 @@ export async function handleGatewayRoutes(
   if (method === 'PUT' && pathname === '/api/pricing') {
     assertMasterPrincipal(req, 'PUT /api/pricing');
     const body = await readJsonBody(req);
-    const rawMap =
-      body.customPricing && typeof body.customPricing === 'object' && !Array.isArray(body.customPricing)
-        ? (body.customPricing as Record<string, unknown>)
-        : body;
-    const sanitized: CustomPricingMap = {};
-    for (const [k, v] of Object.entries(rawMap)) {
-      if (v && typeof v === 'object' && !Array.isArray(v)) {
-        const rec = v as Record<string, unknown>;
-        const inputUsdPerMillion = Number(rec.inputUsdPerMillion ?? rec.input);
-        const outputUsdPerMillion = Number(rec.outputUsdPerMillion ?? rec.output);
-        const cachedRaw = rec.cachedInputUsdPerMillion ?? rec.cachedInput;
-        const cachedInputUsdPerMillion =
-          cachedRaw !== undefined ? Number(cachedRaw) : undefined;
-        if (
-          Number.isFinite(inputUsdPerMillion) &&
-          inputUsdPerMillion >= 0 &&
-          Number.isFinite(outputUsdPerMillion) &&
-          outputUsdPerMillion >= 0
-        ) {
-          sanitized[k] = {
-            inputUsdPerMillion,
-            outputUsdPerMillion,
-            ...(cachedInputUsdPerMillion !== undefined &&
-            Number.isFinite(cachedInputUsdPerMillion) &&
-            cachedInputUsdPerMillion >= 0
-              ? { cachedInputUsdPerMillion }
-              : {}),
-          };
-        }
-      }
+    let sanitized: CustomPricingMap;
+    try {
+      sanitized = parseCustomPricing(Object.hasOwn(body, 'customPricing') ? body.customPricing : body);
+    } catch (error) {
+      throw new HttpRequestError(400, (error as Error).message);
     }
-    ctx.db.setSetting('model_pricing', sanitized);
+    ctx.roleRequestService.setCustomPricing(sanitized);
     sendJson(res, 200, { pricingVersion: PRICING_VERSION, customPricing: sanitized });
     return true;
   }

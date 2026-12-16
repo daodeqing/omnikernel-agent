@@ -677,6 +677,7 @@ export interface AppSettings {
   telemetry: false;
   allowLanRemote: boolean;
   localPlaygroundEnabled?: boolean;
+  customPricing?: import('./model-pricing.js').CustomPricingMap;
   gateways: GatewayEndpoint[];
   modelRouting: ModelRoutingConfig;
 }
