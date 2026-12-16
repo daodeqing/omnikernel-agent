@@ -134,7 +134,8 @@ async function contracts() {
   assert.equal(boot.settings.telemetry, false);
   const defaultPrefs = boot.settings.conversation;
   assert.equal(boot.settings.desktop.blockKeyPaste, true);
-  for (const bad of [null, [], { blockKeyPaste: 1 }, { broadcast: 'false' }, { chatFontSize: 500 }, { showThinking: 1 },
+  for (const bad of [null, [], { blockKeyPaste: 1 }, { wideChat: 'wide' }, { collapseCode: [] },
+    { followReplies: 1 }, { broadcast: 'false' }, { chatFontSize: 500 }, { showThinking: 1 },
     { notifyApproval: 'always' }, { notifyCompletion: [] }, { systemNotices: 1 }, { extra: true }]) {
     await put(cfg, { desktop: bad, locale: 'en' }, 400);
   }
@@ -1105,6 +1106,8 @@ process.stdout.write('Offline WAV verified');
   await checkScreen();
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await demoInput.press('Control+a');
+  assert.ok(await demoInput.evaluate(n => new Promise(resolve => requestAnimationFrame(() =>
+    resolve(n.selectionStart === 0 && n.selectionEnd === n.value.length)))), 'paste moved the selection');
   await demoInput.press('Control+c');
   assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r', ''), draft);
   const sentBeforeBroadcast = posted.length;
@@ -1314,6 +1317,106 @@ process.stdout.write('Offline WAV verified');
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
   console.log('PASS 9.23  offline demo switch, no credential or residency form, reject credential writes, ordinary settings save');
+
+  await layout(1440);
+  const viewport = page.getByTestId('chat-viewport');
+  const column = page.getByTestId('chat-column');
+  const atBottom = () => viewport.evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight <= 2);
+  const jump = page.getByTestId('jump-latest');
+  const position = () => viewport.evaluate(n => n.scrollTop);
+  await until(atBottom, 'initial navigation');
+  assert.equal(await column.evaluate(n => n.clientWidth), 780);
+  await open();
+  await choose('宽屏', '[data-desktop=wideChat]');
+  await desktopPref('wideChat').check();
+  await desktopPref('followReplies').uncheck();
+  await desktopPref('collapseCode').check();
+  await submit();
+  await refresh();
+  await until(async () => (await column.evaluate(n => n.clientWidth)) > 780, 'wide column rendered');
+  await until(atBottom, 'initial history with follow off');
+  const originalTop = await position();
+  const paragraph = 'Reading the first paragraph should not move the page.\n'.repeat(55);
+  replies.push({ pause: true, fragment: paragraph });
+  await type('do not auto scroll');
+  await until(() => unpause, 'long response fixture');
+  await live.getByText(/Reading the first/).first().waitFor();
+  await jump.waitFor();
+  assert.ok(Math.abs((await position()) - originalTop) < 4, 'generation moved the reading position');
+  unpause();
+  await idle();
+  await live.waitFor({ state: 'detached' });
+  assert.equal(await atBottom(), false);
+  await jump.click();
+  await until(atBottom, 'manual jump');
+  assert.equal(await jump.isVisible(), false);
+  await open();
+  await choose('自动滚动', '[data-desktop=followReplies]');
+  await desktopPref('followReplies').check();
+  await submit();
+  await refresh();
+  await until(atBottom, 'history after enabling follow');
+  replies.push({ pause: true, fragment: 'Keeping up with the stream.\n'.repeat(50) });
+  await type('auto follow on');
+  await until(() => unpause, 'follow on fixture');
+  await live.getByText(/Keeping up/).first().waitFor();
+  await until(atBottom, 'follow live text');
+  await viewport.evaluate(n => { n.scrollTop = 100; });
+  await jump.waitFor();
+  unpause();
+  await idle();
+  await live.waitFor({ state: 'detached' });
+  assert.ok(Math.abs((await position()) - 100) < 4, 'scrolling up must pause follow');
+  await jump.click();
+  await until(atBottom, 'resume following');
+  console.log('PASS 9.24  real column width, follow toggle on streaming text, pause on scroll up and manual jump');
+
+  const content = 'const mark = "MATCH_INSIDE_CODE";\n' + 'x'.repeat(160);
+  const fence = String.fromCharCode(96).repeat(3);
+  replies.push({ text: 'Code sample\n\n' + fence + 'typescript\n' + content + '\n' + fence });
+  await type('show a code example');
+  const block = page.getByTestId('code-block').filter({ hasText: 'MATCH_INSIDE_CODE' });
+  await block.waitFor();
+  await idle();
+  const code = block.locator('pre');
+  assert.equal(await code.isVisible(), false);
+  await until(atBottom, 'following resumed');
+  await block.getByTestId('copy-code').click();
+  assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r', ''), content);
+  assert.equal(await code.isVisible(), false);
+  await block.locator('summary').click();
+  assert.equal(await code.isVisible(), true);
+  for (const width of [600, 719, 768, 959, 960, 1024, 1280, 1440]) {
+    await layout(width);
+    assert.ok(await viewport.evaluate(n => n.scrollWidth <= n.clientWidth), 'code overflow at ' + width);
+  }
+  await block.locator('summary').click();
+  assert.equal(await code.isVisible(), false);
+  await page.keyboard.press('Control+f');
+  const branchSearch = page.getByTestId('conversation-search').locator('input');
+  await branchSearch.fill('MATCH_INSIDE_CODE');
+  await code.waitFor();
+  await branchSearch.press('Escape');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', {
+      configurable: true, value: async () => { throw new Error('fixture: denied'); },
+    });
+  });
+  await block.getByTestId('copy-code').click();
+  await block.getByText('复制失败').waitFor();
+  await refresh();
+  await block.waitFor();
+  assert.equal(await code.isVisible(), false);
+  await open();
+  await choose('代码折叠', '[data-desktop=collapseCode]');
+  await dialog.getByTestId('desktop-reset').click();
+  await submit();
+  await code.waitFor();
+  assert.equal(await column.evaluate(n => n.clientWidth), 780);
+  assert.deepEqual((await api(cfg)).desktop, normal);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  console.log('PASS 9.25  folded code, copy success and rejection, reveal search hit, width range, reload and reset');
 }
 
 try {

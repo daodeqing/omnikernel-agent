@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { ArrowUp, Eye, EyeOff, ShieldCheck, Square, X } from 'lucide-react';
 import type { MessageRecord } from '../../../src/types';
 import { api } from '../lib/api';
@@ -139,9 +140,13 @@ export function BroadcastView({ sessionId, model, messages, running, approval, f
               const input = e.currentTarget;
               const masked = broadcastText(e.clipboardData.getData('text/plain'));
               if (!masked) return;
-              const pos = input.selectionStart;
-              setDraft(broadcastText(draft.slice(0, pos) + masked + draft.slice(input.selectionEnd)));
-              requestAnimationFrame(() => input.setSelectionRange(pos + masked.length, pos + masked.length));
+              const suffix = draft.slice(input.selectionEnd);
+              const next = broadcastText(draft.slice(0, input.selectionStart) + masked + suffix);
+              // Finish this paste before the next keyboard event. A queued animation
+              // frame could otherwise undo Ctrl+A or move a new selection.
+              flushSync(() => setDraft(next));
+              const caret = Math.max(0, next.length - suffix.length);
+              input.setSelectionRange(caret, caret);
             }}
             onKeyDown={e => {
               if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key !== 'Enter' || e.shiftKey ||

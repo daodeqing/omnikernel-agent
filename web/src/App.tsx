@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { KeyRound, MessageSquare, X } from 'lucide-react';
 import type {
   AppSettings,
@@ -19,6 +19,7 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useSessionStream, type InspectorTab } from './hooks/useSessionStream';
 import { AutomationDrawer, type AutoTab } from './components/AutomationDrawer';
 import { ApprovalBanner, type ApprovalBannerProps } from './components/ApprovalBanner';
+import { ChatDisplay } from './components/ChatViewport';
 import { ChatMessageList } from './components/ChatMessageList';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { DualComposer } from './components/DualComposer';
@@ -91,7 +92,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const find = { focusSignal: findSignal, onOpen: openFind, onClose: closeFind };
   useEffect(() => { setFindSignal(0); }, [boot.activeSessionId, uiMode]);
 
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const handleOpenAutomationTab = useCallback((tab: AutoTab) => {
     setAutomationInitialTab(tab);
@@ -175,11 +175,6 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   useEffect(() => {
     if (pendingRetryId && uiMode === 'visual') setVisualRailOpen(true);
   }, [pendingRetryId, uiMode]);
-
-  useEffect(() => {
-    if (findSignal > 0) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: pendingRetryId ? 'instant' : 'smooth', block: 'end' });
-  }, [stream.ancestryChain.length, stream.sessionLive.text, pendingRetryId, uiMode]);
 
   const handleDecideApproval: ApprovalBannerProps['onDecide'] = async (id, decision, note) => {
     try {
@@ -914,6 +909,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         pendingApprovalsCount={pendingApprovalsTotal}
       />
 
+      <ChatDisplay.Provider value={desktop}>
       {uiMode === 'visual' ? (
         <VisualCanvasView
           sessionId={boot.activeSessionId}
@@ -1164,7 +1160,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   onTogglePlanStepStatus={handlePlanStepStatus}
                   onApprovePlan={handlePlanApprove}
                   onSend={stream.handleSend}
-                  messagesEndRef={messagesEndRef}
+                  searching={findSignal > 0}
                 />
 
                 <ApprovalBanner approvals={sessionApprovals} onDecide={handleDecideApproval} />
@@ -1230,6 +1226,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           )}
         </div>
       )}
+
+      </ChatDisplay.Provider>
 
       {/* Drawers & Modals */}
       <GeneMatrixDrawer

@@ -30,6 +30,7 @@ import type { LiveStreamState } from '../hooks/useSessionStream';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { CommandBlock } from './CommandBlock';
+import { ChatDisplay, ChatViewport } from './ChatViewport';
 import { MemoMarkdown } from './MemoMarkdown';
 import { PlanReviewCard } from './PlanReviewCard';
 
@@ -283,7 +284,7 @@ export interface ChatMessageListProps {
   ) => Promise<void>;
   onApprovePlan: (planId: string, mode: 'execute' | 'revise') => Promise<void>;
   onSend: (mode: SendMode, explicitText?: string) => Promise<void>;
-  messagesEndRef: React.RefObject<HTMLDivElement | null>;
+  searching: boolean;
 }
 
 export const ChatMessageList: React.FC<ChatMessageListProps> = ({
@@ -316,9 +317,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onTogglePlanStepStatus,
   onApprovePlan,
   onSend,
-  messagesEndRef,
+  searching,
 }) => {
   const { locale, t } = useI18n();
+  const { wideChat } = React.useContext(ChatDisplay);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const citationById = React.useMemo(() => {
     const map = new Map<string, CitationRecord>();
@@ -656,8 +658,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto min-h-0">
-      <div className="max-w-[780px] mx-auto w-full px-5 pt-6 pb-12 space-y-6">
+    <ChatViewport key={activeSessionId} searching={searching} waitingForRetry={waitingForRetry}
+      count={ancestryChain.length} live={sessionLive.text}>
+      <div data-testid="chat-column" className={`mx-auto w-full px-5 pt-6 pb-12 space-y-6 ${wideChat ? '' : 'max-w-[780px]'}`}>
         {errorBanner && (
           <div className="rounded-xl border border-[var(--status-danger)]/45 bg-[color-mix(in_srgb,var(--status-danger)_10%,var(--bg-surface))] px-4 py-3 text-xs flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
@@ -837,8 +840,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           </div>
         )}
 
-        <div ref={messagesEndRef} />
       </div>
-    </div>
+    </ChatViewport>
   );
 };

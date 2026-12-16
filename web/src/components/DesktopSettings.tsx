@@ -72,6 +72,11 @@ export function DesktopSettings({ value, onChange }: Props) {
           </label>
           <span data-testid="font-preview" style={{ fontSize: value.chatFontSize }}>{l('对话正文示例 Aa', 'Chat text Aa')}</span>
         </div>
+        {option('wideChat', l('掌控态对话铺满可用宽度', 'Use the full chat width in Control mode'))}
+        {option('followReplies', l('生成回答时自动滚动到底部', 'Follow replies as they arrive'))}
+        <p className={note}>{l('上翻查看旧消息时暂停跟随，回到底部后继续。关闭后可以手动跳到最新消息。',
+          'Scrolling up pauses following until you return to the bottom. With this off, jump to the latest message manually.')}</p>
+        {option('collapseCode', l('默认折叠对话中的代码块', 'Collapse code blocks in chat by default'))}
         {option('showThinking', l('掌控态显示模型返回的思考摘要', 'Show reasoning summaries returned in Control mode'))}
         <p className={note}>{l('只影响显示，不更改推理强度或计费。', 'Display only. This does not change effort or billing.')}</p>
       </div>

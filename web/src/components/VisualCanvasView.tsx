@@ -15,6 +15,7 @@ import { useI18n } from '../lib/i18n';
 import { ApprovalBanner } from './ApprovalBanner';
 import { DualComposer, type ComposerPreferences } from './DualComposer';
 import { ConversationSearch, SearchButton, type ConversationSearchProps } from './ConversationSearch';
+import { ChatViewport } from './ChatViewport';
 import { MemoMarkdown } from './MemoMarkdown';
 import { VisualSandboxPane } from './VisualSandboxPane';
 
@@ -123,10 +124,6 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
 }) => {
   const { t } = useI18n();
   const cleanFeed = React.useMemo(() => ancestryChain.filter(isReadableCanvasMessage), [ancestryChain]);
-  const feed = React.useRef<HTMLDivElement>(null);
-  React.useEffect(() => {
-    if (feed.current && !find.focusSignal) feed.current.scrollTop = feed.current.scrollHeight;
-  }, [visualRailOpen, cleanFeed.length, composerPreferences.waitingForRetry]);
 
   return (
     <div className="flex-1 flex min-h-0 overflow-hidden relative">
@@ -161,7 +158,8 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
           </div>
 
           {find.focusSignal > 0 && <ConversationSearch {...find} messages={cleanFeed} live={sessionLive.text} />}
-          <div ref={feed} className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+          <ChatViewport key={sessionId} searching={find.focusSignal > 0} waitingForRetry={composerPreferences.waitingForRetry}
+            count={cleanFeed.length} live={sessionLive.text} className="p-3.5 space-y-3 text-xs">
             {cleanFeed.length === 0 && !sessionLive.text ? (
               <div className="py-12 text-center text-[var(--fg-muted)] leading-relaxed">
                 {t.chat.canvasModeEmpty}
@@ -190,7 +188,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
                 <MemoMarkdown content={sessionLive.text} streaming={isRunning} />
               </div>
             )}
-          </div>
+          </ChatViewport>
 
           <ApprovalBanner approvals={sessionApprovals} onDecide={onDecideApproval} />
           <div className="border-t border-[var(--border-subtle)]">

@@ -56,7 +56,10 @@ export function ConversationSearch({ messages, live, focusSignal, onClose }:
     const node = document.querySelector<HTMLElement>(`[data-branch-message="${CSS.escape(target)}"]`);
     if (!node) return;
     node.dataset.searchHit = 'true';
-    node.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const match = query && Array.from(node.querySelectorAll<HTMLDetailsElement>('details[data-testid=code-block]'))
+      .find(block => block.querySelector('code')?.textContent?.toLowerCase().includes(query));
+    if (match) match.open = true;
+    (match || node).scrollIntoView({ block: 'center', behavior: 'instant' });
     return () => { delete node.dataset.searchHit; };
   }, [target, query]);
 

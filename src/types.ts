@@ -671,6 +671,9 @@ export interface DesktopPreferences {
   broadcast: boolean;
   blockKeyPaste: boolean;
   chatFontSize: 13 | 14 | 16 | 18;
+  wideChat: boolean;
+  followReplies: boolean;
+  collapseCode: boolean;
   showThinking: boolean;
   notifyApproval: boolean;
   notifyCompletion: boolean;
