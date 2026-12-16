@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { hasWindowsDriver, listWindows, WindowsPilot } from './windows-pilot.js';
 import crypto from 'node:crypto';
 import {
   parseBrowserDslLine,
@@ -99,6 +99,7 @@ interface InternalPilotSession {
   sessionId: string;
   spaceId: string;
   actorId: string;
+  native?: WindowsPilot;
   state: LivePilotSessionState;
   effectiveMode: LivePilotEffectiveMode;
   desktopTarget: 'native' | 'isolated_virtual_desktop';
@@ -127,16 +128,6 @@ interface InternalPilotSession {
   executedActionsLog: string[];
   createdAt: number;
   updatedAt: number;
-}
-
-function commandExists(cmd: string): boolean {
-  try {
-    const checker = process.platform === 'win32' ? 'where' : 'which';
-    const res = spawnSync(checker, [cmd], { stdio: 'ignore', timeout: 1500 });
-    return res.status === 0;
-  } catch {
-    return false;
-  }
 }
 
 export class LivePilotBridge {
@@ -242,6 +233,15 @@ export class LivePilotBridge {
 
     // Real local platform probe (zero outbound network, zero silent elevation)
     if (platform === 'win32') {
+      if (this.geneCatalog.isEnabled('live_pilot') && hasWindowsDriver()) {
+        return {
+          platform, displayServer: 'windows_uia', nativeObserveAvailable: true, nativeInputAvailable: true,
+          permissions: { accessibility: 'granted', screenRecording: 'unavailable', uia: 'available' },
+          effectiveMode: 'selected_window', sidecarConnected: true, blindCoordinateClickingAllowed: false,
+          isolatedVirtualDesktop: { available: false, adapterId: null, label: 'Not configured' },
+          reason: 'Windows UI Automation · one selected window, no screenshots, manual confirmation per action',
+        };
+      }
       return {
         platform: 'win32',
         displayServer: 'windows_uia',
@@ -280,7 +280,7 @@ export class LivePilotBridge {
 
     const isWayland = Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === 'wayland');
     const isX11 = !isWayland && Boolean(process.env.DISPLAY);
-    const hasXvfb = commandExists('Xvfb');
+    // A display server alone cannot observe or perform UI actions.
 
     if (isWayland) {
       return {
@@ -294,11 +294,9 @@ export class LivePilotBridge {
           portalScreenCast: 'unavailable',
           portalRemoteDesktop: 'unavailable',
         },
-        effectiveMode: hasXvfb ? 'isolated_virtual_desktop' : 'capability_unavailable',
+        effectiveMode: 'capability_unavailable',
         isolatedVirtualDesktop: {
-          available: hasXvfb,
-          adapterId: hasXvfb ? 'xvfb-isolated' : null,
-          label: hasXvfb ? 'Xvfb Isolated Virtual Desktop' : 'Not configured',
+          available: false, adapterId: null, label: 'No input adapter attached',
         },
         blindCoordinateClickingAllowed: false,
         sidecarConnected: false,
@@ -317,11 +315,9 @@ export class LivePilotBridge {
           accessibility: 'unavailable',
           screenRecording: 'unavailable',
         },
-        effectiveMode: hasXvfb ? 'isolated_virtual_desktop' : 'capability_unavailable',
+        effectiveMode: 'capability_unavailable',
         isolatedVirtualDesktop: {
-          available: hasXvfb,
-          adapterId: hasXvfb ? 'xvfb-isolated' : null,
-          label: hasXvfb ? 'Xvfb Isolated Virtual Desktop' : 'Not configured',
+          available: false, adapterId: null, label: 'No input adapter attached',
         },
         blindCoordinateClickingAllowed: false,
         sidecarConnected: false,
@@ -342,9 +338,7 @@ export class LivePilotBridge {
       },
       effectiveMode: 'capability_unavailable',
       isolatedVirtualDesktop: {
-        available: hasXvfb,
-        adapterId: hasXvfb ? 'xvfb-isolated' : null,
-        label: hasXvfb ? 'Xvfb Isolated Virtual Desktop' : 'Not configured',
+        available: false, adapterId: null, label: 'No input adapter attached',
       },
       blindCoordinateClickingAllowed: false,
       sidecarConnected: false,
@@ -354,6 +348,7 @@ export class LivePilotBridge {
 
   private toView(s: InternalPilotSession): LivePilotSessionView {
     return {
+      reviewPending: s.native?.reviewPending,
       pilotSessionId: s.pilotSessionId,
       sessionId: s.sessionId,
       spaceId: s.spaceId,
@@ -412,6 +407,8 @@ export class LivePilotBridge {
     desktopTarget?: 'native' | 'isolated_virtual_desktop';
     desktopAdapterId?: string;
     sidecarOverride?: LivePilotSidecarOverride;
+    ownerSelected?: boolean;
+    shareWithAgent?: boolean;
   }): LivePilotSessionView {
     this.assertEnabled();
     const caps = this.probeCapabilities(input.sidecarOverride);
@@ -457,10 +454,32 @@ export class LivePilotBridge {
       );
     }
 
+    let native: WindowsPilot | undefined;
+    const pilotSessionId = 'lp_' + crypto.randomBytes(6).toString('hex');
+    if (!input.sidecarOverride && desktopTarget === 'native') {
+      if (!input.ownerSelected || !input.lockedWindowId) {
+        throw new LivePilotError(403, 'WINDOW_REQUIRED', 'Choose a window in the desktop panel first. 请先在电脑控制面板选择窗口。');
+      }
+      const target = this.windows().find(w => w.id === input.lockedWindowId);
+      if (!target) throw new LivePilotError(409, 'WINDOW_CHANGED', 'Refresh the window list. 请刷新窗口列表。');
+      for (const other of this.sessions.values()) {
+        if (other.native && other.state !== 'stopped') this.stopSession(other.pilotSessionId);
+      }
+      desktopAdapterId = 'windows_uia';
+      effectiveMode = 'selected_window';
+      native = new WindowsPilot(target, !!input.shareWithAgent, () => {
+        const current = this.sessions.get(pilotSessionId);
+        if (current) {
+          current.state = 'stopped';
+          current.updatedAt = Date.now();
+          this.emitEvent(current.sessionId, 'live_pilot.updated', { pilot: this.toView(current) });
+        }
+      });
+    }
     const now = Date.now();
     const lockedWindowId = input.lockedWindowId?.trim() || 'win-main';
     const session: InternalPilotSession = {
-      pilotSessionId: `lp_${crypto.randomBytes(6).toString('hex')}`,
+      pilotSessionId, native,
       sessionId: input.sessionId,
       spaceId: input.spaceId,
       actorId: input.actorId,
@@ -469,7 +488,7 @@ export class LivePilotBridge {
       desktopTarget,
       desktopAdapterId,
       lockedWindowId,
-      lockedWindowTitle: input.lockedWindowTitle?.trim() || 'Locked Target Window',
+      lockedWindowTitle: native?.target.app || input.lockedWindowTitle?.trim() || 'Locked Target Window',
       activeWindowId: lockedWindowId,
       windowFocused: true,
       screenLocked: false,
@@ -507,6 +526,81 @@ export class LivePilotBridge {
       throw new LivePilotError(404, 'PILOT_SESSION_NOT_FOUND', `LivePilot session not found: ${pilotSessionId}`);
     }
     return s;
+  }
+
+  windows() {
+    this.assertEnabled();
+    try { return listWindows(); }
+    catch { throw new LivePilotError(422, 'UIA_UNAVAILABLE', 'Windows UI Automation unavailable'); }
+  }
+
+  private windowSession(id: string, agentSessionId?: string) {
+    const pilot = this.getRequiredSession(id);
+    const driver = pilot.native;
+    if (!driver || pilot.state !== 'ready' || this.isScreenshotBlocked(pilot) ||
+        (agentSessionId !== undefined && (!driver.shareWithAgent || pilot.sessionId !== agentSessionId))) {
+      throw new LivePilotError(403, 'WINDOW_PRIVATE', 'No selected window shared with this session.');
+    }
+    return { pilot, driver };
+  }
+
+  async nativeAction(id: string, op: string, body: Record<string, unknown>) {
+    const { pilot, driver } = this.windowSession(id);
+    try {
+      if (op === 'snapshot') return driver.snapshot();
+      if (op === 'inspect') return await driver.inspect();
+      if (op === 'propose') {
+        const snapshot = driver.propose(String(body.controlId ?? ''), typeof body.text === 'string' ? body.text : undefined, false);
+        this.emitEvent(pilot.sessionId, 'live_pilot.updated', { pilot: this.toView(pilot) });
+        return snapshot;
+      }
+      if (op === 'decide' && typeof body.accept === 'boolean') {
+        const proposal = driver.snapshot().proposal;
+        const result = await driver.decide(String(body.id ?? ''), body.accept);
+        pilot.updatedAt = Date.now();
+        this.emitEvent(pilot.sessionId, 'live_pilot.updated', { pilot: this.toView(pilot) });
+        this.recordAudit(pilot, {
+          actionRaw: 'uia.' + proposal?.control.kind, status: result.status,
+          safetyClass: 'reviewed', beforeSummary: proposal?.fromAgent ? 'Agent proposal' : 'Local action',
+          afterSummary: result.status,
+        });
+        return result;
+      }
+      throw new LivePilotError(400, 'INVALID_ACTION', 'Expected one reviewed window action');
+    } catch (error) {
+      if (error instanceof LivePilotError) throw error;
+      const code = error instanceof Error ? error.message : 'UIA_UNAVAILABLE';
+      throw new LivePilotError(409, code, code + ' · Refresh the selected window before retrying. 请重新读取窗口并核对。');
+    }
+  }
+
+  async agentInspect(sessionId: string) {
+    this.assertEnabled();
+    const active = [...this.sessions.values()].find(s => s.sessionId === sessionId &&
+      s.native?.shareWithAgent && s.state === 'ready');
+    if (!active) throw new LivePilotError(403, 'WINDOW_PRIVATE', 'Ask the user to share one window via /computer.');
+    const { driver } = this.windowSession(active.pilotSessionId, sessionId);
+    const snapshot = await driver.inspect();
+    const controls = snapshot.controls.map(c => ({
+      ...c, label: this.piiRedactor.redact(c.label).redacted, value: this.piiRedactor.redact(c.value).redacted.slice(0, 1000),
+    }));
+    return { pilotSessionId: active.pilotSessionId, controls, awaitingReview: !!snapshot.proposal };
+  }
+
+  agentPropose(sessionId: string, id: string, line: string) {
+    const { pilot, driver } = this.windowSession(id, sessionId);
+    const p = parseBrowserDslLine(line);
+    if (/[\r\n]/.test(line) || BLIND_COORD_LINE_RE.test(line) || !p.ok || p.skip ||
+        (p.action.verb !== 'type' && p.action.verb !== 'click')) {
+      throw new LivePilotError(400, 'INVALID_ACTION', 'Propose a single click or type on a known control id.');
+    }
+    const { proposal } = driver.propose(p.action.refId, p.action.verb === 'type' ? p.action.text : undefined, true);
+    this.recordAudit(pilot, {
+      actionRaw: 'uia.' + proposal?.control.kind, status: 'awaiting_review', safetyClass: 'manual',
+      beforeSummary: 'Agent proposal', afterSummary: 'No input sent',
+    });
+    this.emitEvent(sessionId, 'live_pilot.updated', { pilot: this.toView(pilot), review: true });
+    return { status: 'awaiting_review', executed: false, review: 'Open /computer. Only the local user can confirm.' };
   }
 
   private isScreenshotBlocked(s: InternalPilotSession): string | null {
@@ -567,7 +661,7 @@ export class LivePilotBridge {
     screenshotsDuringBlockedState: number;
   } {
     const s = this.getRequiredSession(pilotSessionId);
-    const blockReason = this.isScreenshotBlocked(s);
+    const blockReason = s.native ? 'semantic_controls_only' : this.isScreenshotBlocked(s);
     if (blockReason || !s.canObserve) {
       s.screenshotsSuppressed += 1;
       s.updatedAt = Date.now();
@@ -665,6 +759,7 @@ export class LivePilotBridge {
     const clearedQueueCount = s.queuedActions.length;
     s.queuedActions = [];
     s.clearedQueueTotal += clearedQueueCount;
+    s.native?.stop();
     s.state = 'emergency_stopped';
     s.activeAbort?.abort('emergency_stop');
     s.activeAbort = null;
@@ -732,7 +827,7 @@ export class LivePilotBridge {
 
   resumeSession(pilotSessionId: string): LivePilotSessionView {
     const s = this.getRequiredSession(pilotSessionId);
-    if (s.state === 'stopped') {
+    if (s.state === 'stopped' || (s.native && s.state === 'emergency_stopped')) {
       throw new LivePilotError(409, 'PILOT_STOPPED', 'LivePilot session is stopped');
     }
     const blockReason = this.isScreenshotBlocked({ ...s, state: 'ready' });
@@ -754,6 +849,7 @@ export class LivePilotBridge {
   stopSession(pilotSessionId: string): LivePilotSessionView {
     const s = this.getRequiredSession(pilotSessionId);
     s.queuedActions = [];
+    s.native?.stop();
     s.activeAbort?.abort('stopped');
     s.activeAbort = null;
     s.state = 'stopped';
@@ -779,6 +875,10 @@ export class LivePilotBridge {
   }): Promise<LivePilotDslStreamResult> {
     const s = this.getRequiredSession(input.pilotSessionId);
     const streamStartedAtMs = Date.now();
+    if (s.native) {
+      // The historical action-stream simulator must never acknowledge native input.
+      throw new LivePilotError(409, 'REVIEW_REQUIRED', 'Use one reviewed action on the selected window.');
+    }
 
     if (!s.canInput || s.effectiveMode === 'observe_only' || s.effectiveMode === 'capability_unavailable') {
       this.recordAudit(s, {
@@ -1194,6 +1294,7 @@ export class LivePilotBridge {
 
   stopAll(): void {
     for (const s of this.sessions.values()) {
+      s.native?.stop();
       s.activeAbort?.abort('daemon_stopping');
       s.queuedActions = [];
       s.state = 'stopped';

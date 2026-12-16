@@ -123,6 +123,25 @@ function stage(source, destPath) {
   console.log('[prepare-sidecar]', current ? 'Up-to-date' : 'Staged', path.basename(destPath), hash);
 }
 
+// Ship only Playwright's Chromium driver, its runtime data and legal notices.
+// Keep browsers, credentials, profiles, installer scripts and developer UIs out.
+function stageBrowserRuntime() {
+  const src = path.join(REPO_ROOT, 'node_modules', 'playwright-core');
+  const out = path.join(REPO_ROOT, 'dist', 'browser-runtime');
+  const read = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
+  const version = read(path.join(src, 'package.json')).version;
+  if (version !== read(path.join(REPO_ROOT, 'package-lock.json')).packages['node_modules/playwright-core'].version) {
+    throw new Error('Install the locked playwright-core version before staging.');
+  }
+  const files = ['index.js', 'package.json', 'browsers.json', 'LICENSE', 'NOTICE', 'ThirdPartyNotices.txt',
+    ...fs.readdirSync(path.join(src, 'lib'), { withFileTypes: true })
+      .filter(f => f.isFile() && /\.(js|LICENSE|wasm)$/.test(f.name)).map(f => 'lib/' + f.name)];
+  fs.rmSync(out, { recursive: true, force: true });
+  fs.mkdirSync(path.join(out, 'lib'), { recursive: true });
+  for (const file of files) fs.copyFileSync(path.join(src, file), path.join(out, file));
+  console.log('[prepare-sidecar] Chromium driver', version, files.length, 'files');
+}
+
 function main() {
   const target = resolveTargetTriple();
   if (!/^[a-zA-Z0-9_.-]+$/.test(target) || target.includes('..')) throw new Error('Invalid target triple');
@@ -131,6 +150,7 @@ function main() {
     throw new Error('For a non-host target, supply both target-specific binaries explicitly.');
   }
   const srcNode = resolveSourceNodeBinary();
+  stageBrowserRuntime();
   console.log('[prepare-sidecar] Node', verifyNode24WithSqlite(srcNode), 'with native SQLite');
   const ext = target.includes('windows') ? '.exe' : '';
   const manifest = path.join(REPO_ROOT, 'src-pty-helper', 'Cargo.toml');

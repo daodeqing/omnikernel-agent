@@ -282,7 +282,7 @@ export function decodeSegment(raw: string): string {
 }
 
 export function isValidThemeMode(v: unknown): v is ThemeMode {
-  return v === 'omarchy' || v === 'dark' || v === 'light';
+  return v === 'omarchy' || v === 'system' || v === 'dark' || v === 'light';
 }
 
 export function isValidUiMode(v: unknown): v is UiMode {

@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
+import { actions, defaultBindings, type DesktopBindings } from '../../../src/desktop-shortcuts';
+import { shortcutLabels } from './ShortcutSettings';
 import type { SettingsTab } from './GatewaySettings';
 
-// Static labels only. Never index API credentials, personal prompts, URLs, chat
+// Only static labels and validated shortcut choices. Never index API credentials, personal prompts, URLs, chat
 // content or log lines. A match only moves focus, never triggers the action.
 type Entry = readonly [SettingsTab, string, string, string, string];
 const entries: Entry[] = [
-  ['desktop', '[data-desktop=broadcast]', '主播模式', 'Broadcast mode', '直播 屏幕共享 共享屏幕 演示 隐私 遮挡 防窥 脱敏 streamer screen sharing privacy'],
+  ['desktop', '[data-desktop=broadcast]', '主播模式', 'Broadcast mode', '桌面与隐私 直播 屏幕共享 共享屏幕 演示 隐私 遮挡 防窥 脱敏 streamer screen sharing privacy'],
   ['desktop', '[data-desktop=chatFontSize]', '对话正文字号', 'Chat text size', '字体 大小 放大 显示 font size'],
   ['desktop', '[data-desktop=wideChat]', '宽屏对话', 'Wide chat', '铺满 阅读 对话宽度 宽屏模式 widescreen width'],
   ['desktop', '[data-desktop=followReplies]', '自动滚动', 'Follow replies', '滚屏 跟随 生成 阅读 最新消息 auto scroll'],
@@ -15,7 +17,7 @@ const entries: Entry[] = [
   ['desktop', '[data-desktop=showThinking]', '显示思考摘要', 'Reasoning summaries', '显示推理 折叠 隐藏 thinking'],
   ['desktop', '[data-desktop=notifyCompletion]', '回答完成或出错时提醒', 'Completion and error alerts', '系统通知 任务通知 桌面通知 提醒 弹窗 notifications'],
   ['desktop', '[data-desktop=notifyApproval]', '审批提醒', 'Approval alerts', '通知 确认 permissions alerts notifications'],
-  ['conversation', '[data-pref=style]', '回答风格', 'Response style', '语气 语调 个性化 简洁 技术 分步 personality tone'],
+  ['conversation', '[data-pref=style]', '回答风格', 'Response style', '对话与执行 语气 语调 个性化 简洁 技术 分步 personality tone'],
   ['conversation', '[data-pref=instructions]', '自定义指令', 'Custom instructions', '系统提示词 个人指令 个性化 prompt'],
   ['conversation', '[data-pref=instructionsEnabled]', '暂停或启用自定义指令', 'Enable custom instructions', '关闭个人指令 暂停指令 disable personalization'],
   ['conversation', '[data-pref=busySendMode]', '忙时发送方式', 'Send while busy', '排队 插话 排队消息 打断 queue steer interrupt'],
@@ -24,38 +26,45 @@ const entries: Entry[] = [
   ['conversation', '[data-pref=compactAtTokens]', '自动压缩阈值', 'Context compaction', '上下文 token compact'],
   ['conversation', '[data-pref=reviewAgentChanges]', '逐次审核文件修改和命令', 'Review file changes and commands', '严格模式 权限 审批 确认 执行 安全 手动 strict mode review shell terminal'],
   ['conversation', '[data-pref=memoryTools]', '模型记忆工具', 'Memory tools', '记忆开关 隐私 memory recall'],
-  ['conversation', '[data-pref=sideQuestionContext]', '临时侧问引用当前分支', 'Side question context', 'btw 临时对话 历史 隐私 temporary'],
+  ['conversation', '[data-pref=sideQuestionContext]', '临时提问时引用最近的消息', 'Side question context', '临时侧问引用当前分支 btw 临时对话 历史 隐私 temporary'],
   ['conversation', '[data-pref=swarmConcurrency]', '子代理并发上限', 'Concurrent agents', 'swarm 多代理 并行 协作 concurrency'],
   ['conversation', '[data-pref=swarmTurns]', '每个子代理调用次数', 'Model calls per agent', 'swarm 多代理 轮数 限制 turns'],
+  ['providers', '[data-testid=ecpa-preset]', '接入 ECPA 代理', 'ECPA preset', 'codex cli proxy api cliproxyapi responses 8317'],
+  ['providers', '[data-testid=session-keys]', '仅本次运行保存密钥', 'Keep keys in memory', '临时密钥 RAM credentials storage'],
   ['providers', '[data-testid=gateway-url]', '模型接口地址', 'Gateway URL', 'OpenAI Anthropic 网关 协议 API base url endpoint'],
   ['providers', '[data-testid=gateway-key]', '模型密钥', 'API keys', 'key 多密钥 多 Key 密码 token credentials'],
   ['desktop', '[data-desktop=blockKeyPaste]', '阻止粘贴密钥', 'Block credential pastes', '粘贴拦截 密钥保护 泄漏 剪贴板 安全 clipboard secrets key paste guard'],
-  ['providers', '[data-testid=probe-drafts]', '探测模型列表', 'Probe model catalog', '连接测试 模型列表 models'],
+  ['providers', '[data-testid=probe-drafts]', '获取模型', 'Get models', '探测模型列表 Probe model catalog 连接测试 模型列表 models'],
   ['providers', '[data-testid=check-chat]', '试发一条', 'Send test message', '真实调用 权限 连通性 测试对话 试发 扣费 permission test chat'],
   ['providers', '[data-testid=toggle-playground]', '离线演示', 'Offline demo', '本地演示 模拟体验 免费 试用 playground'],
-  ['providers', '[data-testid=ttl-provider]', '本地模型驻留', 'Local models', 'ollama 本地模型 常驻 回收 空闲 LM Studio TTL'],
-  ['routing', '[data-role-model=chat]', '模型分工与默认对话模型', 'Model routing', '默认角色 网关 routing profile default model'],
+  ['providers', '[data-testid=ttl-provider]', '本地模型服务', 'Local models', '驻留控制 空闲后卸载 本地模型驻留 ollama 本地模型 常驻 回收 空闲 LM Studio TTL'],
+  ['routing', '[data-role-model=chat]', '默认聊天模型', 'Default chat model', '模型分工与默认对话模型 Model routing 默认角色 网关 routing profile default model'],
   ['routing', '[data-role-model=reviewer]', '审查模型', 'Review model', 'review 评审 reviewer'],
-  ['capabilities', '[data-testid=settings-doc-parser-mode]', '文档解析', 'Document parser', 'PDF Docling OCR 附件'],
-  ['capabilities', '[data-testid=settings-web-search-mode]', '联网搜索源', 'Web search source', '搜索引擎 searxng mcp 允许域名 白名单'],
-  ['capabilities', '[data-testid=settings-voice-enabled-toggle]', '语音输入', 'Voice input', '语音识别 听写 麦克风 录音 转写 whisper stt microphone speech'],
+  ['capabilities', '[data-testid=settings-doc-parser-mode]', '文档解析', 'Document parser', '解析器模式 解析方式 内置解析器 PDF Docling OCR 附件 能力与工具源'],
+  ['capabilities', '[data-testid=settings-web-search-mode]', '联网搜索', 'Web search', '联网搜索源 Web search source 搜索引擎 检索方式 searxng mcp 允许域名 白名单'],
+  ['capabilities', '[data-testid=settings-voice-enabled-toggle]', '语音输入', 'Voice input', '语音适配 转写后端 语音识别方式 听写 麦克风 录音 转写 whisper stt microphone speech'],
   ['integrations', '[data-testid=settings-mcp-apps-toggle]', 'MCP 应用', 'MCP Apps', 'extensions 扩展'],
-  ['integrations', '[data-testid=settings-im-bridge-toggle]', '消息通道', 'IM bridge', 'IM 集成'],
+  ['integrations', '[data-testid=settings-im-bridge-toggle]', '消息通道', 'IM bridge', '消息应用 集成与通道 IM 集成'],
   ['integrations', '[data-testid=settings-a2a-bridge-toggle]', 'A2A 集成', 'A2A bridge', 'A2A 通道'],
   ['safety', '[data-default-permission]', '新会话默认权限', 'Default permissions', '只读 工作区 自动 approval read only'],
-  ['safety', '[data-testid=settings-theme]', '主题与外观', 'Theme and appearance', 'omarchy 深色 亮色 暗色 dark light'],
+  ['desktop', '[data-testid=settings-theme]', '主题', 'Theme', '主题与外观 theme and appearance 安全与外观 omarchy 跟随系统 深色 浅色 亮色 暗色 dark light system'],
+  ['desktop', '[data-desktop=highContrast]', '提高对比度', 'Increase contrast', '高对比 无障碍 辅助功能 high contrast accessibility'],
   ['safety', '[data-testid=settings-locale-select]', '界面语言', 'Language', '中文 英文 English locale'],
   ['safety', '[data-testid=settings-modified-enter]', '发送快捷键', 'Send shortcut', '换行 回车 ctrl enter keyboard'],
   ['safety', '[data-testid=settings-budget]', '每日预算', 'Daily budget', '花费 金额 美元 限额 费用 成本 cost USD'],
   ['safety', '[data-testid=settings-strict-budget-toggle]', '严格预算', 'Strict budget', '费用 计费 未定价 limit'],
   ['safety', '[data-testid=pricing-editor] summary', '自定义模型价格', 'Custom model prices', '定价 计费 单价 缓存 费用 价格表 pricing cost'],
-  ['safety', '[data-testid=settings-default-honest-toggle]', '默认求真模式', 'Honesty by default', '求真 严格 honest strict'],
+  ['safety', '[data-testid=settings-default-honest-toggle]', '优先提示任务受阻的原因', 'Explain blockers first', '默认求真模式 Honesty by default 求真 严格 honest strict'],
   ['safety', '[data-testid=settings-redaction]', '发送前脱敏', 'Redact before sending', '敏感信息 隐私 遮挡 PII privacy redaction'],
+  ['capabilities', '[data-testid=settings-open-skills]', '技能', 'Skills', 'skill.md skill folders 技能目录 信任'],
+  ['capabilities', '[data-testid=settings-open-browser]', '浏览器', 'Browser', '网页 隔离受控浏览器 browser control'],
+  ['capabilities', '[data-testid=settings-open-computer]', '电脑控制', 'Computer control', '桌面操控 桌面控制 电脑操控 computer use livepilot'],
   ['diagnostics', '[data-testid=settings-log-query]', '运行日志', 'Runtime logs', '诊断 排错 debug daemon'],
 ];
 
 const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[\s_/-]+/g, '');
-export function SettingsSearch({ tabs, onPick }: {
+export function SettingsSearch({ tabs, onPick, bindings = defaultBindings }: {
+  bindings?: DesktopBindings;
   tabs: { id: SettingsTab; label: string }[];
   onPick: (tab: SettingsTab, selector: string) => void;
 }) {
@@ -66,8 +75,19 @@ export function SettingsSearch({ tabs, onPick }: {
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const terms = value.trim().split(/\s+/).map(normalize).filter(Boolean);
-  const hits = terms.length === 0 ? [] : entries.filter(([tab, , zh, english, more]) => {
-    const all = normalize([zh, english, more, tab].join(' '));
+  const shortcuts: Entry[] = actions.map(action => {
+    const key = bindings[action];
+    const [zh, english] = shortcutLabels[action];
+    const hint = key ? ' · ' + key : '';
+    return ['shortcuts', '[data-shortcut=' + action + ']', zh + hint, english + hint,
+      '快捷键 自定义快捷键 绑定 改键 解绑 按键 keyboard shortcuts keybindings hotkeys ' +
+      (action === 'temporary' ? '临时聊天按键 无痕 多轮 临时窗口 temporary chat shortcut ' : '') +
+      (key || '未绑定 unbound')];
+  });
+  const searchSet = /^(?:快捷键|keyboardshortcuts|shortcuts|hotkeys|改键)$/i.test(normalize(value))
+    ? shortcuts : [...entries, ...shortcuts];
+  const hits = terms.length === 0 ? [] : searchSet.filter(([tab, , zh, english, more]) => {
+    const all = normalize([zh, english, more, tab, tabs.find(item => item.id === tab)?.label].join(' '));
     return terms.every(word => all.includes(word));
   });
   const clear = () => { setValue(''); setCursor(0); };

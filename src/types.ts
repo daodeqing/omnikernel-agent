@@ -29,7 +29,7 @@ export type CoreModelRole =
 
 export type ModelRole = CoreModelRole | 'fastDecision';
 
-export type ThemeMode = 'omarchy' | 'dark' | 'light';
+export type ThemeMode = 'omarchy' | 'system' | 'dark' | 'light';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 
@@ -364,7 +364,7 @@ export interface OmarchyPalette {
 
 // --- Gateways & Explicit Multi-Model Routing ---
 
-export type GatewayProtocol = 'openai' | 'anthropic';
+export type GatewayProtocol = 'openai' | 'responses' | 'anthropic';
 
 export interface GatewayEndpoint {
   id: string;
@@ -374,6 +374,8 @@ export interface GatewayEndpoint {
   apiKeys: string[];
   /** Only present on public DTOs. Empty keys plus this count retains the same endpoint’s stored keys. */
   savedKeyCount?: number;
+  /** Forget API keys on daemon exit. Never write these keys to the settings database. */
+  sessionKeys?: boolean;
   enabled: boolean;
   models?: string[];
   latencyMs?: number;
@@ -669,6 +671,8 @@ export interface ConversationPreferences {
 }
 
 export interface DesktopPreferences {
+  shortcuts?: import('./desktop-shortcuts.js').DesktopBindings;
+  highContrast: boolean;
   broadcast: boolean;
   blockKeyPaste: boolean;
   chatFontSize: 13 | 14 | 16 | 18;
@@ -2040,7 +2044,34 @@ export type LivePilotDisplayServer =
   | 'x11'
   | 'headless';
 
+export interface DesktopWindow {
+  id: string;
+  app: string;
+  title: string;
+}
+
+export interface DesktopControl {
+  id: string;
+  kind: 'append' | 'toggle' | 'invoke' | 'read';
+  label: string;
+  value: string;
+}
+
+export interface DesktopSnapshot {
+  controls: DesktopControl[];
+  expiresAt: number;
+  shareWithAgent: boolean;
+  proposal: {
+    id: string;
+    control: DesktopControl;
+    text?: string;
+    fromAgent: boolean;
+    expiresAt: number;
+  } | null;
+}
+
 export type LivePilotEffectiveMode =
+  | 'selected_window'
   | 'full_native'
   | 'observe_only'
   | 'isolated_virtual_desktop'
@@ -2102,6 +2133,7 @@ export interface LivePilotAuditRecord {
 }
 
 export interface LivePilotSessionView {
+  reviewPending?: boolean;
   pilotSessionId: string;
   sessionId: string;
   spaceId: string;

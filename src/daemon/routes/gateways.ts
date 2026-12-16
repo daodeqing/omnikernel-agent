@@ -1,4 +1,5 @@
 import { RoleRequestError } from '../../providers/role-request-service.js';
+import { temporaryChat } from './temporary-chat.js';
 import { chatCandidate } from '../../model-selection.js';
 import { parseCustomPricing } from '../../model-pricing.js';
 import fs from 'node:fs';
@@ -32,6 +33,11 @@ export async function handleGatewayRoutes(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<boolean> {
+  if (method === 'POST' && pathname === '/api/temporary-chat') {
+    await temporaryChat(ctx, req, res);
+    return true;
+  }
+
   // GET /api/gateways
   if (method === 'GET' && pathname === '/api/gateways') {
     sendJson(res, 200, { gateways: publicGateways(ctx.gatewayPool.getGateways()) });
@@ -324,6 +330,9 @@ export async function handleGatewayRoutes(
         ? (body.settings as Record<string, unknown>)
         : body;
     const saved = ctx.saveAppSettings(patch);
+    // Screen sharing removes the control strip. Revoke access and pending
+    // proposals in the daemon as well, including after leaving streamer mode.
+    if (saved.desktop?.broadcast) ctx.livePilotBridge.stopAll();
     sendJson(res, 200, saved);
     return true;
   }
@@ -348,6 +357,7 @@ export async function handleGatewayRoutes(
         throw new HttpRequestError(400, `Capability ${geneId} is a locked security invariant`);
       }
       gene = ctx.geneCatalog.setGeneEnabled(geneId, body.enabled) ?? gene;
+      if (geneId === 'live_pilot' && !body.enabled) ctx.livePilotBridge.stopAll();
       if (geneId === 'omarchy_theme_sync') {
         if (body.enabled) {
           ctx.omarchyWatcher.start();

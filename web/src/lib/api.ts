@@ -44,6 +44,8 @@ import type {
   InboxReviewItem,
   LivePilotAuditRecord,
   LivePilotCapabilities,
+  DesktopWindow,
+  DesktopSnapshot,
   LivePilotSessionView,
   LocalModelLifecycleStatus,
   LspDiagnostic,
@@ -282,6 +284,7 @@ async function requestJson<T>(
   path: string,
   options: RequestInit = {},
   requireAuth = true,
+  handledCodes: readonly string[] = [],
 ): Promise<T> {
   const token = getAuthToken();
   const headers = new Headers(options.headers);
@@ -317,6 +320,7 @@ async function requestJson<T>(
       (typeof data === 'string' && data) ||
       `HTTP ${res.status}`;
     const code = typeof errObj.code === 'string' ? errObj.code : undefined;
+    if (code && errObj.ok === false && handledCodes.includes(code)) return data as T;
     throw new ApiError(res.status, msg, code);
   }
 
@@ -535,6 +539,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path: filePath, content }),
     });
+  },
+
+  temporaryChat(input: {
+    gatewayId: string; modelId: string; baseUrl: string;
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  }, signal: AbortSignal): Promise<{ text: string; truncated: boolean; model: string; estimatedUsd: number; budget: BootstrapPayload['budget'] }> {
+    return requestJson('/api/temporary-chat', { method: 'POST', signal, cache: 'no-store', body: JSON.stringify(input) });
   },
 
   askSideQuestion(sessionId: string, content: string, locale: AppLocale, signal: AbortSignal):
@@ -1520,7 +1531,22 @@ export const api = {
     return requestJson(`/api/skills${q ? `?${q}` : ''}`);
   },
 
-  addSkillRoot(input: { scope: 'project' | 'user'; path: string; spaceId?: string }): Promise<{
+  skillDirectories(sessionId: string): Promise<{
+    roots: (SkillRootConfig & { exists: boolean })[];
+    choices: Array<Pick<SkillRootConfig, 'scope' | 'path'> & { label: string }>;
+  }> {
+    return requestJson('/api/skills/directories?sessionId=' + encodeURIComponent(sessionId));
+  },
+
+  removeSkillRoot(id: string): Promise<{ removed: boolean }> {
+    return requestJson('/api/skills/roots/' + encodeURIComponent(id), { method: 'DELETE' });
+  },
+
+  previewSkill(key: string, sessionId: string): Promise<{ body: string; contentHash: string }> {
+    return requestJson('/api/skills/' + encodeURIComponent(key) + '/preview?sessionId=' + encodeURIComponent(sessionId));
+  },
+
+  addSkillRoot(input: { checkDirectory?: boolean; scope: 'project' | 'user'; path: string; spaceId?: string }): Promise<{
     root: SkillRootConfig;
     roots: SkillRootConfig[];
   }> {
@@ -1532,7 +1558,7 @@ export const api = {
 
   trustSkill(
     skillKey: string,
-    opts: { spaceId?: string; sessionId?: string } = {},
+    opts: { spaceId?: string; sessionId?: string; expectedHash?: string } = {},
   ): Promise<{ skill: SkillIndexEntry }> {
     return requestJson(`/api/skills/${encodeURIComponent(skillKey)}/trust`, {
       method: 'POST',
@@ -1969,6 +1995,8 @@ export const api = {
     enabled: boolean;
     available: boolean;
     adapterMode: BrowserAdapterMode;
+    driverAvailable?: boolean;
+    restrictedToLocalTestOrigins?: boolean;
     executablePath?: string | null;
     reason?: string;
   }> {
@@ -2027,7 +2055,7 @@ export const api = {
     return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/pick`, {
       method: 'POST',
       body: JSON.stringify(query),
-    });
+    }, true, ['AMBIGUOUS_ELEMENT_REF', 'ELEMENT_NOT_FOUND']);
   },
 
   executeBrowserAction(
@@ -2055,7 +2083,7 @@ export const api = {
     return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/action`, {
       method: 'POST',
       body: JSON.stringify(input),
-    });
+    }, true, ['STALE_ELEMENT_REF', 'ELEMENT_NOT_FOUND']);
   },
 
   streamBrowserDsl(
@@ -2236,7 +2264,25 @@ export const api = {
     return requestJson(`/api/live-pilot/sessions${q}`);
   },
 
+  desktopWindows(): Promise<{ windows: DesktopWindow[] }> {
+    return requestJson('/api/live-pilot/windows');
+  },
+
+  desktopSnapshot(id: string, op: 'snapshot' | 'inspect' | 'propose', values?: { controlId: string; text?: string }): Promise<DesktopSnapshot> {
+    return requestJson('/api/live-pilot/sessions/' + encodeURIComponent(id) + '/' + op, {
+      method: 'POST', body: JSON.stringify(values ?? {}),
+    });
+  },
+
+  decideWindowAction(pilotId: string, id: string, accept: boolean): Promise<{ snapshot: DesktopSnapshot; status: string }> {
+    return requestJson('/api/live-pilot/sessions/' + encodeURIComponent(pilotId) + '/decide', {
+      method: 'POST', body: JSON.stringify({ id, accept }),
+    });
+  },
+
   startLivePilotSession(input: {
+    ownerSelected?: boolean;
+    shareWithAgent?: boolean;
     sessionId: string;
     lockedWindowId?: string;
     lockedWindowTitle?: string;

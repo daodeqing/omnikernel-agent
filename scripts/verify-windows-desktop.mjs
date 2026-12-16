@@ -69,6 +69,9 @@ const ready = (url) => fetch(url, { signal: AbortSignal.timeout(750) }).then((r)
 try {
   execFileSync('7z.exe', ['x', '-y', '-o' + app, zip], { windowsHide: true, stdio: 'ignore' });
   fs.mkdirSync(workspace);
+  for (const file of ['index.js', 'lib/coreBundle.js', 'lib/utilsBundle.js', 'LICENSE', 'NOTICE']) {
+    assert.ok(fs.statSync(path.join(app, 'browser-runtime', file)).size > 0);
+  }
   await new Promise((resolve) => provider.listen(0, loopback, resolve));
   const port = await freePort();
   const debug = Number(process.argv[2]);
@@ -86,8 +89,10 @@ try {
     env: {
       ...env, PATH: [system, path.join(system, 'WindowsPowerShell', 'v1.0')].join(';'),
       OMNIKERNEL_PORT: String(port),
-      OMNIKERNEL_WORKSPACE_DIR: workspace,
-      OMNIKERNEL_DATA_DIR: data,
+      // Test the extended drive paths returned by Windows resource APIs.
+      // Leave the daemon and sidecars themselves on automatic discovery.
+      OMNIKERNEL_WORKSPACE_DIR: path.toNamespacedPath(workspace),
+      OMNIKERNEL_DATA_DIR: path.toNamespacedPath(data),
       OMNIKERNEL_DEFAULT_GATEWAY_URL: 'http://' + loopback + ':' + provider.address().port + '/v1',
       OMNIKERNEL_DEFAULT_API_KEY: randomUUID(),
       WEBVIEW2_USER_DATA_FOLDER: path.join(root, 'webview'),
@@ -191,6 +196,31 @@ try {
   await input.waitFor();
   assert.equal(await input.evaluate(n => getComputedStyle(n).fontSize), '16px');
   console.log('PASS packaged Windows WebView2: saved-model test, search, broadcast restart, masked send and confirmed exit');
+
+  await page.getByTestId('open-settings').click();
+  assert.equal(await page.locator('[data-settings-tab]').count(), 9);
+  await page.locator('[data-settings-tab=shortcuts]').click();
+  await page.locator('[data-shortcut=temporary]').selectOption('Alt+7');
+  await page.locator('[data-settings-tab=desktop]').click();
+  await page.locator('[data-desktop=highContrast]').check();
+  await page.locator('[role=dialog] button[type=submit]').click();
+  await page.locator('[role=dialog]').waitFor({ state: 'hidden' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await input.waitFor();
+  await page.locator('[data-contrast=more]').waitFor();
+  await page.keyboard.press('Alt+7');
+  const question = page.getByTestId('temporary-input');
+  await question.fill('portable-temporary');
+  await question.press('Control+Enter');
+  await page.getByTestId('temporary-message').getByText('Portable aside').waitFor();
+  assert.equal(requests.length, 5);
+  assert.deepEqual(requests[4].messages, [{ role: 'user', content: 'portable-temporary' }]);
+  assert.equal(requests[4].tools?.length ?? 0, 0);
+  await page.getByTestId('temporary-close').click();
+  await page.getByTestId('temporary-discard').click();
+  await page.getByTestId('temporary-chat').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('[data-branch-message]').filter({ hasText: 'portable-temporary' }).count(), 0);
+  console.log('PASS portable WebView2: shortcut, contrast and a private turn on the saved model');
 } finally {
   await browser?.close().catch(() => {});
   if (child?.pid && child.exitCode === null) {

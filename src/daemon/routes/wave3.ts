@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
+import fs from 'node:fs';
 import type { GrillAnswerInput } from '../../skills/grill-manager.js';
 import type {
   GrillQuestion,
@@ -31,6 +32,16 @@ export async function handleWave3Routes(
   // 1. Declarative SKILL.md Registry & Trust
   // =========================================================================
 
+  if (method === 'GET' && pathname === '/api/skills/directories') {
+    assertMasterPrincipal(req, 'Skill directories');
+    if (!ctx.geneCatalog.isEnabled('skills_registry')) throw new HttpRequestError(403, 'Capability disabled: skills_registry');
+    const sid = url.searchParams.get('sessionId') || 'default-session';
+    const session = ctx.db.getSession(sid);
+    if (!session) throw new HttpRequestError(404, 'Session not found');
+    sendJson(res, 200, ctx.skillRegistry.directoryChoices(ctx.resolveWorkspaceDir(sid), session.space_id));
+    return true;
+  }
+
   if (method === 'GET' && pathname === '/api/skills/roots') {
     sendJson(res, 200, { roots: ctx.skillRegistry.listRoots() });
     return true;
@@ -49,6 +60,12 @@ export async function handleWave3Routes(
     const scope = body.scope === 'user' ? 'user' : 'project';
     const spaceId =
       typeof body.spaceId === 'string' && body.spaceId.trim() ? body.spaceId.trim() : undefined;
+    if (body.checkDirectory === true) {
+      if (!path.isAbsolute(rootPath) || !fs.statSync(rootPath, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new HttpRequestError(400, '请输入现有技能父目录的完整路径。Use the absolute path of an existing skill root.');
+      }
+      if (scope === 'project' && !spaceId) throw new HttpRequestError(400, 'Select a project first');
+    }
     const root = ctx.skillRegistry.addRoot({ scope, path: rootPath, spaceId });
     sendJson(res, 201, { root, roots: ctx.skillRegistry.listRoots() });
     return true;
@@ -116,7 +133,8 @@ export async function handleWave3Routes(
     const spaceId = typeof body.spaceId === 'string' ? body.spaceId : undefined;
     try {
       const skill = ctx.skillRegistry.trustSkill(segments[2], principal.actorId, {
-        spaceId,
+        ...(typeof body.expectedHash === 'string' ? { expectedHash: body.expectedHash } : {}),
+        spaceId: spaceId || (sessionId ? ctx.db.getSession(sessionId)?.space_id : undefined),
         workspaceDir: ctx.resolveWorkspaceDir(sessionId),
       });
       if (sessionId) {
@@ -151,6 +169,25 @@ export async function handleWave3Routes(
       sendJson(res, 200, { skill });
     } catch (err) {
       throw new HttpRequestError(400, err instanceof Error ? err.message : String(err));
+    }
+    return true;
+  }
+
+  // Owner-only, plain-text review. This route is never available to model tools.
+  if (method === 'GET' && segments.length === 4 && segments[1] === 'skills' && segments[3] === 'preview') {
+    assertMasterPrincipal(req, 'Review skill');
+    if (!ctx.geneCatalog.isEnabled('skills_registry')) throw new HttpRequestError(403, 'Capability disabled: skills_registry');
+    const sid = url.searchParams.get('sessionId') || 'default-session';
+    const session = ctx.db.getSession(sid);
+    if (!session) throw new HttpRequestError(404, 'Session not found');
+    try {
+      const result = ctx.skillRegistry.previewForOwner(segments[2], {
+        workspaceDir: ctx.resolveWorkspaceDir(sid), spaceId: session.space_id,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, 200, { body: result.body, contentHash: result.skill.contentHash });
+    } catch (error) {
+      throw new HttpRequestError(400, error instanceof Error ? error.message : 'Preview failed');
     }
     return true;
   }

@@ -1,6 +1,6 @@
 {
   "name": "omnikernel-agent",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "private": true,
   "engines": {
@@ -21,7 +21,9 @@
     "start": "node dist/daemon.mjs",
     "launch": "node scripts/launcher.mjs",
     "verify": "node scripts/verify-phase1.mjs",
-    "verify:waves": "node scripts/verify-wave1.mjs && node scripts/verify-wave2.mjs && node scripts/verify-wave3.mjs && node scripts/verify-wave4.mjs && node scripts/verify-wave5.mjs && node scripts/verify-wave6.mjs && node scripts/verify-wave7.mjs && node scripts/verify-wave8.mjs && node scripts/verify-wave9.mjs",
+    "verify:waves": "node scripts/verify-wave1.mjs && node scripts/verify-wave2.mjs && node scripts/verify-wave3.mjs && node scripts/verify-wave4.mjs && node scripts/verify-wave5.mjs && node scripts/verify-wave6.mjs && node scripts/verify-wave7.mjs && node scripts/verify-wave8.mjs && node scripts/verify-wave9.mjs && node scripts/verify-wave10.mjs",
+    "verify:wave10": "node scripts/verify-wave10.mjs",
+    "verify:desktop-window": "node scripts/verify-desktop-window.mjs",
     "verify:ui": "node scripts/verify-ui-e2e.mjs",
     "verify:standalone": "node scripts/verify-standalone-app.mjs",
     "verify:all": "node scripts/verify-phase1.mjs && node scripts/verify-phase2.mjs && node scripts/verify-phase3.mjs",

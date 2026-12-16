@@ -122,6 +122,18 @@ textarea[data-testid="message-composer"] {
   .omni-model-choice { max-width: 96px; }
 }
 
+/* Stronger text and edges follow the active palette, including live Omarchy changes. */
+[data-contrast="more"] {
+  --fg-muted: color-mix(in srgb, var(--fg-primary) 92%, var(--bg-canvas));
+  --border-subtle: color-mix(in srgb, var(--fg-primary) 48%, var(--bg-surface));
+  --border-strong: color-mix(in srgb, var(--fg-primary) 75%, var(--bg-surface));
+  --syn-comment: var(--fg-muted);
+}
+[data-contrast="more"] :focus-visible {
+  outline: 2px solid var(--fg-primary);
+  outline-offset: -2px;
+}
+
 /* Responsive Breakpoints (Windows, Laptop, Hyprland Split-Tiling, Mobile) */
 
 /* 1. Desktop Wide (>= 1440px): Default 2-column spacious cockpit, 3-column ONLY when inspector open */
@@ -190,6 +202,19 @@ textarea[data-testid="message-composer"] {
     background-color: var(--bg-surface);
     border-color: var(--border-subtle);
   }
+}
+
+/* Reserve the control strip above overlays, including the panel that starts it. */
+.omni-workbench:has(> .omni-window-access) {
+  --window-access-height: 2rem;
+}
+
+.omni-window-access {
+  height: var(--window-access-height, 2rem);
+}
+
+.omni-workbench:has(> .omni-window-access) > [role="dialog"].fixed.inset-0 {
+  top: var(--window-access-height);
 }
 
 /* 4. Mobile Companion (< 600px): Single-handed thumb navigation & >= 44px touch targets */

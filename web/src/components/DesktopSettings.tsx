@@ -1,17 +1,19 @@
 import React, { useState } from 'react';
 import { Bell, Monitor, ShieldCheck } from 'lucide-react';
-import type { DesktopPreferences } from '../../../src/types';
+import type { DesktopPreferences, ThemeMode } from '../../../src/types';
 import { desktopDefaults } from '../../../src/desktop-preferences';
 import { noticePermission, showSystemNotice } from '../lib/desktop-notices';
 import { useI18n } from '../lib/i18n';
 
 type Props = {
   value: DesktopPreferences;
+  theme: ThemeMode;
+  onTheme: (mode: ThemeMode) => void;
   onChange: (prefs: DesktopPreferences) => void;
 };
 
-export function DesktopSettings({ value, onChange }: Props) {
-  const { locale } = useI18n();
+export function DesktopSettings({ value, onChange, theme, onTheme }: Props) {
+  const { locale, t } = useI18n();
   const l = (zh: string, en: string) => locale === 'en' ? en : zh;
   const [permission, setPermission] = useState(noticePermission);
   const [feedback, setFeedback] = useState('');
@@ -34,7 +36,7 @@ export function DesktopSettings({ value, onChange }: Props) {
   const heading = 'flex items-center gap-2 text-sm font-semibold';
   const note = 'text-[11px] leading-relaxed text-[var(--fg-muted)]';
   const button = 'rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2.5 py-1 text-xs hover:border-[var(--accent)] cursor-pointer';
-  const option = (name: Exclude<keyof DesktopPreferences, 'chatFontSize'>, text: string) => (
+  const option = (name: Exclude<keyof DesktopPreferences, 'chatFontSize' | 'shortcuts'>, text: string) => (
     <label className="flex items-start gap-2 cursor-pointer text-xs font-medium leading-5">
       <input type="checkbox" className="shrink-0 mt-1 accent-[var(--accent)]" data-desktop={name}
         checked={value[name]} onChange={e => update({ [name]: e.currentTarget.checked })} />
@@ -43,14 +45,29 @@ export function DesktopSettings({ value, onChange }: Props) {
   );
   return (
     <section data-settings-panel="desktop" className="space-y-3">
+      <div className={section}>
+        <label className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+          {t.settings.themeLabel}
+          <select className={button + ' bg-[var(--bg-canvas)]'} data-testid="settings-theme" value={theme}
+            onChange={e => onTheme(e.currentTarget.value as ThemeMode)}>
+            <option value="system">{l('跟随系统', 'System')}</option>
+            <option value="light">{t.settings.themeLight}</option>
+            <option value="dark">{t.settings.themeDark}</option>
+            <option value="omarchy">{t.settings.themeOmarchy}</option>
+          </select>
+        </label>
+        {theme === 'omarchy' && <p className={note}>{l('同步 Omarchy 配色。没有配色文件时使用深色。', 'Syncs the Omarchy theme. Uses dark colors if the theme file is unavailable.')}</p>}
+        {option('highContrast', l('提高对比度', 'Increase contrast'))}
+        <p className={note}>{l('加深文字与背景的反差，突出边框和键盘焦点。', 'Make secondary text, borders and keyboard focus easier to see.')}</p>
+      </div>
       <div className={section + ' bg-[var(--accent-soft)]'}>
         <h3 className={heading}><ShieldCheck size={16} className="text-[var(--accent)]" />
           {l('主播模式', 'Broadcast mode')}
         </h3>
         {option('broadcast', l('保存后切换到屏幕分享视图', 'Use the screen-sharing view after saving'))}
         <p className={note}>{l(
-          '仅显示当前对话的文字。隐藏旧消息、侧栏、费用、终端、文件和通知。常见密钥、邮箱和 IP 会替换成占位符，粘贴后可先检查再发送。',
-          'Shows text from the current chat only. Hides earlier turns, sidebars, costs, terminals, files and notices. Review the masked text before sending.'
+          '断开电脑控制，仅显示当前对话的文字。隐藏旧消息、侧栏、费用、终端、文件和通知。常见密钥、邮箱和 IP 会替换成占位符，粘贴后可先检查再发送。',
+          'Disconnects computer use and shows text from the current chat only. Hides earlier turns, sidebars, costs, terminals, files and notices. Review the masked text before sending.'
         )}</p>
         <p className={note}>{l('可能漏掉敏感内容。仅保护本窗口，仍使用当前会话的历史和工具权限。演示期间不附带自定义指令。退出需要确认。',
           'Detection is imperfect. Only this window is protected. Existing chat context and tool permissions still apply. Personal instructions are omitted. Exiting requires confirmation.')}</p>
@@ -72,16 +89,16 @@ export function DesktopSettings({ value, onChange }: Props) {
           </label>
           <span data-testid="font-preview" style={{ fontSize: value.chatFontSize }}>{l('对话正文示例 Aa', 'Chat text Aa')}</span>
         </div>
-        {option('wideChat', l('掌控态对话铺满可用宽度', 'Use the full chat width in Control mode'))}
+        {option('wideChat', l('宽屏对话', 'Wide chat'))}
         {option('followReplies', l('生成回答时自动滚动到底部', 'Follow replies as they arrive'))}
         <p className={note}>{l('上翻查看旧消息时暂停跟随，回到底部后继续。关闭后可以手动跳到最新消息。',
           'Scrolling up pauses following until you return to the bottom. With this off, jump to the latest message manually.')}</p>
         {option('collapseCode', l('默认折叠对话中的代码块', 'Collapse code blocks in chat by default'))}
-        {option('showThinking', l('掌控态显示模型返回的思考摘要', 'Show reasoning summaries returned in Control mode'))}
+        {option('showThinking', l('显示思考摘要', 'Show reasoning summaries'))}
         <p className={note}>{l('只影响显示，不更改推理强度或计费。', 'Display only. This does not change effort or billing.')}</p>
       </div>
       <div className={section}>
-        <h3 className={heading}><Bell size={16} />{l('任务提醒', 'Task alerts')}</h3>
+        <h3 className={heading}><Bell size={16} />{l('通知', 'Notifications')}</h3>
         <div className="flex gap-x-6 gap-y-2 flex-wrap">
           {option('notifyApproval', l('需要审批时', 'When approval is needed'))}
           {option('notifyCompletion', l('回答完成或出错时', 'When a reply finishes or fails'))}
@@ -102,7 +119,10 @@ export function DesktopSettings({ value, onChange }: Props) {
           </div>
         )}
       </div>
-      <button className={button} type="button" data-testid="desktop-reset" onClick={() => onChange({ ...desktopDefaults })}>
+      <button className={button} type="button" data-testid="desktop-reset" onClick={() => {
+        onTheme('omarchy');
+        onChange({ ...desktopDefaults, ...(value.shortcuts ? { shortcuts: value.shortcuts } : {}) });
+      }}>
         {l('恢复本页默认值', 'Reset this page')}
       </button>
     </section>

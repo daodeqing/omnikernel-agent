@@ -38,6 +38,7 @@ export interface TopBarProps {
   onCreateSpace: (input: { name: string; workspacePath: string }) => Promise<void>;
   onDeleteSpace?: (spaceId: string) => Promise<void>;
   uiMode: UiMode;
+  modeShortcut: string;
   onToggleUiMode: (mode: UiMode) => void;
   arenaOpen: boolean;
   onToggleArena: () => void;
@@ -76,6 +77,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCreateSpace,
   onDeleteSpace,
   uiMode,
+  modeShortcut,
   onToggleUiMode,
   arenaOpen,
   onToggleArena,
@@ -158,13 +160,16 @@ export const TopBar: React.FC<TopBarProps> = ({
     setSpaceMenuOpen(false);
   };
 
+  // A daemon connection and a saved route do not prove that a model can reply.
+  const configured = locale === 'en' ? 'Configured' : '已配置';
+  const withShortcut = (title: string) => modeShortcut ? title + ' (' + modeShortcut + ')' : title;
   const connectionStatusText =
     wsState !== 'connected'
       ? t.topbar.statusReconnecting
       : hasRealModel
         ? gatewayLabel
-          ? `${t.topbar.statusConnected} · ${gatewayLabel}`
-          : t.topbar.statusConnected
+          ? `${configured} · ${gatewayLabel}`
+          : configured
         : localPlaygroundEnabled
           ? t.topbar.statusDemo
           : t.topbar.statusNoModel;
@@ -320,7 +325,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             data-testid="mode-control"
             onClick={() => onToggleUiMode('control')}
-            title={t.topbar.modeCodeTitle}
+            title={withShortcut(t.topbar.modeCodeTitle)}
             className={`inline-flex items-center gap-1 min-[760px]:gap-1.5 px-2 min-[760px]:px-2.5 py-1 rounded-[5px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               uiMode === 'control'
                 ? 'bg-[var(--bg-elevated)] text-[var(--fg-primary)] shadow-[var(--shadow-sm)]'
@@ -334,7 +339,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             data-testid="mode-visual"
             onClick={() => onToggleUiMode('visual')}
-            title={t.topbar.modeCanvasTitle}
+            title={withShortcut(t.topbar.modeCanvasTitle)}
             className={`inline-flex items-center gap-1 min-[760px]:gap-1.5 px-2 min-[760px]:px-2.5 py-1 rounded-[5px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               uiMode === 'visual'
                 ? 'bg-[var(--bg-elevated)] text-[var(--fg-primary)] shadow-[var(--shadow-sm)]'
@@ -687,7 +692,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               wsState !== 'connected'
                 ? 'bg-[var(--status-warn)]'
                 : hasRealModel
-                  ? 'bg-[var(--status-ok)]'
+                  ? 'bg-[var(--accent)]'
                   : 'bg-[var(--fg-muted)]'
             }`}
           />

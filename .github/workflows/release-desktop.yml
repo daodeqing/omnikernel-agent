@@ -88,7 +88,13 @@ jobs:
           releaseDraft: true
           prerelease: false
 
-      - name: Verify isolated runtime and every bundled Vite asset
+      - name: Install locked Chromium for the packaged driver smoke test
+        shell: bash
+        run: |
+          node node_modules/playwright-core/cli.js install chromium --no-shell
+          node --input-type=module -e "import { chromium } from 'playwright-core'; import fs from 'node:fs'; fs.appendFileSync(process.env.GITHUB_ENV, 'CHROME_PATH=' + chromium.executablePath() + '\n')"
+
+      - name: Verify isolated runtime, Chromium actions and every bundled asset
         shell: bash
         run: node scripts/verify-sidecars.mjs --release
 
@@ -97,6 +103,11 @@ jobs:
         run: |
           node scripts/verify-settings-upgrade.mjs
           node scripts/verify-wave9.mjs --service-only
+          node scripts/verify-wave10.mjs
+
+      - name: Verify selected-window actions with the bundled Windows helper
+        if: runner.os == 'Windows'
+        run: node scripts/verify-desktop-window.mjs --release
 
       - name: Verify standalone Linux app and Debian package
         if: runner.os == 'Linux'

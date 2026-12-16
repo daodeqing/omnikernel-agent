@@ -232,6 +232,26 @@ export async function handleWave5Routes(
   // 2. LivePilot Native Desktop Sidecar (/api/live-pilot/*, default disabled)
   // =========================================================================
 
+  if (segments[1] === 'live-pilot' && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
+    throw new HttpRequestError(403, 'Desktop control is local-only');
+  }
+
+  if ((pathname === '/api/live-pilot/windows' || (pathname === '/api/live-pilot/sessions' && method === 'POST')) &&
+      ctx.getAppSettings(true).desktop?.broadcast) {
+    throw new HttpRequestError(403, 'Computer use is off in streamer mode');
+  }
+  if (method === 'GET' && pathname === '/api/live-pilot/windows') {
+    assertMasterPrincipal(req, 'List supported local windows');
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      sendJson(res, 200, { windows: ctx.livePilotBridge.windows() });
+    } catch (error) {
+      if (error instanceof LivePilotError) throw new HttpRequestError(error.status, error.message);
+      throw error;
+    }
+    return true;
+  }
+
   if (method === 'GET' && pathname === '/api/live-pilot/capabilities') {
     assertMasterPrincipal(req, 'GET /api/live-pilot/capabilities');
     sendJson(res, 200, {
@@ -267,6 +287,8 @@ export async function handleWave5Routes(
         sessionId,
         spaceId: session.space_id,
         actorId: principal.actorId,
+        ownerSelected: body.ownerSelected === true,
+        shareWithAgent: body.shareWithAgent === true,
         lockedWindowId: typeof body.lockedWindowId === 'string' ? body.lockedWindowId : undefined,
         lockedWindowTitle:
           typeof body.lockedWindowTitle === 'string' ? body.lockedWindowTitle : undefined,
@@ -316,6 +338,14 @@ export async function handleWave5Routes(
           Number.isFinite(limit) ? limit : 100,
         );
         sendJson(res, 200, { audit });
+        return true;
+      }
+
+      if (method === 'POST' && segments.length === 5 && ['snapshot', 'inspect', 'propose', 'decide'].includes(op)) {
+        assertMasterPrincipal(req, 'Review selected window actions');
+        res.setHeader('Cache-Control', 'no-store');
+        const result = await ctx.livePilotBridge.nativeAction(pilotSessionId, op, await readJsonBody(req));
+        sendJson(res, 200, result);
         return true;
       }
 

@@ -54,7 +54,7 @@ export function ConversationSettings({ prefs, model, onChange, blockKeyPaste }: 
   return (
     <section data-settings-panel="conversation" className="text-xs space-y-3 leading-relaxed">
       <div className="flex flex-wrap justify-between items-center gap-2">
-        <h3 className="font-semibold">{txt('对话与执行', 'Conversation & actions')}</h3>
+        <h3 className="font-semibold">{txt('个性化', 'Personalization')}</h3>
         <button type="button" className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--accent)] cursor-pointer"
           data-testid="reset-conversation" onClick={() => onChange({ ...defaultConversation })}>
           <RotateCcw className="w-3 h-3" />{txt('恢复本页默认值', 'Reset this tab')}
@@ -66,8 +66,8 @@ export function ConversationSettings({ prefs, model, onChange, blockKeyPaste }: 
             default: txt('跟随模型', 'Model default'), concise: txt('简洁，结论优先', 'Concise, answer first'),
             stepByStep: txt('分步讲解', 'Step by step'), technical: txt('专业，注明依据', 'Technical, with verification'),
           })}
-          {choice('busySendMode', txt('运行中发送新消息', 'Send while running'), {
-            inject: txt('插话，引导当前任务', 'Steer current task'), queue: txt('排队，下一轮再执行', 'Queue for the next turn'),
+          {choice('busySendMode', txt('回复时收到新消息', 'Send while running'), {
+            inject: txt('立即补充', 'Steer current task'), queue: txt('排队发送', 'Queue for the next turn'),
           })}
         </div>
         <label className="block">
@@ -80,11 +80,11 @@ export function ConversationSettings({ prefs, model, onChange, blockKeyPaste }: 
             onChange={(e) => { keyPaste.clear(); update({ instructions: e.target.value }); }} />
           {keyPaste.notice && <span role="alert" data-testid="key-paste-warning" className="block text-[var(--status-warn)]">{keyPaste.notice}</span>}
           <span className={hint}>{txt(
-            '不要填入密码或密钥。主播模式、临时侧问和自动任务不附带个人指令。',
+            '不要填入密码或密钥。主播模式、临时聊天、临时提问和自动任务不附带个人指令。',
             'Omit secrets. Personal instructions are excluded from broadcasts, side questions and automation.',
           )}</span>
         </label>
-        {toggle('instructionsEnabled', txt('在桌面主对话中使用自定义指令', 'Use custom instructions in desktop chats'),
+        {toggle('instructionsEnabled', txt('启用自定义指令', 'Use custom instructions in desktop chats'),
           txt('关闭后保留文字，后续请求不再附带。回答风格仍单独生效。', 'Turn off to keep the text without sending it. Response style still applies.'))}
       </div>
       <div className={group + ' grid grid-cols-1 min-[720px]:grid-cols-3 gap-3 space-y-0'}>
@@ -99,21 +99,21 @@ export function ConversationSettings({ prefs, model, onChange, blockKeyPaste }: 
           txt('估算值。保留近期消息和原始记录', 'Estimated. Keeps recent messages and original history'))}
       </div>
       <div className={group}>
-        {toggle('reviewAgentChanges', txt('逐次审核文件修改和命令', 'Review each file change and command'),
+        {toggle('reviewAgentChanges', txt('修改文件或执行命令前先询问', 'Review each file change and command'),
           txt('即使在自动模式下，写入、编辑及运行命令或程序也要逐次确认。无人值守时阻止执行。普通文件读取不受影响。',
             'Even in Auto, each write, edit, shell or program execution through SafetyGuard needs consent. Unattended requests are blocked. Reads are unaffected.'))}
-        {toggle('memoryTools', txt('允许模型使用记忆工具', 'Allow memory tools'),
+        {toggle('memoryTools', txt('允许使用记忆', 'Allow memory tools'),
           txt('关闭后禁止读取空间记忆、搜索长期记忆和提出新记忆。手动管理仍可用，已有对话不会被删除。',
             'Off blocks space memory reads, recall and suggestions. You can still manage saved memories. Existing messages remain.'))}
-        {toggle('sideQuestionContext', txt('临时侧问引用当前分支', 'Use recent branch text in /btw'),
+        {toggle('sideQuestionContext', txt('临时提问时引用最近的消息（/btw）', 'Use recent branch text in /btw'),
           txt('开启后，/btw 最多引用最近 12 条文字。关闭后仅发送本次问题。两种方式都会计费，不把侧问写入聊天记录。',
             'Share up to 12 recent messages with /btw. Turn off to send only your question. Both are billed and excluded from chat history.'))}
       </div>
       <div className={group}>
-        <h4 className="font-medium">{txt('只读多代理任务', 'Read-only swarm tasks')} · /swarm</h4>
+        <h4 className="font-medium">{txt('并行任务（只读）', 'Parallel tasks (read-only)')} · /swarm</h4>
         <div className="grid grid-cols-2 gap-3">
           {limit('swarmConcurrency', txt('同时运行的子代理数', 'Concurrent agents'), txt('1 表示依次执行', '1 runs serially'))}
-          {limit('swarmTurns', txt('每个子代理最多调用次数', 'Model calls per agent'), txt('仅影响新任务', 'New tasks only'))}
+          {limit('swarmTurns', txt('每个子代理的模型调用上限', 'Model calls per agent'), txt('仅影响新任务', 'New tasks only'))}
         </div>
       </div>
     </section>

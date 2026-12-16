@@ -351,7 +351,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
       : [
           '### 可用快捷命令',
           '- `/desktop` — 主播模式、隐私、阅读和提醒',
-          '- `/settings`、`/model`、`/permissions` — 打开设置、模型分工或默认权限',
+          '- `/settings`、`/model`、`/permissions` — 打开设置、模型或默认权限',
           '- `/effort [low|medium|high|default]` — 查看或更改推理强度',
           '- `/btw <问题>` — 临时侧问，默认引用当前分支近期文字，可在设置中关闭。正常计费，不用工具，不写入对话。',
           '- `/skill:名称 [请求]` — 仅本轮使用已信任的技能。',

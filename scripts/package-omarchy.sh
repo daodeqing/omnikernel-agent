@@ -29,7 +29,7 @@ EOF
     pacman -Qip ./*.pkg.tar.zst
     bsdtar -tf ./*.pkg.tar.zst > entries
     for file in usr/bin/omnikernel-agent usr/bin/omnikernel-wayland \
-      usr/lib/omnikernel-agent/{daemon.mjs,omnikernel-node,omnikernel-pty-helper,web-dist/index.html} \
+      usr/lib/omnikernel-agent/{daemon.mjs,omnikernel-node,omnikernel-pty-helper,web-dist/index.html,browser-runtime/index.js,browser-runtime/lib/coreBundle.js,browser-runtime/LICENSE} \
       usr/share/applications/omnikernel-agent.desktop usr/lib/systemd/user/omnikernel-daemon.service; do
       grep -Fxq "$file" entries
     done

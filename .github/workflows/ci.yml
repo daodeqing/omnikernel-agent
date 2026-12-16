@@ -103,6 +103,8 @@ jobs:
           node --check scripts/prepare-sidecar.mjs
           node --check scripts/verify-standalone-app.mjs
           node --check scripts/verify-windows-desktop.mjs
+          node --check scripts/verify-desktop-window.mjs
+          node --check scripts/verify-wave10.mjs
 
       - name: Typecheck
         shell: bash
@@ -119,7 +121,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.openai_check == 'probe' && runner.os == 'Linux'
         run: node scripts/verify-openai-live.mjs probe
 
-      - name: Stage Node and locked Rust PTY helper, then boot isolated payload
+      - name: Boot isolated Node, Rust helper and Chromium driver and exercise the packaged browser
         shell: bash
         run: |
           npm run prepare:sidecar
@@ -137,15 +139,29 @@ jobs:
         shell: bash
         run: node scripts/verify-phase3.mjs
 
-      - name: Run Wave 1–9 end-to-end regressions
+      - name: Run Wave 1–10 end-to-end regressions
         env:
+          OMNIKERNEL_WAVE10_SCREENSHOT_DIR: ${{ runner.temp }}/wave10-ui
           OMNIKERNEL_WAVE9_SCREENSHOT_DIR: ${{ runner.temp }}/wave9-ui
           OMNIKERNEL_WAVE8_SCREENSHOT_DIR: ${{ runner.temp }}/wave8-ui
         run: ${{ matrix.os == 'windows-latest' && 'npm.cmd' || 'npm' }} run verify:waves
 
+      - name: Read back reviewed actions in an isolated Win32 window
+        if: runner.os == 'Windows'
+        run: node scripts/verify-desktop-window.mjs
+
       - name: Verify real Chromium UI
         shell: bash
         run: npm run verify:ui
+
+      - name: Upload Wave 10 desktop fixture screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wave10-ui-${{ matrix.os }}
+          path: ${{ runner.temp }}/wave10-ui/*.png
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload desktop settings screenshots
         if: always()

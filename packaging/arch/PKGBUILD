@@ -1,6 +1,6 @@
 # Maintainer: OmniKernel Agent Contributors
 pkgname=omnikernel-agent
-pkgver=0.3.1
+pkgver=0.3.2
 pkgrel=1
 pkgdesc="Zero-bloat, local-first, dual-mode Microkernel AI Agent Client for Omarchy, Hyprland, and Desktop"
 arch=('x86_64' 'aarch64')
@@ -47,6 +47,9 @@ package() {
   install -Dm644 "dist/daemon.mjs" "${pkgdir}/usr/lib/${pkgname}/daemon.mjs"
   install -Dm644 "dist/daemon.mjs" "${pkgdir}/usr/share/${pkgname}/dist/daemon.mjs"
   install -Dm755 "scripts/launcher.mjs" "${pkgdir}/usr/share/${pkgname}/scripts/launcher.mjs"
+
+  cp -a dist/browser-runtime "${pkgdir}/usr/lib/${pkgname}/"
+  ln -s "/usr/lib/${pkgname}/browser-runtime" "${pkgdir}/usr/share/${pkgname}/dist/browser-runtime"
 
   # Built web assets for standalone /mobile and launcher fallback
   install -d "${pkgdir}/usr/lib/${pkgname}/web-dist"

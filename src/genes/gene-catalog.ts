@@ -331,15 +331,15 @@ const DEFAULT_GENES: GeneDefinition[] = [
   },
   {
     id: 'live_pilot',
-    name: '原生桌面看屏操控 (LivePilot)',
-    description: '默认关闭的可选桌面操控 Sidecar：分层探测原生权限与隔离虚拟桌面，支持流式逐行动作、触碰让权、双击 Esc 急停与高危强审批，严禁盲点坐标。',
+    name: '电脑控制 · 单窗口 (LivePilot)',
+    description: '默认关闭。Windows 用户可选择一个支持的窗口，读取控件并逐次确认操作。无截图和坐标点击，双击 Esc 急停。',
     sourceClient: 'builtin',
     category: 'visual',
     kind: 'tool',
     enabled: false,
     lazy: true,
     tokenCost: 0,
-    tools: ['live_pilot_probe', 'live_pilot_start', 'live_pilot_stream_dsl', 'live_pilot_stop'],
+    tools: ['live_pilot_probe', 'live_pilot_inspect', 'live_pilot_start', 'live_pilot_stream_dsl', 'live_pilot_stop'],
   },
   {
     id: 'voice_input',

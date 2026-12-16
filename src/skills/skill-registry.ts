@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import YAML from 'yaml';
 import type { OmniDatabase } from '../storage/database.js';
 import type {
@@ -258,6 +259,32 @@ export class SkillRegistry {
       }));
   }
 
+  // Probe only these known directory names. Listing suggestions never registers,
+  // reads or trusts an external skill. A user can choose a custom absolute path.
+  directoryChoices(workspaceDir: string, spaceId: string) {
+    const configured = this.listRoots().filter(r => !r.spaceId || r.spaceId === spaceId);
+    const choices: { path: string; scope: 'project' | 'user'; label: string }[] = [];
+    const isDirectory = (dir: string) => {
+      try { return fs.statSync(dir).isDirectory(); } catch { return false; }
+    };
+    for (const scope of ['project', 'user'] as const) {
+      const base = scope === 'project' ? workspaceDir : os.homedir();
+      for (const folder of ['.agents', '.claude', '.codex', '.gemini', '.gemini/config']) {
+        const dir = path.resolve(base, folder, 'skills');
+        if (!isDirectory(dir)) continue;
+        try {
+          const real = fs.realpathSync(dir);
+          if (!isInsideRealDir(fs.realpathSync(base), real)) continue;
+          if ([...configured, ...choices].some(r => {
+            try { return fs.realpathSync(r.path) === real; } catch { return false; }
+          })) continue;
+          choices.push({ scope, path: dir, label: (scope === 'user' ? '~/' : '') + folder + '/skills' });
+        } catch { /* A missing or unresolvable suggestion is not an active source. */ }
+      }
+    }
+    return { choices, roots: configured.map(r => ({ ...r, exists: isDirectory(r.path) })) };
+  }
+
   saveRoots(roots: SkillRootConfig[]): SkillRootConfig[] {
     const normalized: SkillRootConfig[] = [];
     const seen = new Set<string>();
@@ -265,7 +292,7 @@ export class SkillRegistry {
       if (!raw || typeof raw.path !== 'string' || !raw.path.trim()) continue;
       const abs = path.resolve(raw.path.trim());
       const scope: 'project' | 'user' = raw.scope === 'user' ? 'user' : 'project';
-      const dedupKey = `${scope}:${abs}`;
+      const dedupKey = JSON.stringify([scope, raw.spaceId?.trim() || '', process.platform === 'win32' ? abs.toLowerCase() : abs]);
       if (seen.has(dedupKey)) continue;
       seen.add(dedupKey);
       normalized.push({
@@ -283,14 +310,14 @@ export class SkillRegistry {
   addRoot(input: { scope: 'project' | 'user'; path: string; spaceId?: string }): SkillRootConfig {
     const abs = path.resolve(input.path.trim());
     const current = this.listRoots();
-    const existing = current.find((r) => r.scope === input.scope && r.path === abs);
+    const existing = current.find((r) => r.scope === input.scope && r.spaceId === input.spaceId && !path.relative(r.path, abs));
     if (existing) {
       existing.enabled = true;
       this.saveRoots(current);
       return existing;
     }
     const created: SkillRootConfig = {
-      id: `root_${sha256Hex(`${input.scope}:${abs}`).slice(0, 10)}`,
+      id: `root_${sha256Hex(JSON.stringify([input.scope, input.spaceId || '', abs])).slice(0, 10)}`,
       scope: input.scope,
       path: abs,
       ...(input.spaceId ? { spaceId: input.spaceId } : {}),
@@ -350,6 +377,7 @@ export class SkillRegistry {
   } {
     const entries: SkillIndexEntry[] = this.buildBuiltinEntries();
     const rejections: SkillScanRejection[] = [];
+    const seenRoots = new Set<string>();
     const configuredRoots = this.listRoots().filter(
       (r) => r.enabled && (!options?.spaceId || !r.spaceId || r.spaceId === options.spaceId),
     );
@@ -377,6 +405,8 @@ export class SkillRegistry {
       let realRoot: string;
       try {
         realRoot = fs.realpathSync(root.path);
+        if (seenRoots.has(realRoot)) continue;
+        seenRoots.add(realRoot);
       } catch {
         continue;
       }
@@ -609,12 +639,15 @@ export class SkillRegistry {
   trustSkill(
     skillKey: string,
     actorId: string,
-    options?: { spaceId?: string; workspaceDir?: string },
+    options?: { spaceId?: string; workspaceDir?: string; expectedHash?: string },
   ): SkillIndexEntry {
     const { skills } = this.scan(options);
     const target = skills.find((s) => s.skillKey === skillKey);
     if (!target) {
       throw new Error(`Skill not found: ${skillKey}`);
+    }
+    if (options?.expectedHash !== undefined && options.expectedHash !== target.contentHash) {
+      throw new Error('Skill changed since preview. 技能在预览后已更新，请重新核对。');
     }
     if (target.scope === 'builtin') {
       return target;
@@ -667,9 +700,18 @@ export class SkillRegistry {
     };
   }
 
-  readSkillBody(
+  previewForOwner(skillKey: string, options: { spaceId?: string; workspaceDir: string }) {
+    return this.loadBody(skillKey, options, true);
+  }
+
+  readSkillBody(skillKeyOrName: string, options?: { spaceId?: string; workspaceDir?: string; locale?: AppLocale }) {
+    return this.loadBody(skillKeyOrName, options, false);
+  }
+
+  private loadBody(
     skillKeyOrName: string,
-    options?: { spaceId?: string; workspaceDir?: string; locale?: AppLocale },
+    options: { spaceId?: string; workspaceDir?: string; locale?: AppLocale } | undefined,
+    preview: boolean,
   ): {
     skill: SkillIndexEntry;
     body: string;
@@ -690,7 +732,8 @@ export class SkillRegistry {
       );
     }
     const target = matches.find((m) => m.skillKey === skillKeyOrName) ?? matches[0];
-    if (target.trustStatus !== 'trusted') {
+    if (preview && target.skillKey !== skillKeyOrName) throw new Error('Select the exact skill to preview');
+    if (!preview && target.trustStatus !== 'trusted') {
       if (zh) {
         throw new Error(target.trustStatus === 'trust_stale'
           ? '技能文件已变更，请核对内容后重新信任。'
@@ -718,6 +761,7 @@ export class SkillRegistry {
     if (!isInsideRealDir(realSkillDir, realSkillMd)) {
       throw new Error('SKILL.md symlink escapes skill directory');
     }
+    if (fs.statSync(realSkillMd).size > MAX_SKILL_FILE_BYTES) throw new Error('Skill changed since scan');
     const raw = fs.readFileSync(realSkillMd, 'utf8');
     // Bind the exact bytes returned to the trusted scan, even if the file
     // was replaced between scan() and readFileSync().

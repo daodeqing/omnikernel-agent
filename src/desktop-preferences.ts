@@ -1,8 +1,9 @@
+import { parseBindings } from './desktop-shortcuts.js';
 import type { DesktopPreferences } from './types.js';
 
 export const desktopDefaults: Readonly<DesktopPreferences> = Object.freeze({
   broadcast: false, blockKeyPaste: true, chatFontSize: 14, showThinking: true,
-  wideChat: false, followReplies: true, collapseCode: false,
+  highContrast: false, wideChat: false, followReplies: true, collapseCode: false,
   notifyApproval: false, notifyCompletion: false, systemNotices: false,
 });
 
@@ -11,12 +12,16 @@ export function parseDesktop(value: unknown, base: DesktopPreferences = desktopD
   const next = { ...base };
   for (const [key, item] of Object.entries(value)) {
     switch (key) {
+      case 'shortcuts':
+        next.shortcuts = parseBindings(item);
+        break;
       case 'chatFontSize':
         if (item !== 13 && item !== 14 && item !== 16 && item !== 18) throw new Error('Invalid chat font size.');
         next.chatFontSize = item;
         break;
       case 'broadcast':
       case 'blockKeyPaste':
+      case 'highContrast':
       case 'wideChat':
       case 'followReplies':
       case 'collapseCode':

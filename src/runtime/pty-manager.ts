@@ -284,7 +284,7 @@ function hasDisallowedRawControlBytes(text: string): boolean {
   return false;
 }
 
-function detectRustHelperBinary(): string | null {
+export function detectRustHelperBinary(): string | null {
   const envBin = process.env.OMNIKERNEL_PTY_HELPER_BIN?.trim();
   if (envBin && path.isAbsolute(envBin) && fs.statSync(envBin, { throwIfNoEntry: false })?.isFile()) {
     return envBin;

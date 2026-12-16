@@ -664,6 +664,13 @@ const KNOWN_SAFE_BUILTIN_LAZY_TOOLS = new Set([
   'browser_inspect',
   'browser_action',
   'browser_stream_dsl',
+  // Reads require an owner-shared window. The DSL creates a local, single-use
+  // proposal only. There is no model tool for accepting or attaching a window.
+  'live_pilot_probe',
+  'live_pilot_start',
+  'live_pilot_inspect',
+  'live_pilot_stream_dsl',
+  'live_pilot_stop',
 ]);
 
 const MUTATING_MCP_TOOL_RE =
@@ -1287,6 +1294,14 @@ export class SafetyGuard {
         riskLevel: 'high',
         normalizedTarget: String(args.url ?? args.refId ?? 'browser.submit'),
         riskReason: `External browser submission requires explicit human approval (countdown auto-send forbidden): ${String(args.label ?? args.refId ?? 'submit')}`,
+      };
+    }
+
+    if (toolName.startsWith('live_pilot_') && (options?.unattended ||
+        (permissionMode === 'readonly' && toolName === 'live_pilot_stream_dsl'))) {
+      return {
+        allowed: false, requiresApproval: false, action: toolName, riskLevel: 'high',
+        riskReason: 'Computer use requires an interactive session and read-only mode cannot propose input.',
       };
     }
 

@@ -654,12 +654,15 @@ fn ensure_or_spawn_daemon(app: &AppHandle) -> Result<(DaemonInfo, Option<Child>)
     })?;
 
     let mut cmd = Command::new(&node_bin);
-    cmd.arg(&daemon_entry)
-        .current_dir(&workspace_dir)
+    // Tauri can return a verbatim Windows path even for a short drive path.
+    // Node 24's entry resolver treats the drive in that form as a filename.
+    // Only simplify when Windows will resolve both forms to the same path.
+    cmd.arg(dunce::simplified(&daemon_entry))
+        .current_dir(dunce::simplified(&workspace_dir))
         .env("OMNIKERNEL_HOST", DEFAULT_HOST)
         .env("OMNIKERNEL_PORT", port.to_string())
-        .env("OMNIKERNEL_DATA_DIR", &data_dir)
-        .env("OMNIKERNEL_WORKSPACE_DIR", &workspace_dir)
+        .env("OMNIKERNEL_DATA_DIR", dunce::simplified(&data_dir))
+        .env("OMNIKERNEL_WORKSPACE_DIR", dunce::simplified(&workspace_dir))
         .env("OMNIKERNEL_DAEMON_TOKEN", &token)
         .env("OMNIKERNEL_DAEMON_LOG_MANAGED", "1")
         .stdin(Stdio::null())
@@ -667,10 +670,10 @@ fn ensure_or_spawn_daemon(app: &AppHandle) -> Result<(DaemonInfo, Option<Child>)
         .stderr(daemon_log_stdio(&data_dir));
 
     if let Some(helper) = locate_bundled_binary(app, "omnikernel-pty-helper") {
-        cmd.env("OMNIKERNEL_PTY_HELPER_BIN", helper);
+        cmd.env("OMNIKERNEL_PTY_HELPER_BIN", dunce::simplified(&helper));
     }
     if let Some(web_dist) = locate_web_dist_dir(app) {
-        cmd.env("OMNIKERNEL_WEB_DIST_DIR", &web_dist);
+        cmd.env("OMNIKERNEL_WEB_DIST_DIR", dunce::simplified(&web_dist));
     }
 
     #[cfg(windows)]

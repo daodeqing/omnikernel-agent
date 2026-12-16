@@ -170,7 +170,7 @@ export function resolveEndpointProtocol(
   ep: Pick<GatewayEndpoint, 'baseUrl' | 'protocol'>,
   apiKey = '',
 ): GatewayProtocol {
-  if (ep.protocol === 'anthropic' || ep.protocol === 'openai') {
+  if (ep.protocol === 'anthropic' || ep.protocol === 'openai' || ep.protocol === 'responses') {
     return ep.protocol;
   }
   const lowerUrl = (ep.baseUrl || '').toLowerCase();
@@ -209,6 +209,11 @@ export function publicGateways(gateways: GatewayEndpoint[]): GatewayEndpoint[] {
 export class GatewayPool {
   private readonly db: OmniDatabase;
   private readonly config: AppConfig;
+  private volatileKeys = new Map<string, string[]>();
+
+  private keyScope(ep: GatewayEndpoint): string {
+    return JSON.stringify([ep.id, ep.protocol, ep.baseUrl]);
+  }
 
   constructor(db: OmniDatabase, config: AppConfig) {
     this.db = db;
@@ -217,7 +222,7 @@ export class GatewayPool {
   }
 
   private buildDefaultGateways(): GatewayEndpoint[] {
-    const defaultKey = this.config.defaultApiKey?.trim() || 'sk-local-gateway';
+    const defaultKey = this.config.defaultApiKey?.trim() || '';
     const primaryUrl = normalizeBaseUrl(this.config.defaultGatewayUrl || 'http://127.0.0.1:8317/v1');
 
     const gateways: GatewayEndpoint[] = [
@@ -225,7 +230,7 @@ export class GatewayPool {
         id: 'default-8317',
         name: 'Local CLIProxyAPI (8317)',
         baseUrl: primaryUrl,
-        apiKeys: [defaultKey],
+        apiKeys: defaultKey ? [defaultKey] : [],
         enabled: true,
         models: [],
       },
@@ -242,7 +247,7 @@ export class GatewayPool {
         id: `fallback-${index + 1}`,
         name: `Fallback Gateway ${index + 1}`,
         baseUrl: normalized,
-        apiKeys: /^https?:\/\//i.test(normalized) && new URL(normalized).origin === new URL(primaryUrl).origin
+        apiKeys: defaultKey && /^https?:\/\//i.test(normalized) && new URL(normalized).origin === new URL(primaryUrl).origin
           ? [defaultKey] : [],
         enabled: true,
         models: [],
@@ -269,7 +274,10 @@ export class GatewayPool {
     return stored.map((ep) => ({
       ...ep,
       baseUrl: normalizeBaseUrl(ep.baseUrl),
-      apiKeys: Array.isArray(ep.apiKeys) ? [...ep.apiKeys] : [],
+      apiKeys: ep.sessionKeys ? [...(this.volatileKeys.get(this.keyScope(ep)) ?? [])]
+        : ep.id === 'default-8317' && ep.baseUrl === 'http://127.0.0.1:8317/v1' &&
+          ep.apiKeys?.length === 1 && ep.apiKeys[0] === 'sk-local-gateway' ? []
+        : Array.isArray(ep.apiKeys) ? [...ep.apiKeys] : [],
       models: Array.isArray(ep.models) ? ep.models.filter(id => safeModelId(id, ep.apiKeys ?? [])) : [],
     }));
   }
@@ -286,7 +294,12 @@ export class GatewayPool {
       const id = ep.id?.trim() || 'gateway-' + (idx + 1);
       if (ids.has(id)) throw new GatewayDraftError('Duplicate gateway identifier');
       ids.add(id);
-      const baseUrl = normalizeBaseUrl(ep.baseUrl);
+      if (ep.protocol !== undefined && !['openai', 'responses', 'anthropic'].includes(ep.protocol)) {
+        throw new GatewayDraftError('Unsupported gateway protocol');
+      }
+      if (ep.sessionKeys !== undefined && typeof ep.sessionKeys !== 'boolean') throw new GatewayDraftError('Invalid key storage option');
+      const normalized = normalizeBaseUrl(ep.baseUrl);
+      const baseUrl = ep.protocol === 'responses' ? normalized.replace(/\/responses$/i, '') : normalized;
       if (baseUrl !== PLAYGROUND_BASE_URL && (baseUrl || ep.enabled)) {
         let url: URL;
         try { url = new URL(baseUrl); } catch { throw new GatewayDraftError('Invalid gateway URL'); }
@@ -304,6 +317,9 @@ export class GatewayPool {
         if (!old || old.baseUrl !== baseUrl || old.protocol !== ep.protocol || old.apiKeys.length !== ep.savedKeyCount) {
           throw new GatewayDraftError('网关已变化，请重新输入或明确清除密钥。 Gateway changed. Re-enter or explicitly clear keys.');
         }
+        if (old.sessionKeys && !ep.sessionKeys) {
+          throw new GatewayDraftError('Re-enter keys to store them on disk. 请重新输入密钥后再保存到本机。');
+        }
         apiKeys = old.apiKeys;
       }
       return { ...ep, id, baseUrl, apiKeys };
@@ -315,16 +331,17 @@ export class GatewayPool {
       id: ep.id?.trim() || `gateway-${idx + 1}`,
       name: ep.name?.trim() || ep.id?.trim() || `Gateway ${idx + 1}`,
       baseUrl: normalizeBaseUrl(ep.baseUrl || ''),
-      ...(ep.protocol === 'anthropic' || ep.protocol === 'openai'
+      ...(ep.sessionKeys ? { sessionKeys: true } : {}),
+      ...(ep.protocol === 'anthropic' || ep.protocol === 'openai' || ep.protocol === 'responses'
         ? { protocol: ep.protocol }
         : {}),
       apiKeys: Array.isArray(ep.apiKeys)
         ? ep.apiKeys.map((k) => k.trim()).filter((k) => k.length > 0)
         : [],
       enabled: Boolean(ep.enabled),
-      models: Array.isArray(ep.models) ? [...ep.models] : [],
+      models: Array.isArray(ep.models) ? ep.models.filter(id => safeModelId(id, ep.apiKeys)) : [],
       ...(typeof ep.latencyMs === 'number' ? { latencyMs: ep.latencyMs } : {}),
-      ...(ep.lastError ? { lastError: ep.lastError } : {}),
+      ...(ep.lastError ? { lastError: cleanError(ep.lastError, ep.apiKeys) } : {}),
       ...(ep.ttlProvider === 'lmstudio' || ep.ttlProvider === 'ollama' || ep.ttlProvider === 'none'
         ? { ttlProvider: ep.ttlProvider }
         : {}),
@@ -334,7 +351,14 @@ export class GatewayPool {
         ? { defaultTtlSeconds: Math.round(ep.defaultTtlSeconds) }
         : {}),
     }));
-    this.db.setSetting(GATEWAYS_KV_KEY, normalized);
+    const volatile = new Map<string, string[]>();
+    const persistent = normalized.map((ep) => {
+      if (!ep.sessionKeys) return ep;
+      volatile.set(this.keyScope(ep), [...ep.apiKeys]);
+      return { ...ep, apiKeys: [] };
+    });
+    this.db.setSetting(GATEWAYS_KV_KEY, persistent);
+    this.volatileKeys = volatile;
     return normalized;
   }
 
@@ -450,6 +474,8 @@ export class GatewayPool {
 
         return {
           ...ep,
+          latencyMs: undefined,
+          models: [],
           lastError: lastErr || 'Failed to probe gateway',
         };
       }),
@@ -475,7 +501,7 @@ export class GatewayPool {
         id: 'default-8317',
         name: 'Local CLIProxyAPI (8317)',
         baseUrl: 'http://127.0.0.1:8317/v1',
-        key: 'sk-local-gateway',
+        key: '',
       },
       {
         id: 'ollama-11434',
@@ -500,12 +526,12 @@ export class GatewayPool {
           signal: AbortSignal.timeout(700),
         });
         await res.body?.cancel().catch(() => {});
-        if (res.ok) {
+        if (res.ok || (spec.id === 'default-8317' && res.status === 401)) {
           nextGateways.push({
             id: spec.id,
             name: spec.name,
             baseUrl: normalized,
-            apiKeys: [spec.key],
+            apiKeys: spec.key ? [spec.key] : [],
             enabled: true,
             models: [],
           });
@@ -605,6 +631,9 @@ export class GatewayPool {
     const primaryGateway = requestedGatewayId
       ? enabledGateways.find((g) => g.id === requestedGatewayId)
       : orderedGateways[0];
+    if (primaryGateway?.sessionKeys && !primaryGateway.apiKeys.length) {
+      throw new Error('Session key missing. 请在模型接口中重新输入本次运行的密钥。');
+    }
     const primaryIsLoopback = primaryGateway ? isLoopbackGatewayUrl(primaryGateway.baseUrl) : null;
 
     const attemptErrors: string[] = [];
@@ -615,6 +644,7 @@ export class GatewayPool {
         : undefined;
 
     for (const ep of orderedGateways) {
+      if (ep.sessionKeys && !ep.apiKeys.length) continue;
       if (ep.baseUrl === PLAYGROUND_BASE_URL) {
         // Never allow silent fallback to playground when caller explicitly asks for a real model
         if (effectiveModel && !effectiveModel.startsWith('omnikernel-playground')) {
@@ -672,7 +702,8 @@ export class GatewayPool {
         const protocol = resolveEndpointProtocol(ep, apiKey);
 
         const official = ep.baseUrl === 'https://api.openai.com/v1';
-        const responses = official && protocol === 'openai' && /^(?:gpt-6\b|.*-codex\b|codex-)/i.test(modelToUse);
+        const responses = protocol === 'responses' ||
+          (official && protocol === 'openai' && /^(?:gpt-6\b|.*-codex\b|codex-)/i.test(modelToUse));
         const scope = ep.id + '/' + modelToUse + '/';
         let url: string;
         let headers: Record<string, string>;
@@ -834,7 +865,7 @@ export class GatewayPool {
         return updated;
       });
       if (changed) {
-        this.db.setSetting(GATEWAYS_KV_KEY, next);
+        this.saveGateways(next);
       }
     } catch {
       // Non-fatal metadata update

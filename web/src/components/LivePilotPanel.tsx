@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertOctagon,
-  Eye,
   Hand,
   Monitor,
-  Play,
   RefreshCw,
   ShieldAlert,
   Square,
@@ -14,6 +12,7 @@ import type {
   LivePilotCapabilities,
   LivePilotSessionView,
 } from '../../../src/types';
+import { WindowControl } from './WindowControl';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
@@ -33,10 +32,9 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
   const [caps, setCaps] = useState<LivePilotCapabilities | null>(null);
   const [sessions, setSessions] = useState<LivePilotSessionView[]>([]);
   const [audit, setAudit] = useState<LivePilotAuditRecord[]>([]);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const activePilot = sessions[0] ?? null;
+  const activePilot = sessions.find(s => s.state !== 'stopped' && s.state !== 'emergency_stopped') ?? null;
 
   const refresh = useCallback(async () => {
     setError(null);
@@ -60,18 +58,12 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
     void refresh();
   }, [refresh, enabled]);
 
-  const handleStart = async (target: 'native' | 'isolated_virtual_desktop') => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.startLivePilotSession({ sessionId, desktopTarget: target });
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  useEffect(() => {
+    if (!enabled) return;
+    const changed = () => void refresh();
+    window.addEventListener('omni:desktop-changed', changed);
+    return () => window.removeEventListener('omni:desktop-changed', changed);
+  }, [refresh, enabled]);
 
   const handleEmergencyStop = async () => {
     if (!activePilot) return;
@@ -102,7 +94,7 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
         <div className="flex items-center gap-1.5">
           <Monitor className="w-4 h-4 text-[var(--accent)]" strokeWidth={1.5} />
           <span className="font-medium">
-            {isEn ? 'Desktop LivePilot Sidecar' : '原生桌面看屏操控 (LivePilot)'}
+            {isEn ? 'Computer control' : '电脑控制'}
           </span>
           <span
             className={`px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10.5px] ${
@@ -120,7 +112,7 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
           className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
         >
           <RefreshCw className="w-3 h-3" strokeWidth={1.5} />
-          <span>{isEn ? 'Probe' : '探测权限'}</span>
+          <span>{isEn ? 'Refresh' : '刷新'}</span>
         </button>
       </div>
 
@@ -128,57 +120,41 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
         <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
           <p className="m-0 text-[var(--fg-muted)] leading-relaxed">
             {isEn
-              ? 'LivePilot is disabled by default (0 cold-start tokens, zero background capture). Enable it explicitly to probe OS accessibility/virtual desktop permissions.'
-              : '桌面操控默认关闭（0 冷启动开销，无后台截屏）。需显式开启后才探测系统无障碍或隔离虚拟桌面权限。'}
+              ? 'Enable to check availability. You choose a window before reading its controls. Each change requires approval.'
+              : '开启后先检查系统是否支持。你选好窗口后才会读取控件，每次改动都需要确认。'}
           </p>
           {onEnableGene && (
             <button
               type="button"
-              onClick={() => void onEnableGene()}
+              data-testid="enable-pilot" onClick={() => void onEnableGene()}
               className="px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 cursor-pointer"
             >
-              {isEn ? 'Enable LivePilot Capability' : '开启桌面操控能力'}
+              {isEn ? 'Enable computer control' : '开启电脑控制'}
             </button>
           )}
         </div>
       )}
 
-      {caps && (
+      {enabled && caps && (
         <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <span className="omni-mono px-1.5 py-0.5 rounded bg-[var(--bg-elevated)]">
-              {caps.platform} / {caps.displayServer}
+              {caps.platform === 'win32' ? 'Windows' : caps.platform === 'darwin' ? 'macOS' : caps.platform}
             </span>
             <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--fg-muted)]">
-              {isEn ? `Mode: ${caps.effectiveMode}` : `当前模式: ${caps.effectiveMode}`}
+              {caps.effectiveMode === 'selected_window' ? (isEn ? 'Selected window' : '仅所选窗口') : (isEn ? 'Unavailable' : '暂不可用')}
             </span>
             <span className="px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]">
-              {isEn ? 'Blind Coordinates: Blocked' : '禁盲点坐标'}
+              {isEn ? 'No coordinate clicks' : '禁止按坐标点击'}
             </span>
           </div>
-          <p className="m-0 text-[11px] text-[var(--fg-muted)]">{caps.reason}</p>
+          <p className="m-0 text-[11px] text-[var(--fg-muted)]">{isEn ? caps.reason :
+            caps.effectiveMode === 'selected_window' ? '读取窗口控件，不截屏，不发送全局按键。' : '当前无法读取窗口。请使用包含电脑控制组件的 Windows 桌面版，确保已解锁桌面。'}</p>
 
-          {enabled && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleStart('native')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
-              >
-                <Play className="w-3 h-3" strokeWidth={1.5} />
-                <span>{isEn ? 'Attach Native Window' : '连接原生窗口'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={busy || !caps.isolatedVirtualDesktop.available}
-                onClick={() => void handleStart('isolated_virtual_desktop')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
-              >
-                <Eye className="w-3 h-3" strokeWidth={1.5} />
-                <span>{isEn ? 'Isolated Virtual Desktop' : '启动隔离虚拟桌面'}</span>
-              </button>
-            </div>
+          {caps.effectiveMode === 'selected_window' && (
+            <WindowControl key={activePilot?.pilotSessionId ?? 'select'} sessionId={sessionId}
+              pilotId={activePilot?.effectiveMode === 'selected_window' ? activePilot.pilotSessionId : undefined}
+              refresh={refresh} />
           )}
         </div>
       )}

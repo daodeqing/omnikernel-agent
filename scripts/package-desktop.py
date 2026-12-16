@@ -37,10 +37,16 @@ def payload() -> dict[str, Path]:
              for name in ("omnikernel-agent", "omnikernel-node", "omnikernel-pty-helper")}
     files["daemon.mjs"] = ROOT / "dist" / "daemon.mjs"
     files["LICENSE"] = ROOT / "LICENSE"
+    driver = ROOT / "dist" / "browser-runtime"
+    files.update({"browser-runtime/" + p.relative_to(driver).as_posix(): p
+                  for p in sorted(driver.rglob("*")) if p.is_file()})
+    for entry in ("index.js", "package.json", "lib/coreBundle.js", "lib/utilsBundle.js", "LICENSE", "NOTICE"):
+        if "browser-runtime/" + entry not in files:
+            raise ValueError("Missing browser driver file " + entry)
     web = ROOT / "web" / "dist"
     files.update({"web-dist/" + p.relative_to(web).as_posix(): p
                   for p in sorted(web.rglob("*")) if p.is_file()})
-    if "web-dist/index.html" not in files or not any(name.endswith(".js") for name in files):
+    if "web-dist/index.html" not in files or not any(name.startswith("web-dist/") and name.endswith(".js") for name in files):
         raise ValueError("Missing frontend entry or assets")
     for name, source in files.items():
         if not source.is_file() or not source.stat().st_size or source.is_symlink():

@@ -109,6 +109,7 @@ export interface UseSessionStreamOptions {
   onApplyBootstrap: (boot: BootstrapPayload) => void;
   onRefreshBootstrap: () => Promise<void>;
   onAutoOpenInspector: (tab?: InspectorTab) => void;
+  onOpenUtility: (name: string) => void;
   onOpenSettings: (tab: 'providers' | 'routing' | 'conversation' | 'safety' | 'desktop') => void;
   onTaskEvent: (event: StreamEvent) => void;
   onSavedSettings: (value: AppSettings) => void;
@@ -763,6 +764,11 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         return;
       }
 
+      if (event.type === 'live_pilot.updated' || event.type === 'live_pilot.emergency_stopped') {
+        window.dispatchEvent(new Event('omni:desktop-changed'));
+        return;
+      }
+
       if (event.type === 'document.updated' || event.type === 'citation.created') {
         void refreshDocuments();
         return;
@@ -998,12 +1004,14 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     async (mode: SendMode, explicitText?: string) => {
       const rawContent = (explicitText ?? composerText).trim();
       // Desktop actions must never reach a provider, the budget or a busy session's queue.
-      const action = /^\/(settings|model|permissions|effort|desktop)(?:\s+([\s\S]+))?$/i.exec(rawContent);
+      const action = /^\/(settings|model|permissions|effort|desktop|computer|skills|browser|temporary|keybindings)(?:\s+([\s\S]+))?$/i.exec(rawContent);
       if (action) {
         const en = localeRef.current === 'en';
         const command = action[1].toLowerCase();
         const level = action[2]?.trim().toLowerCase();
-        if (!level) {
+        if (!level && ['computer', 'browser', 'skills', 'temporary', 'keybindings'].includes(command)) {
+          callbacksRef.current.onOpenUtility(command);
+        } else if (!level) {
           const tab = command === 'desktop' ? 'desktop' : command === 'permissions' ? 'safety' : command === 'model' ? 'routing'
             : command === 'effort' ? 'conversation' : 'providers';
           callbacksRef.current.onOpenSettings(tab);
@@ -1500,9 +1508,9 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   );
 
   const handleTrustSkill = useCallback(
-    async (skillKey: string) => {
+    async (skillKey: string, expectedHash: string) => {
       try {
-        await api.trustSkill(skillKey, { spaceId: activeSpaceId, sessionId: activeSessionId });
+        await api.trustSkill(skillKey, { spaceId: activeSpaceId, sessionId: activeSessionId, expectedHash });
         await refreshWave3Data(activeSessionId, activeSpaceId);
       } catch (err) {
         onSetError(err instanceof Error ? err.message : String(err));

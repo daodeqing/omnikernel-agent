@@ -85,6 +85,9 @@ fn default_shell() -> String {
     }
 }
 
+#[cfg(windows)]
+mod desktop;
+
 fn main() {
     let expected_token = std::env::var("OMNIKERNEL_PTY_HANDSHAKE").unwrap_or_default();
     if expected_token.len() < 16 {
@@ -112,6 +115,16 @@ fn main() {
             );
             std::process::exit(1);
         }
+    }
+
+    // A one-shot UIA request uses the same authenticated private pipe. This
+    // mode never starts a terminal, interprets shell text or sends keystrokes.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--desktop-uia") {
+        if let Some(Ok(line)) = lines.next() {
+            println!("{}", desktop::handle(&line));
+        }
+        return;
     }
 
     let mut master: Option<Box<dyn MasterPty + Send>> = None;

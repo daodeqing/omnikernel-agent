@@ -109,6 +109,7 @@ async function run() {
   assert.match(debContents, /omnikernel-pty-helper/, '.deb missing PTY helper');
   assert.match(debContents, /omnikernel-node/, '.deb missing bundled omnikernel-node sidecar');
   assert.match(debContents, /daemon\.mjs/, '.deb missing bundled daemon.mjs');
+  assert.match(debContents, /browser-runtime\/index\.js/, '.deb missing controlled browser driver');
   assert.match(debContents, /web-dist\/index\.html/, '.deb missing bundled web-dist/index.html');
 
   const debDepends = execFileSync('dpkg-deb', ['-f', debPath, 'Depends'], {
@@ -145,6 +146,7 @@ async function run() {
   fs.copyFileSync(relHelper, path.join(isolatedAppDir, helperName));
   fs.copyFileSync(relDaemon, isoDaemon);
   fs.cpSync(relWebDist, isoWebDist, { recursive: true });
+  fs.cpSync(path.join(RELEASE_DIR, 'browser-runtime'), path.join(isolatedAppDir, 'browser-runtime'), { recursive: true });
   if (!isWin) {
     fs.chmodSync(isoExe, 0o755);
     fs.chmodSync(isoSidecar, 0o755);

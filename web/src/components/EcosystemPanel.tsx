@@ -44,6 +44,7 @@ export interface EcosystemPanelProps {
   activeSessionId?: string;
   activeSpacePath?: string;
   livePilotEnabled?: boolean;
+  pilotSignal?: number;
   onEnableLivePilot?: () => Promise<void>;
   onInsertPrompt: (text: string) => void;
   onClose: () => void;
@@ -120,12 +121,14 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
   activeSessionId = 'default-session',
   activeSpacePath = '',
   livePilotEnabled = false,
+  pilotSignal,
   onEnableLivePilot,
   onInsertPrompt,
   onClose,
 }) => {
   const { locale, t } = useI18n();
   const [tab, setTab] = useState<EcoTab>('mcp');
+  useEffect(() => { if (pilotSignal) setTab('livepilot'); }, [pilotSignal]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -658,7 +661,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             }`}
           >
             <Monitor className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>{locale === 'en' ? 'Desktop Sidecar' : '桌面操控'}</span>
+            <span>{locale === 'en' ? 'Computer control' : '电脑控制'}</span>
           </button>
 
           <button
@@ -1422,11 +1425,11 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             <Suspense
               fallback={
                 <div className="py-6 text-center text-xs text-[var(--fg-muted)]">
-                  {locale === 'en' ? 'Loading desktop sidecar...' : '正在加载桌面操控面板...'}
+                  {locale === 'en' ? 'Loading computer control…' : '正在加载电脑控制…'}
                 </div>
               }
             >
-              <LazyLivePilotPanel
+              <LazyLivePilotPanel key={activeSessionId}
                 sessionId={activeSessionId}
                 enabled={livePilotEnabled}
                 onEnableGene={onEnableLivePilot}

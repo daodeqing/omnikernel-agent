@@ -17,7 +17,9 @@ export function GatewayCredentials({ endpoint, onChange }: {
     onChange({ apiKeys });
   };
   const replacing = rows.some((value) => !!value.trim());
-  const note = count && replacing
+  const note = endpoint.sessionKeys && count && !replacing
+    ? (en ? count + ' in memory. Leave blank to keep.' : '内存中有 ' + count + ' 把，留空沿用。')
+    : count && replacing
     ? (en ? 'Saving replaces all stored keys.' : '保存后将替换原有的全部密钥。')
     : count ? (en ? count + ' saved. Leave blank to keep.' : '已保存 ' + count + ' 把，留空沿用。')
       : (en ? 'Paste one or more keys, separated by lines or commas.' : '可粘贴多把密钥，用换行或逗号分隔。');
@@ -28,6 +30,13 @@ export function GatewayCredentials({ endpoint, onChange }: {
         {count > 0 && <button type="button" data-testid="clear-saved-keys" className="text-[var(--status-danger)] cursor-pointer"
           onClick={() => onChange({ savedKeyCount: 0, apiKeys: [] })}>{en ? 'Clear on save' : '保存时清除'}</button>}
       </div>
+      <label className="flex items-start gap-1.5">
+        <input type="checkbox" data-testid="session-keys" checked={!!endpoint.sessionKeys}
+          onChange={e => onChange({ sessionKeys: e.target.checked })} className="accent-[var(--accent)]" />
+        <span>{en ? 'Keep keys in memory until the service exits' : '仅本次运行使用密钥，后台服务退出后失效'}
+          {endpoint.sessionKeys ? (en ? ' · Does not erase prior backups.' : ' · 不清除旧备份。')
+            : (en ? ' · Keys are saved locally without encryption.' : ' · 未勾选时密钥在本机明文保存。')}</span>
+      </label>
       {rows.map((value, i) => (
         <div key={i} className="flex gap-1 items-center">
           <input type="password" autoComplete="new-password" spellCheck={false} data-testid="gateway-key"

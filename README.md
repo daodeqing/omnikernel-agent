@@ -39,7 +39,7 @@ This repository is pre-configured for autonomous end-to-end coding, testing, and
 
 ---
 
-## Implemented Capabilities Overview (Phase 1–3 + Incremental Waves 1–9)
+## Implemented Capabilities Overview (Phase 1–3 + Incremental Waves 1–10)
 
 All optional capability packs keep **0 cold-start Schema Tokens** (lazy `ToolSearch` registration). Optional integrations that touch external networks, desktop input, audio devices, or third-party protocols ship **disabled by default (`enabled: false`, zero idle egress, zero telemetry)** until explicitly enabled by the user.
 
@@ -56,12 +56,15 @@ All optional capability packs keep **0 cold-start Schema Tokens** (lazy `ToolSea
 | **Wave 7** | **IM External Task Entry** (`im_bridge`: Telegram long-polling / Discord / Webhook, single-use pairing, allowlist, crash-safe atomic cursor, inbox drafts), **A2A v1.0 Remote Bridge** (`a2a_bridge`: shared `contextId`, cross-task artifact isolation, `needs_reconcile` cancel), **MCP Apps** (`mcp_apps`: read-only `ui://` sandboxed iframe with strict CSP + per-render `nonce` + plain-text fallback) | `im_bridge`, `a2a_bridge`, `mcp_apps` **all default OFF (0 idle egress)**; IM receives `403` on approvals; master Bearer token never sent to A2A endpoints or MCP App sandboxes |
 | **Wave 8** | Current-branch search and question history (Ctrl/⌘+F), `/btw` temporary text questions, `/skill:name` trusted skills, optional Ctrl/⌘+Enter and repeated-call approval | [Selection and verification](./docs/WAVE8_SELECTION.md). Side questions use the configured model and budget. Only the current turn receives the selected skill. |
 | **Wave 9** | Searchable desktop preferences, broadcast mode, reading controls, alerts, paste protection, custom instructions, explicit routing, budget and output limits, per-action review, bounded swarm and voice adapters | [桌面设置、旧版问题和验证边界](./docs/WAVE9_DESKTOP_AUDIT.md). Open `/desktop` for screen sharing or `/settings` for providers. Search inside Settings with Ctrl/⌘+F. |
+| **Wave 10** | Selected-window control, isolated browser actions, skill folders, a local Responses preset, temporary chats, key bindings and system themes | [Desktop settings, selection and verification](./docs/WAVE10_DESKTOP_AUDIT.md) |
 
-### Desktop 0.3.1
+### Desktop 0.3.2
 
-- Use **Settings → Desktop → Broadcast mode** before sharing this window. Review the masked draft before sending. The session still has its history and tool permissions. Personal instructions and memory tools are omitted from broadcast turns.
-- **Settings → Conversation** controls reply style, pausing instructions, reasoning effort, output and context limits, busy sends, memory access, side questions and read-only worker limits. The default side question may reference recent branch text. Disable that option to send only the new question.
-- **Settings → Providers** accepts an OpenAI base URL with or without `/v1`. Keys stay in local daemon storage. A successful model list does not establish chat access. Save the gateway and model first, then use the separate single-message check if you accept a possible charge. The daily text budget is shared and estimated.
+- Use **Settings → Appearance → Broadcast mode** before sharing this window. Review the masked draft before sending. Entering this mode disconnects selected windows. The session keeps its history and other tool permissions. Personal instructions and memory tools are omitted from broadcast turns.
+- **Settings → Chat** controls reply style, pausing instructions, reasoning effort, output and context limits, busy sends, memory access, side questions and read-only worker limits. The default side question may reference recent branch text. Disable that option to send only the new question.
+- **Settings → Providers** accepts an OpenAI base URL with or without `/v1`. For local ECPA choose Responses and a proxy-issued client key. Keep the key in memory to discard it when the service stops. Otherwise the key is saved locally without additional encryption. A successful model list does not establish chat access. Save the gateway and model first, then use the separate single-message check if you accept a possible charge. The daily text budget is shared and estimated.
+- Open **Settings → Tools** to review skill folders (`/skills`), operate an isolated browser (`/browser`) or choose a supported Windows window (`/computer`). Each desktop input requires local confirmation. The browser driver needs Chrome, Chromium or Edge. Without OS network isolation it works only on approved loopback pages.
+- Start a separate text chat with `/temporary`. Closing it discards local text but keeps the usage record. Choose keyboard shortcuts with `/keybindings`. Search settings by name or key combination.
 - Get branch builds from [Release Desktop](https://github.com/daodeqing/omnikernel-agent/actions/workflows/release-desktop.yml). Match the commit to the [Windows and Ubuntu CI run](https://github.com/daodeqing/omnikernel-agent/actions/workflows/ci.yml). Each download includes a checksum manifest.
 
 ---
@@ -88,6 +91,9 @@ node scripts/verify-wave6.mjs
 node scripts/verify-wave7.mjs
 node scripts/verify-wave8.mjs
 node scripts/verify-wave9.mjs
+node scripts/verify-wave10.mjs
+# Windows only, with an interactive desktop
+node scripts/verify-desktop-window.mjs
 npm run verify:ui
 ```
 

@@ -139,7 +139,8 @@ export interface InspectorPaneProps {
   onSearchMemories?: (query: string) => Promise<MemoryRecord[]>;
   skillsList?: SkillIndexEntry[];
   skillRejections?: SkillScanRejection[];
-  onTrustSkill?: (skillKey: string) => Promise<void>;
+  onUseSkill?: (key: string) => void;
+  onTrustSkill?: (skillKey: string, expectedHash: string) => Promise<void>;
   onRevokeSkill?: (skillKey: string) => Promise<void>;
   onReadSkillBody?: (skillKey: string) => Promise<string>;
 }
@@ -218,6 +219,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   skillsList = [],
   skillRejections = [],
   onTrustSkill,
+  onUseSkill,
   onRevokeSkill,
   onReadSkillBody,
 }) => {
@@ -260,8 +262,8 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
 
   const innerContent = (
     <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-      <div className="h-10 px-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-1.5 text-xs shrink-0">
-        <div role="tablist" className="flex-1 flex items-center gap-0.5 min-w-0 overflow-x-auto">
+      <div className="min-h-10 px-2 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-1.5 text-xs shrink-0">
+        <div role="tablist" data-testid="inspector-tabs" className="flex-1 flex flex-wrap items-center gap-0.5 min-w-0">
           {tabs.map((item) => {
             const active = rightTab === item.id;
             return (
@@ -276,13 +278,13 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                   if (item.id === 'diff') void onRefreshGitDiff();
                   if (item.id === 'sources') void onRefreshDocuments?.();
                 }}
-                className={`inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded-[var(--radius-sm)] text-[11px] min-w-0 shrink-0 whitespace-nowrap cursor-pointer transition-colors ${
+                className={`inline-flex items-center justify-center gap-1 py-1 px-1 rounded-[var(--radius-sm)] text-[11px] min-w-0 whitespace-nowrap cursor-pointer transition-colors ${
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
                     : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
                 }`}
               >
-                {item.icon}
+                {(variant === 'desktop' || active) && item.icon}
                 <span className="truncate">{item.label}</span>
               </button>
             );
@@ -527,6 +529,10 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
               onRevokeSkill &&
               onReadSkillBody && (
                 <SkillsPanel
+                  key={activeSessionId}
+                  sessionId={activeSessionId}
+                  spaceId={activeSpaceId}
+                  onUseSkill={onUseSkill}
                   skills={skillsList}
                   rejections={skillRejections}
                   onRefresh={onRefreshWave3}
@@ -698,17 +704,11 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
     </div>
   );
 
-  if (variant === 'drawer') {
-    return (
-      <div className="omni-tiling-drawer fixed top-[var(--topbar-height)] bottom-0 right-0 z-40 w-[min(400px,92vw)] bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] shadow-[var(--shadow-lg)] flex flex-col overflow-hidden min-[960px]:hidden">
-        {innerContent}
-      </div>
-    );
-  }
-
   return (
-    <div className="omni-tiling-hide omni-mobile-hide relative h-full min-h-0 flex border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-      {onResizeStart && (
+    <div data-inspector-layout={variant} className={variant === 'drawer'
+      ? 'omni-tiling-drawer fixed top-[var(--topbar-height)] bottom-0 right-0 z-40 w-[min(400px,92vw)] bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] shadow-[var(--shadow-lg)] flex flex-col overflow-hidden'
+      : 'relative h-full min-h-0 flex border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden'}>
+      {variant === 'desktop' && onResizeStart && (
         <div
           role="separator"
           aria-orientation="vertical"

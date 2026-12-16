@@ -8,6 +8,7 @@ import type {
   UiMode,
 } from '../../src/types';
 import { api, setAuthToken, type MobilePairingInfo } from './lib/api';
+import { defaultBindings } from '../../src/desktop-shortcuts';
 import { desktopPreferences } from '../../src/desktop-preferences';
 import { BroadcastView } from './components/BroadcastView';
 import { useDesktopAlerts } from './hooks/useDesktopAlerts';
@@ -34,6 +35,8 @@ import { MobileCompanion } from './components/MobileCompanion';
 import { MobileQrModal } from './components/MobileQrModal';
 import { SplitArenaView } from './components/SplitArenaView';
 import { TopBar } from './components/TopBar';
+import { TemporaryChat } from './components/TemporaryChat';
+import { WindowAccessNotice } from './components/WindowAccessNotice';
 import { VisualCanvasView } from './components/VisualCanvasView';
 
 function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
@@ -59,6 +62,19 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const [automationOpen, setAutomationOpen] = useState(false);
   const [automationInitialTab, setAutomationInitialTab] = useState<AutoTab>('worktrees');
   const [browserOpenSignal, setBrowserOpenSignal] = useState(0);
+  const bindings = desktop.shortcuts ?? defaultBindings;
+  useEffect(() => {
+    if (!boot.bootstrapReady || boot.settings.themeMode !== 'system') return;
+    const system = window.matchMedia('(prefers-color-scheme: light)');
+    const update = () => applyThemeState('system');
+    update();
+    system.addEventListener('change', update);
+    return () => system.removeEventListener('change', update);
+  }, [boot.settings.themeMode, boot.bootstrapReady]);
+  const [temporary, setTemporary] = useState(false);
+  useEffect(() => { if (presenting) setTemporary(false); }, [presenting]);
+  const [pilotSignal, setPilotSignal] = useState(0);
+  const openComputer = useCallback(() => { setPilotSignal(n => n + 1); setEcosystemOpen(true); }, []);
   const [ecosystemOpen, setEcosystemOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('providers');
@@ -71,7 +87,24 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const [mobileQrLoading, setMobileQrLoading] = useState(false);
   const [mobilePairing, setMobilePairing] = useState<MobilePairingInfo | null>(null);
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
-  const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+  // Keep the same inspector (including edited forms and browser state) when
+  // the window crosses the split-tiling breakpoint.
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 960);
+  const rightDrawerOpen = narrow && rightInspectorOpen && uiMode === 'control';
+  useEffect(() => {
+    const sizes = window.matchMedia('(min-width: 960px)');
+    const update = () => setNarrow(!sizes.matches);
+    update();
+    sizes.addEventListener('change', update);
+    return () => sizes.removeEventListener('change', update);
+  }, []);
+  const toggleLeft = useCallback(() => {
+    if (uiMode === 'visual') setVisualRailOpen(v => !v);
+    else {
+      if (narrow) setRightInspectorOpen(false);
+      setLeftDrawerOpen(v => !v);
+    }
+  }, [uiMode, narrow]);
   const [visualRailOpen, setVisualRailOpen] = useState(true);
   const [tokenInput, setTokenInput] = useState('');
   const [strictHonesty, setStrictHonesty] = useState(false);
@@ -100,11 +133,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
   const handleAutoOpenInspector = useCallback((tab?: InspectorTab) => {
     if (tab) setRightTab(tab);
-    if (typeof window !== 'undefined' && window.innerWidth < 960) {
-      setRightDrawerOpen(true);
-    } else {
-      setRightInspectorOpen(true);
-    }
+    setLeftDrawerOpen(false);
+    setRightInspectorOpen(true);
   }, []);
 
   const sessionApprovals = useMemo(
@@ -132,6 +162,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     onApplyBootstrap: boot.applyBootstrapData,
     onRefreshBootstrap: boot.refreshBootstrap,
     onAutoOpenInspector: handleAutoOpenInspector,
+    onOpenUtility: openUtility,
     onOpenSettings: (tab) => { setSettingsTab(tab); setSettingsOpen(true); },
     onSavedSettings: boot.setSettings,
     onSavedHonesty: setStrictHonesty,
@@ -227,10 +258,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   }, [boot]);
 
   const handleToggleRightInspector = useCallback(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 960) {
-      setRightDrawerOpen((v) => !v);
-      return;
-    }
+    setLeftDrawerOpen(false);
     setRightInspectorOpen((prev) => {
       const next = !prev;
       if (next) {
@@ -270,8 +298,23 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     handleAutoOpenInspector('sources');
   }, [uiMode, handleToggleUiMode, stream, boot.activeSessionId, boot.activeSpace?.id, boot.activeSpaceId, handleAutoOpenInspector]);
 
+  function openUtility(name: string) {
+    switch (name) {
+      case 'keybindings': setSettingsTab('shortcuts'); setSettingsOpen(true); break;
+      case 'temporary': setTemporary(true); break;
+      case 'computer': openComputer(); break;
+      case 'skills': openSkills(); break;
+      case 'browser':
+        setBrowserOpenSignal(n => n + 1);
+        if (uiMode === 'control') handleAutoOpenInspector('canvas');
+        break;
+    }
+  }
+
   useKeyboardShortcuts({
-    disabled: isMobileRoute || presenting || !boot.bootstrapReady,
+    disabled: isMobileRoute || presenting || temporary || !boot.bootstrapReady,
+    bindings,
+    onUtility: openUtility,
     uiMode,
     modals: {
       paletteOpen,
@@ -293,7 +336,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       else if (ecosystemOpen) setEcosystemOpen(false);
       else if (mobileQrOpen) setMobileQrOpen(false);
       else if (leftDrawerOpen) setLeftDrawerOpen(false);
-      else if (rightDrawerOpen) setRightDrawerOpen(false);
+      else if (rightDrawerOpen) handleCloseDesktopInspector();
     },
     onTogglePalette: () => setPaletteOpen((v) => !v),
     onFind: openFind,
@@ -302,13 +345,10 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     onForkLatest: stream.handleForkLatest,
     onOpenHandoff: () => void handleOpenHandoff(),
     onToggleSettings: () => setSettingsOpen((v) => !v),
-    onToggleLeftRailOrDrawer: () => {
-      if (uiMode === 'visual') setVisualRailOpen((v) => !v);
-      else setLeftDrawerOpen((v) => !v);
-    },
+    onToggleLeftRailOrDrawer: toggleLeft,
     onCollapseSidebars: () => {
       setLeftDrawerOpen(false);
-      setRightDrawerOpen(false);
+      if (rightDrawerOpen) handleCloseDesktopInspector();
     },
     onToggleRightInspector: handleToggleRightInspector,
   });
@@ -353,14 +393,14 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         id: 'toggle-mode',
         group: t.palette.groupMode,
         label: uiMode === 'control' ? t.palette.switchCanvas : t.palette.switchCode,
-        shortcut: 'Ctrl+Shift+M',
+        shortcut: bindings.mode || undefined,
         run: () => handleToggleUiMode(uiMode === 'control' ? 'visual' : 'control'),
       },
       {
         id: 'toggle-inspector',
         group: t.palette.groupView,
         label: rightInspectorOpen ? t.palette.closeInspector : t.palette.openInspector,
-        shortcut: 'Alt+3',
+        shortcut: bindings.inspector || undefined,
         run: handleToggleRightInspector,
       },
       {
@@ -400,7 +440,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       {
         id: 'open-memories-panel',
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Long-Term Memories' : '跨会话长期记忆管理',
+        label: locale === 'en' ? 'Memory' : '管理记忆',
         run: () => {
           stream.setSourcesSubTab('memories');
           void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
@@ -409,8 +449,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       },
       {
         id: 'open-skills-panel',
+        shortcut: bindings.skills || undefined,
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Declarative Skills (SKILL.md)' : '声明式技能与信任 (SKILL.md)',
+        label: locale === 'en' ? 'Skills (SKILL.md)' : '技能 (SKILL.md)',
         run: openSkills,
       },
       {
@@ -426,9 +467,24 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         run: () => handleOpenAutomationTab('swarm'),
       },
       {
-        id: 'open-controlled-browser',
+        id: 'new-temporary-chat',
+        shortcut: bindings.temporary || undefined,
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Isolated Controlled Browser' : '隔离受控浏览器',
+        label: locale === 'en' ? 'Temporary chat · no local history' : '临时聊天 · 不保存正文',
+        run: () => setTemporary(true),
+      },
+      {
+        id: 'open-computer',
+        shortcut: bindings.computer || undefined,
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Computer control · selected window' : '电脑控制 · 选择窗口',
+        run: openComputer,
+      },
+      {
+        id: 'open-controlled-browser',
+        shortcut: bindings.browser || undefined,
+        group: t.palette.groupTools,
+        label: locale === 'en' ? 'Isolated browser' : '隔离受控浏览器',
         run: () => {
           setBrowserOpenSignal((n) => n + 1);
           if (uiMode === 'control') {
@@ -440,14 +496,14 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         id: 'fork-latest',
         group: t.palette.groupBranch,
         label: t.palette.forkCurrent,
-        shortcut: 'Ctrl+Shift+F',
+        shortcut: bindings.fork || undefined,
         run: stream.handleForkLatest,
       },
       {
         id: 'open-handoff',
         group: t.palette.groupBranch,
         label: t.palette.openHandoff,
-        shortcut: 'Ctrl+Shift+H',
+        shortcut: bindings.handoff || undefined,
         run: () => void handleOpenHandoff(),
       },
       {
@@ -477,14 +533,20 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       {
         id: 'desktop-settings',
         group: t.palette.groupView,
-        label: locale === 'en' ? 'Desktop · Broadcast mode, text size and alerts' : '桌面与隐私 · 主播模式、字号和提醒',
+        label: locale === 'en' ? 'Appearance · Theme, streamer mode and notifications' : '外观 · 主题、主播模式和通知',
         run: () => { setSettingsTab('desktop'); setSettingsOpen(true); },
+      },
+      {
+        id: 'shortcut-settings',
+        group: t.palette.groupView,
+        label: locale === 'en' ? 'Keyboard shortcuts' : '快捷键',
+        run: () => { setSettingsTab('shortcuts'); setSettingsOpen(true); },
       },
       {
         id: 'open-settings',
         group: t.palette.groupTools,
         label: t.palette.openSettings,
-        shortcut: 'Ctrl+,',
+        shortcut: bindings.settings || undefined,
         run: () => setSettingsOpen(true),
       },
       {
@@ -511,6 +573,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     boot,
     openFind,
     openSkills,
+    openComputer,
+    bindings,
     uiMode,
     rightInspectorOpen,
     arenaOpen,
@@ -856,16 +920,28 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     onSearchMemories: stream.handleSearchMemories,
     skillsList: stream.skillsList,
     skillRejections: stream.skillRejections,
+    onUseSkill: (key: string) => {
+      stream.handleComposerChange('/skill:' + key + ' ' + stream.composerText.replace(/^\s*\/skill:[^\s]*\s*/i, ''));
+      if (rightDrawerOpen) handleCloseDesktopInspector();
+      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[data-testid="message-composer"]')?.focus());
+    },
     onTrustSkill: stream.handleTrustSkill,
     onRevokeSkill: stream.handleRevokeSkill,
     onReadSkillBody: stream.handleReadSkillBody,
   };
 
+  const windowAccess = boot.genes.some(g => g.id === 'live_pilot' && g.enabled) &&
+    <WindowAccessNotice sessionId={boot.activeSessionId} open={temporary ? undefined : openComputer} />;
+
   return (
-    <div className="h-dvh w-full max-w-[100vw] flex flex-col bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden"
+    <div className="omni-workbench h-dvh w-full max-w-[100vw] flex flex-col bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden"
+      data-contrast={!isMobileRoute && desktop.highContrast ? 'more' : undefined}
       style={{ '--chat-font-size': desktop.chatFontSize + 'px' } as React.CSSProperties}>
+      {temporary ? <TemporaryChat accessNotice={windowAccess} settings={boot.settings} modifiedEnter={modifiedEnter}
+        setBudget={boot.setBudget} close={() => setTemporary(false)} /> : windowAccess}
       {alerts.banner}
       <TopBar
+        modeShortcut={bindings.mode}
         spaces={boot.spaces}
         activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}
         onSelectSpace={(id) => {
@@ -899,10 +975,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         gatewayLabel={gatewayLabel}
         wsState={stream.wsState}
         localPlaygroundEnabled={Boolean(boot.settings.localPlaygroundEnabled)}
-        onToggleLeftDrawer={() => {
-          if (uiMode === 'visual') setVisualRailOpen((v) => !v);
-          else setLeftDrawerOpen((v) => !v);
-        }}
+        onToggleLeftDrawer={toggleLeft}
         onToggleRightDrawer={handleToggleRightInspector}
         rightInspectorOpen={rightInspectorOpen}
         inspectorBadgeCount={inspectorBadgeCount}
@@ -1144,10 +1217,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                   errorBanner={boot.errorBanner}
                   hasRetryAction={Boolean(stream.lastRetryPayload)}
                   inspectorShowingPlan={rightInspectorOpen && rightTab === 'plan'}
-                  onJumpToInspectorPlan={() => {
-                    setRightTab('plan');
-                    setRightInspectorOpen(true);
-                  }}
+                  onJumpToInspectorPlan={() => handleAutoOpenInspector('plan')}
                   onOpenCitation={(cid) => void stream.handleOpenCitation(cid)}
                   onDismissError={() => boot.setErrorBanner(null)}
                   onRetryLast={stream.handleRetryLast}
@@ -1202,7 +1272,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
           {rightInspectorOpen && (
             <InspectorPane
-              variant="desktop"
+              variant={narrow ? 'drawer' : 'desktop'}
               {...inspectorSharedProps}
               onClose={handleCloseDesktopInspector}
               onResizeStart={handleRightResizeStart}
@@ -1212,16 +1282,9 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           {rightDrawerOpen && (
             <div
               aria-hidden="true"
-              onClick={() => setRightDrawerOpen(false)}
+              onClick={handleCloseDesktopInspector}
               className="fixed inset-x-0 top-[var(--topbar-height)] bottom-0 z-30 backdrop-blur-[1px] min-[960px]:hidden"
               style={{ backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 68%, transparent)' }}
-            />
-          )}
-          {rightDrawerOpen && (
-            <InspectorPane
-              variant="drawer"
-              {...inspectorSharedProps}
-              onClose={() => setRightDrawerOpen(false)}
             />
           )}
         </div>
@@ -1251,6 +1314,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         }}
         open={settingsOpen}
         initialTab={settingsTab}
+        onOpenTool={openUtility}
         settings={boot.settings}
         genes={boot.genes}
         probedModels={boot.availableModels}
@@ -1336,6 +1400,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
       <EcosystemPanel
         open={ecosystemOpen}
+        pilotSignal={pilotSignal}
         activeSessionId={boot.activeSessionId}
         activeSpacePath={boot.activeSession?.worktree_path || boot.activeSpace?.workspace_path}
         livePilotEnabled={Boolean(boot.genes.find((g) => g.id === 'live_pilot')?.enabled)}
