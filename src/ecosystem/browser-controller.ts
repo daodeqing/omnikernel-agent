@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire as createDriverRequire } from 'node:module';
 import type { CoreToolExecutor } from '../harness/core-tools.js';
 import type { RoleRequestService } from '../providers/role-request-service.js';
 import type { PiiRedactor } from '../runtime/pii-redactor.js';
@@ -68,7 +69,7 @@ interface PwPage {
   frames(): PwFrame[];
   mainFrame(): PwFrame;
   evaluate<T, Arg = unknown>(fn: (arg: Arg) => T, arg?: Arg): Promise<T>;
-  screenshot(options: { path: string; fullPage?: boolean }): Promise<Buffer>;
+  screenshot(options: { path: string; fullPage?: boolean; caret?: 'initial' | 'hide' }): Promise<Buffer>;
   locator(selector: string): PwLocator;
   keyboard: {
     press(key: string): Promise<void>;
@@ -135,6 +136,10 @@ function findChromiumExecutable(): string | null {
   if (process.env.OMNIKERNEL_DISABLE_BROWSER === '1') {
     return null;
   }
+  // The test runner may use a different browser from the sandboxed session.
+  // Prefer an explicitly selected desktop installation, then the usual paths.
+  const configured = process.env.OMNIKERNEL_CHROME_PATH?.trim();
+  if (configured) return fs.existsSync(configured) ? configured : null;
   const envPath = process.env.CHROME_PATH?.trim() || process.env.CHROMIUM_PATH?.trim();
   if (envPath && fs.existsSync(envPath)) {
     return envPath;
@@ -160,15 +165,16 @@ function findChromiumExecutable(): string | null {
   return null;
 }
 
-async function loadPlaywrightCoreDynamically(): Promise<PwModule | null> {
-  if (process.env.OMNIKERNEL_DISABLE_BROWSER === '1') {
-    return null;
-  }
+// Resolve from the app, never from a user's workspace or browser profile.
+// Loading is lazy, but a capability check verifies the driver as well as Chrome.
+const loadRuntime = createDriverRequire(import.meta.url);
+function loadPlaywrightCoreDynamically(): PwModule | null {
+  if (process.env.OMNIKERNEL_DISABLE_BROWSER === '1') return null;
   try {
-    // Dynamic specifier prevents esbuild from bundling playwright-core into dist/daemon.mjs (<1.5 MiB gate)
-    const pkgName = ['playwright', 'core'].join('-');
-    const mod = (await import(pkgName)) as unknown as PwModule;
-    return mod?.chromium ? mod : null;
+    const packaged = path.join(import.meta.dirname, 'browser-runtime', 'index.js');
+    const useBundle = fs.existsSync(packaged) || /^omnikernel-node(?:\.exe)?$/i.test(path.basename(process.execPath));
+    const mod = loadRuntime(useBundle ? packaged : 'playwright-core') as PwModule;
+    return typeof mod?.chromium?.launch === 'function' ? mod : null;
   } catch {
     return null;
   }
@@ -379,18 +385,22 @@ export class ControlledBrowserManager {
     available: boolean;
     adapterMode: BrowserAdapterMode;
     browserBinary: string | null;
+    driverAvailable: boolean;
     osNetworkIsolationEnforced: boolean;
     restrictedToLocalTestOrigins: boolean;
     mcpAdapter: BrowserMcpAdapterConfig | null;
   } {
     const browserBinary = findChromiumExecutable();
+    const driverAvailable = Boolean(loadPlaywrightCoreDynamically());
+    const available = Boolean(browserBinary) && driverAvailable;
     const iso = probeProcessIsolationCapabilities();
     const savedMcp =
       this.mcpAdapterConfig ??
       this.db.getSetting<BrowserMcpAdapterConfig | null>('wave4:browser_mcp_adapter', null);
     return {
-      available: Boolean(browserBinary) && process.env.OMNIKERNEL_DISABLE_BROWSER !== '1',
-      adapterMode: browserBinary ? 'playwright_core' : savedMcp?.enabled ? 'playwright_mcp' : 'unavailable',
+      available,
+      driverAvailable,
+      adapterMode: available ? 'playwright_core' : savedMcp?.enabled ? 'playwright_mcp' : 'unavailable',
       browserBinary,
       osNetworkIsolationEnforced: iso.enforced,
       restrictedToLocalTestOrigins: !iso.enforced,
@@ -510,7 +520,7 @@ export class ControlledBrowserManager {
     }
 
     const browserPath = findChromiumExecutable();
-    const pw = await loadPlaywrightCoreDynamically();
+    const pw = loadPlaywrightCoreDynamically();
     if (!browserPath || !pw) {
       return {
         ok: false,
@@ -525,23 +535,29 @@ export class ControlledBrowserManager {
       height: Math.min(Math.max(320, Math.round(input.viewport?.height ?? 800)), 1600),
     };
 
-    const browser = await pw.chromium.launch({
-      executablePath: browserPath,
-      headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-extensions',
-        '--disable-background-networking',
-        '--disable-sync',
-        '--no-first-run',
-      ],
-    });
+    let browser: PwBrowser;
+    try {
+      browser = await pw.chromium.launch({
+        executablePath: browserPath,
+        headless: true,
+        chromiumSandbox: true,
+        args: [
+          '--disable-dev-shm-usage',
+          '--disable-extensions',
+          '--disable-background-networking',
+          '--disable-sync',
+          '--no-first-run',
+        ],
+      });
+    } catch {
+      return { ok: false, code: 'BROWSER_UNAVAILABLE', error: 'Cannot launch isolated Chromium. Check the browser installation and sandbox permissions.' };
+    }
 
     // Fresh isolated ephemeral incognito-style context: zero personal profile, zero downloads!
     const context = await browser.newContext({
       viewport,
       acceptDownloads: false,
+      serviceWorkers: 'block',
       ignoreHTTPSErrors: false,
       javaScriptEnabled: true,
     });
@@ -1098,7 +1114,9 @@ export class ControlledBrowserManager {
         fs.mkdirSync(shotsDir, { recursive: true });
         const filename = `browser-${sess.browserSessionId}-${phase}-v${snapshot.docVersion}-${Date.now()}.png`;
         const fullPath = path.join(shotsDir, filename);
-        await sess.page.screenshot({ path: fullPath, fullPage: false });
+        // Hiding the caret temporarily changes the style of every input.
+        // Our own evidence must not invalidate the user's live element references.
+        await sess.page.screenshot({ path: fullPath, fullPage: false, caret: 'initial' });
         if (fs.existsSync(fullPath) && fs.statSync(fullPath).size > 0) {
           screenshotPath = fullPath;
         }
@@ -1600,6 +1618,9 @@ export class ControlledBrowserManager {
     const beforeSnap = sess.lastSnapshot ?? (await this.inspectPage(browserSessionId));
     const evBefore = await this.captureSafeEvidence(sess, actionKind, 'before', beforeSnap);
 
+    if (await this.syncLiveDocVersion(sess) !== liveDocVersion) {
+      return { ok: false, code: 'STALE_ELEMENT_REF', error: 'Page changed before dispatch. Select the element again.' };
+    }
     // Final synchronous guard right before touching DOM
     const preDispatchState = sess.state as BrowserSessionState;
     if (preDispatchState !== 'ready' && preDispatchState !== 'running_dsl') {
@@ -1721,8 +1742,15 @@ export class ControlledBrowserManager {
 
     const beforeSnap = await this.inspectPage(browserSessionId);
     const evBefore = await this.captureSafeEvidence(sess, 'submit', 'before', beforeSnap);
+    const stillCurrent = await this.syncLiveDocVersion(sess) === pending.expectedDocVersion;
+    if (sess.pendingSubmit !== pending || sess.state !== 'awaiting_submit_approval') {
+      return { ok: false, code: 'STALE_ELEMENT_REF', error: 'Submission cancelled.' };
+    }
     sess.pendingSubmit = null;
     sess.state = 'ready';
+    if (!stillCurrent) {
+      return { ok: false, code: 'STALE_ELEMENT_REF', error: 'Page changed before submission. Select the element again.' };
+    }
 
     await this.performDomAction(sess, pending.action, pending.targetElement);
     sess.submitExecutedCount += 1;

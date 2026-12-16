@@ -74,7 +74,8 @@ export function applyThemeState(mode: ThemeMode, omarchyPalette?: OmarchyPalette
     return;
   }
   clearOmarchyTokens();
-  root.setAttribute('data-theme', mode === 'light' ? 'light' : 'dark');
+  const light = mode === 'light' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: light)').matches);
+  root.setAttribute('data-theme', light ? 'light' : 'dark');
 }
 
 export class OmniWsClient {

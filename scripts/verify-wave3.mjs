@@ -27,6 +27,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -68,6 +69,8 @@ function findChromeBinary() {
   const candidates = [
     process.env.CHROME_PATH,
     process.env.CHROMIUM_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     '/usr/bin/google-chrome',
     '/usr/bin/google-chrome-stable',
     '/usr/bin/chromium',
@@ -121,8 +124,7 @@ async function runVerification() {
 
   const { createDaemonServer } = await import(pathToFileURL(DIST_DAEMON_PATH).href);
 
-  // Strictly use /tmp/omnikernel-w3-* for all temp fixtures
-  const tempRoot = fs.mkdtempSync('/tmp/omnikernel-w3-');
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'omnikernel-w3-'));
   const dataDir = path.join(tempRoot, 'data');
   const workspaceDir = path.join(tempRoot, 'workspace');
   const userSkillsRoot = path.join(tempRoot, 'user-skills');
@@ -172,8 +174,10 @@ async function runVerification() {
   );
   // Out-of-bounds symlink inside references/
   fs.symlinkSync(
-    path.join(outsideDir, 'secret.txt'),
+    // Windows junctions exercise the same realpath escape without a symlink privilege.
+    process.platform === 'win32' ? outsideDir : path.join(outsideDir, 'secret.txt'),
     path.join(projSkillDir, 'references', 'escape.txt'),
+    process.platform === 'win32' ? 'junction' : 'file',
   );
 
   // Same-name skill in user root -> must flag conflict
@@ -208,7 +212,8 @@ async function runVerification() {
     '---\nname: escaped-skill\ndescription: Escapes root.\n---\n# Escape\n',
     'utf8',
   );
-  fs.symlinkSync(outsideSkillTarget, path.join(userSkillsRoot, 'escaped-skill'));
+  fs.symlinkSync(outsideSkillTarget, path.join(userSkillsRoot, 'escaped-skill'),
+    process.platform === 'win32' ? 'junction' : 'dir');
 
   // Start offline mock HTTP servers for controlled search & fetch testing
   let unauthorizedHits = 0;

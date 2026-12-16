@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Crosshair,
@@ -23,6 +23,7 @@ import type {
   BrowserSessionView,
 } from '../../../src/types';
 import { api } from '../lib/api';
+import { containsCredential } from '../lib/credential-guard';
 import { useI18n } from '../lib/i18n';
 
 export interface ControlledBrowserBarProps {
@@ -36,6 +37,8 @@ interface BrowserCapabilitiesState {
   enabled: boolean;
   available: boolean;
   adapterMode: BrowserAdapterMode;
+  driverAvailable?: boolean;
+  restrictedToLocalTestOrigins?: boolean;
   executablePath?: string | null;
   reason?: string;
 }
@@ -59,9 +62,10 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
   const [ambiguousCandidates, setAmbiguousCandidates] = useState<BrowserElementRef[]>([]);
   const [evidence, setEvidence] = useState<BrowserEvidenceRecord[]>([]);
   const [dslInput, setDslInput] = useState('scroll down 120\ndone');
-  const [useFastDecision, setUseFastDecision] = useState(true);
+  const [useFastDecision, setUseFastDecision] = useState(false);
   const [dslResult, setDslResult] = useState<BrowserDslStreamResult | null>(null);
   const [pickQuery, setPickQuery] = useState('');
+  const [fieldText, setFieldText] = useState('');
   const [editFilePath, setEditFilePath] = useState('');
   const [editContent, setEditContent] = useState('');
   const [editConfirmOpen, setEditConfirmOpen] = useState(false);
@@ -69,40 +73,43 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const lastEscTimeRef = useRef(0);
-
-  const refreshCapabilitiesAndSessions = useCallback(async () => {
-    try {
-      const [c, list] = await Promise.all([
-        api.getBrowserCapabilities(),
-        api.listBrowserSessions(),
-      ]);
-      setCaps(c);
-      if (list.sessions.length > 0 && !browserSession) {
-        setBrowserSession(list.sessions[0]);
-        if (list.sessions[0].lastSnapshot) {
-          setSnapshot(list.sessions[0].lastSnapshot);
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [browserSession]);
+  const lastEscTimeRef = useRef<number | null>(null);
+  const lifecycle = useRef(0);
 
   useEffect(() => {
-    void refreshCapabilitiesAndSessions();
-  }, [refreshCapabilitiesAndSessions]);
+    let mounted = true;
+    const initial = lifecycle.current;
+    void Promise.all([api.getBrowserCapabilities(), api.listBrowserSessions()]).then(([c, list]) => {
+      if (!mounted) return;
+      setCaps(c);
+      // A slow initial list cannot replace a just-started or stopped session,
+      // or show a snapshot from another conversation.
+      const previous = list.sessions.find(s => s.sessionId === sessionId && s.state !== 'closed');
+      if (previous && initial === lifecycle.current) {
+        setBrowserSession(previous);
+        setTargetUrl(previous.currentUrl);
+        setSnapshot(previous.lastSnapshot ?? null);
+      }
+    }).catch(err => {
+      if (mounted) setError(err instanceof Error ? err.message : String(err));
+    });
+    return () => { mounted = false; };
+  }, [sessionId]);
 
   const handleEmergencyStop = useCallback(
     async (reason = 'double_esc') => {
       if (!browserSession) return;
       try {
+        const revision = ++lifecycle.current;
         const res = await api.browserEmergencyStop(browserSession.browserSessionId, reason);
+        if (revision !== lifecycle.current) return;
         setBrowserSession(res.session);
+        setPickedElement(null);
+        setFieldText('');
         setNotice(
           isEn
             ? `Emergency stop engaged (${reason}). Action queue cleared (${res.session.queuedActionCount}).`
-            : `已触发急停（${reason}），动作队列已清零（${res.session.queuedActionCount}）。`,
+            : '已急停，已清空待执行操作。',
         );
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -111,17 +118,23 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     [browserSession, isEn],
   );
 
-  // Double-Esc millisecond emergency stop whenever a controlled browser session is active
-  useEffect(() => {
+  // The first Esc can arrive as soon as the ready badge is painted.
+  useLayoutEffect(() => { lastEscTimeRef.current = null; }, [browserSession?.browserSessionId]);
+  useLayoutEffect(() => {
     if (!browserSession || browserSession.state === 'closed') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      const now = Date.now();
-      if (now - lastEscTimeRef.current <= DOUBLE_ESC_WINDOW_MS) {
-        lastEscTimeRef.current = 0;
+      if (e.key !== 'Escape' || e.repeat) return;
+      const now = e.timeStamp;
+      if (lastEscTimeRef.current !== null && now - lastEscTimeRef.current <= DOUBLE_ESC_WINDOW_MS) {
+        lastEscTimeRef.current = null;
         e.preventDefault();
         void handleEmergencyStop('double_esc');
       } else {
+        // The first press must not dismiss a narrow drawer and unmount
+        // the emergency stop listener before the second keystroke.
+        if (document.querySelector('[data-inspector-layout=drawer] [data-testid=controlled-browser-panel]')) {
+          e.preventDefault();
+        }
         lastEscTimeRef.current = now;
       }
     };
@@ -139,7 +152,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
   }, []);
 
   const handleStart = async () => {
-    if (!targetUrl.trim()) return;
+    if (!targetUrl.trim() || browserSession) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -147,11 +160,13 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     setPickedElement(null);
     setAmbiguousCandidates([]);
     try {
+      const revision = ++lifecycle.current;
       const res = await api.startBrowserSession({
         sessionId,
         spaceId,
         url: targetUrl.trim(),
       });
+      if (revision !== lifecycle.current) return;
       if (!res.ok || !res.session) {
         setError(res.error || (isEn ? 'Failed to launch browser session' : '启动隔离浏览器失败'));
         return;
@@ -159,10 +174,11 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       setBrowserSession(res.session);
       setSnapshot(res.snapshot ?? res.session.lastSnapshot ?? null);
       await refreshEvidence(res.session.browserSessionId);
+      if (revision !== lifecycle.current) return;
       setNotice(
         isEn
-          ? `Fresh unauthenticated context active (v${res.session.docVersion}). Double-press Esc anytime to emergency stop.`
-          : `已启动全新未登录隔离上下文（文档版本 v${res.session.docVersion}），随时双击 Esc 毫秒急停。`,
+          ? 'Isolated browser started. Press Esc twice to stop.'
+          : '已打开独立浏览器。连按两次 Esc 急停。',
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -176,9 +192,13 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     setBusy(true);
     setError(null);
     try {
+      const revision = lifecycle.current;
       const res = await api.inspectBrowserSession(browserSession.browserSessionId);
+      if (revision !== lifecycle.current) return;
       if (res.session) setBrowserSession(res.session);
       setSnapshot(res.snapshot);
+      setPickedElement(null);
+      setFieldText('');
       await refreshEvidence(browserSession.browserSessionId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -192,10 +212,16 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     setBusy(true);
     setError(null);
     setAmbiguousCandidates([]);
+    setPickedElement(null);
+    setFieldText('');
+    setEditConfirmOpen(false);
+    setEditFilePath('');
+    setEditContent('');
     try {
+      const revision = lifecycle.current;
       const query = explicitRefId
         ? { refId: explicitRefId }
-        : pickQuery.trim().startsWith('ref_')
+        : /^(?:el_v\d+_|ref_)\d+$/.test(pickQuery.trim())
           ? { refId: pickQuery.trim() }
           : pickQuery.trim()
             ? { name: pickQuery.trim() }
@@ -203,11 +229,17 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
               ? { refId: snapshot.elements[0].refId }
               : { role: 'button' };
       const res = await api.pickBrowserElement(browserSession.browserSessionId, query);
+      if (revision !== lifecycle.current) return;
+      if (res.snapshot) setSnapshot(res.snapshot);
       if (!res.ok) {
         if (res.candidates && res.candidates.length > 0) {
           setAmbiguousCandidates(res.candidates);
         }
-        setError(res.error || res.code || (isEn ? 'Element pick failed' : '点选定位失败'));
+        setError(res.code === 'ELEMENT_NOT_FOUND'
+          ? (isEn ? 'No match. Choose again from the updated list.' : '未找到该控件，请从更新后的列表重新选择。')
+          : res.code === 'AMBIGUOUS_ELEMENT_REF'
+            ? (isEn ? 'Choose one of the matches.' : '有多个匹配项，请选择一个。')
+            : res.error || res.code || (isEn ? 'Element pick failed' : '未找到控件'));
         return;
       }
       if (res.pickedElement) {
@@ -219,11 +251,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
         if (hintPath) {
           setEditFilePath(hintPath);
         }
-        setNotice(
-          isEn
-            ? `Locked ${res.pickedElement.refId} (${res.pickedElement.role} "${res.pickedElement.name}") @ v${res.pickedElement.docVersion}`
-            : `已锁定元素 ${res.pickedElement.refId}（${res.pickedElement.role}「${res.pickedElement.name}」）@ 文档版本 v${res.pickedElement.docVersion}`,
-        );
+        setNotice(null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -232,11 +260,59 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     }
   };
 
+  // One explicit click, using the exact inspected version and the normal
+  // browser approval path. No model call or automatic retry on a changed DOM.
+  const actOnPicked = async () => {
+    if (!pickedElement || busy || browserSession?.state !== 'ready' ||
+        pickedElement.isSensitiveInput || pickedElement.disabled) return;
+    const entering = pickedElement.role === 'textbox';
+    if (entering && (!fieldText || containsCredential(fieldText))) return;
+    const revision = lifecycle.current;
+    const { refId, tabId, frameId, docVersion } = pickedElement;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setFieldText('');
+    setPickedElement(null);
+    try {
+      const result = await api.executeBrowserAction(browserSession.browserSessionId, {
+        action: entering ? 'type' : 'click', refId, tabId, frameId, docVersion,
+        ...(entering ? { text: fieldText } : {}), useFastDecisionModel: false,
+      });
+      if (revision !== lifecycle.current) return;
+      if (result.session) {
+        setBrowserSession(result.session);
+        setSnapshot(result.session.lastSnapshot ?? null);
+      }
+      if (!result.ok) {
+        if (result.code === 'STALE_ELEMENT_REF' || result.code === 'ELEMENT_NOT_FOUND') {
+          await handleInspect();
+          if (revision === lifecycle.current) setError(isEn
+            ? 'Page changed. No action was taken. Select the control again.'
+            : '网页已变化，未执行操作。请重新选择控件。');
+          return;
+        }
+        setError(result.approvalId
+          ? (isEn ? 'Waiting for approval. Nothing submitted.' : '等待审批，尚未提交。')
+          : (isEn ? 'Paused. Check the current page.' : '已暂停，请核对当前网页。'));
+        return;
+      }
+      setNotice(entering ? (isEn ? 'Text entered.' : '已填写文字。') : (isEn ? 'Clicked. Check the updated page.' : '已点击，请核对页面变化。'));
+      await refreshEvidence(browserSession.browserSessionId);
+    } catch {
+      if (revision === lifecycle.current) setError(isEn
+        ? 'Could not verify the result. Refresh the page details before retrying.'
+        : '未确认操作结果，请刷新页面信息后再决定是否重试。');
+    } finally { setBusy(false); }
+  };
+
   const handleTakeover = async () => {
     if (!browserSession) return;
     setError(null);
     try {
+      const revision = lifecycle.current;
       const res = await api.browserTakeover(browserSession.browserSessionId, 'manual');
+      if (revision !== lifecycle.current) return;
       setBrowserSession(res.session);
       setNotice(
         isEn
@@ -252,7 +328,9 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     if (!browserSession) return;
     if (browserSession.state !== 'ready' && browserSession.state !== 'running_dsl') return;
     try {
+      const revision = lifecycle.current;
       const res = await api.browserHumanInput(browserSession.browserSessionId, kind);
+      if (revision !== lifecycle.current) return;
       setBrowserSession(res.session);
       if (res.session.state === 'human_takeover') {
         setNotice(
@@ -271,7 +349,9 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     setBusy(true);
     setError(null);
     try {
+      const revision = lifecycle.current;
       const res = await api.browserHandback(browserSession.browserSessionId);
+      if (revision !== lifecycle.current) return;
       setBrowserSession(res.session);
       if (res.snapshot) setSnapshot(res.snapshot);
       setPickedElement(null);
@@ -299,10 +379,14 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     setError(null);
     setNotice(null);
     try {
+      const revision = lifecycle.current;
       const res = await api.streamBrowserDsl(browserSession.browserSessionId, {
         dslLines,
         useFastDecisionModel: useFastDecision,
       });
+      if (revision !== lifecycle.current) return;
+      setPickedElement(null);
+      setFieldText('');
       setDslResult(res);
       if (res.session) {
         setBrowserSession(res.session);
@@ -341,7 +425,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       setNotice(
         isEn
           ? `Confirmed workspace edit written (Checkpoint ${res.checkpointId ?? 'created'}).`
-          : `已通过受控写入链落盘并生成回退快照（${res.checkpointId ?? '已记录'}）。`,
+          : `已保存文件，可撤销（${res.checkpointId ?? '已记录'}）。`,
       );
       await onWorkspaceEdited?.();
     } catch (err) {
@@ -355,8 +439,12 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     if (!browserSession) return;
     setBusy(true);
     try {
+      ++lifecycle.current;
       await api.closeBrowserSession(browserSession.browserSessionId);
+      ++lifecycle.current;
       setBrowserSession(null);
+      setNotice(null);
+      setError(null);
       setSnapshot(null);
       setPickedElement(null);
       setEvidence([]);
@@ -373,7 +461,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       case 'ready':
         return isEn ? 'Ready' : '就绪';
       case 'running_dsl':
-        return isEn ? 'Streaming DSL' : '流式执行中';
+        return isEn ? 'Running' : '正在执行';
       case 'human_takeover':
         return isEn ? 'Human Takeover' : '人工接管暂停';
       case 'awaiting_submit_approval':
@@ -390,7 +478,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
   return (
     <div
       data-testid="controlled-browser-panel"
-      className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs shrink-0 max-h-[58%] overflow-y-auto"
+      className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs shrink-0 max-h-[80%] overflow-y-auto [container-type:inline-size] [overflow-wrap:anywhere]"
     >
       {/* Header & Lifecycle Controls */}
       <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 flex flex-wrap items-center justify-between gap-2">
@@ -414,9 +502,9 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
           >
             {stateLabel(browserSession?.state)}
           </span>
-          {browserSession && (
-            <span className="omni-mono text-[10px] text-[var(--fg-muted)] tabular-nums">
-              {browserSession.tabId} / {browserSession.frameId} / v{browserSession.docVersion} / q:{browserSession.queuedActionCount}
+          {!!browserSession?.queuedActionCount && (
+            <span className="text-[10px] text-[var(--fg-muted)] tabular-nums">
+              {isEn ? 'Queued' : '待执行'} {browserSession.queuedActionCount}
             </span>
           )}
         </div>
@@ -487,26 +575,33 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       </div>
 
       <div className="p-3 space-y-2.5">
+        {caps && <div data-testid="browser-diagnostics" className="text-[11px] text-[var(--fg-muted)] leading-relaxed">
+          {!caps.enabled ? (isEn ? 'Enable Controlled Browser in the capabilities panel.' : '请先在能力面板开启隔离浏览器。')
+            : caps.available && (caps.restrictedToLocalTestOrigins
+              ? (isEn ? 'Authorized local pages only. No OS network isolation on this host.' : '当前系统未启用网络隔离，仅能操控授权的本机网页。')
+              : (isEn ? 'Isolated browser. Authorized origins only.' : '独立浏览器，仅限授权站点。'))}
+        </div>}
         {/* Launch bar */}
         <div className="flex flex-wrap items-center gap-1.5">
           <input
             type="text"
-            value={targetUrl}
+            readOnly={!!browserSession}
+            value={browserSession?.currentUrl ?? targetUrl}
             onChange={(e) => setTargetUrl(e.target.value)}
             placeholder="http://127.0.0.1:4173"
             aria-label={isEn ? 'Authorized URL' : '授权目标地址'}
             className="flex-1 min-w-[180px] px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
           />
-          <button
+          {!browserSession && <button
             type="button"
             data-testid="browser-start-btn"
-            disabled={busy || !targetUrl.trim()}
+            disabled={busy || !targetUrl.trim() || !!caps && (!caps.enabled || !caps.available)}
             onClick={() => void handleStart()}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-45 cursor-pointer"
           >
             <Play className="w-3 h-3 fill-current" strokeWidth={1.5} />
             <span>{isEn ? 'Start Isolated' : '开始隔离浏览'}</span>
-          </button>
+          </button>}
           {browserSession && (
             <button
               type="button"
@@ -515,7 +610,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
               className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" strokeWidth={1.5} />
-              <span>{isEn ? 'Inspect' : '重验'}</span>
+              <span>{isEn ? 'Inspect' : '刷新'}</span>
             </button>
           )}
         </div>
@@ -523,7 +618,9 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
         {caps && !caps.available && (
           <div className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[11px] text-[var(--status-warn)] flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-            <span>{caps.reason || (isEn ? 'Browser binary unavailable' : '未检测到本地浏览器内核')}</span>
+            <span>{caps.driverAvailable === false
+              ? (isEn ? 'Browser driver missing or disabled. Check the desktop package.' : '浏览器驱动缺失或被停用，请检查安装包。')
+              : caps.reason || (isEn ? 'Install Chrome, Chromium or Edge.' : '未检测到 Chrome、Chromium 或 Edge。')}</span>
           </div>
         )}
 
@@ -540,23 +637,25 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
         )}
 
         {browserSession && (
-          <div className="grid grid-cols-1 min-[720px]:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,310px),1fr))] gap-2.5">
             {/* Left: Interactive Touch-to-Takeover Surface & Elements */}
             <div
               data-testid="browser-touch-stage"
               tabIndex={0}
-              onPointerDown={() => void handlePhysicalViewportTouch('click')}
-              onKeyDown={(e) => {
-                if (e.key !== 'Escape') void handlePhysicalViewportTouch('keydown');
+              onPointerDown={e => {
+                if (!(e.target as HTMLElement).closest('button, input, textarea, label, summary')) void handlePhysicalViewportTouch('click');
+              }}
+              onKeyDown={e => {
+                if (e.key !== 'Escape' && e.target === e.currentTarget) void handlePhysicalViewportTouch('keydown');
               }}
               className="p-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2 focus:outline-none focus:border-[var(--accent)]"
             >
-              <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <span className="font-medium text-[var(--fg-primary)] truncate">
                   {snapshot?.title || browserSession.currentUrl}
                 </span>
                 <span className="text-[10px] text-[var(--fg-muted)] shrink-0">
-                  {isEn ? 'Click/type here triggers auto-takeover' : '在此点击/按键即自动接管'}
+                  {isEn ? 'Click background to take over' : '点空白处接管'}
                 </span>
               </div>
 
@@ -566,7 +665,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                   <span>
                     {isEn
                       ? 'Cross-origin iframe detected (marked non-inspectable).'
-                      : '检测到跨域 iframe（已明确标记不可检视，禁止越权访问）。'}
+                      : '此页含其他网站的嵌入内容，无法读取其中的控件。'}
                   </span>
                 </div>
               )}
@@ -576,7 +675,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                   type="text"
                   value={pickQuery}
                   onChange={(e) => setPickQuery(e.target.value)}
-                  placeholder={isEn ? 'Ref ID or element name...' : '输入元素引用 ID 或名称...'}
+                  placeholder={isEn ? 'Ref ID or element name...' : '查找控件名称或编号…'}
                   className="flex-1 min-w-0 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px]"
                 />
                 <button
@@ -618,10 +717,11 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
 
               {snapshot && snapshot.elements.length > 0 && (
                 <div className="max-h-28 overflow-y-auto space-y-1">
-                  {snapshot.elements.slice(0, 12).map((el) => (
+                  {snapshot.elements.map((el) => (
                     <button
                       key={el.refId}
-                      type="button"
+                      data-testid="browser-element"
+                      type="button" disabled={busy || browserSession.state === 'emergency_stopped'}
                       onClick={(e) => {
                         e.stopPropagation();
                         void handlePick(el.refId);
@@ -641,7 +741,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                       {el.isSensitiveInput && (
                         <span className="inline-flex items-center gap-0.5 text-[10px] text-[var(--status-warn)] shrink-0">
                           <EyeOff className="w-2.5 h-2.5" strokeWidth={1.5} />
-                          <span>{isEn ? 'No Shot' : '禁截图'}</span>
+                          <span>{isEn ? 'Protected' : '受保护'}</span>
                         </span>
                       )}
                     </button>
@@ -664,9 +764,31 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--accent)] text-[var(--accent)] cursor-pointer"
                     >
                       <FileCode2 className="w-3 h-3" strokeWidth={1.5} />
-                      <span>{isEn ? 'Edit Source' : '确认改源码'}</span>
+                      <span>{isEn ? 'Edit Source' : '编辑源码'}</span>
                     </button>
                   </div>
+                  {pickedElement.isSensitiveInput || pickedElement.disabled ? (
+                    <p data-testid="browser-protected" className="text-[var(--fg-muted)]">{isEn ? 'Protected or unavailable control.' : '此控件受保护或暂不可用。'}</p>
+                  ) : ['button', 'link', 'tab', 'checkbox', 'textbox'].includes(pickedElement.role) && (
+                    <div data-testid="browser-selection" className="space-y-1.5 text-xs">
+                      <div className="font-medium">{pickedElement.name || pickedElement.tagName}</div>
+                      {pickedElement.role === 'textbox' && <>
+                        <input data-testid="browser-field" type="text" autoComplete="off" spellCheck={false} maxLength={1024}
+                          className="w-full min-w-0 p-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+                          placeholder={isEn ? 'Plain text only. No passwords or keys.' : '输入普通文字，请勿填写密码或密钥'}
+                          value={fieldText} onChange={e => setFieldText(e.target.value)} />
+                        {containsCredential(fieldText) && <p role="alert" className="text-[var(--status-warn)]">
+                          {isEn ? 'Looks like a credential. Input blocked.' : '疑似密钥，已阻止填写。'}
+                        </p>}
+                      </>}
+                      <button data-testid="browser-act" type="button" onClick={() => void actOnPicked()}
+                        disabled={busy || browserSession.state !== 'ready' || (pickedElement.role === 'textbox' && (!fieldText || containsCredential(fieldText)))}
+                        className="rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] px-2.5 py-1.5 disabled:opacity-50">
+                        {pickedElement.role === 'textbox' ? (isEn ? 'Enter text' : '填写文字') :
+                          pickedElement.isSubmitLike ? (isEn ? 'Request approval' : '申请确认') : (isEn ? 'Click' : '点击')}
+                      </button>
+                    </div>
+                  )}
                   {pickedElement.sourceHints && (
                     <div className="omni-mono text-[var(--fg-muted)] truncate">
                       {isEn ? 'Source:' : '源码线索：'}
@@ -693,7 +815,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                         rows={2}
                         value={editContent}
                         onChange={(e) => setEditContent(e.target.value)}
-                        placeholder={isEn ? 'New file content (writes via Checkpoint Undo)...' : '写入内容（经受控写入链并生成可撤销快照）...'}
+                        placeholder={isEn ? 'New file content (writes via Checkpoint Undo)...' : '输入新文件内容，保存后可撤销…'}
                         className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono"
                       />
                       <button
@@ -702,7 +824,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                         onClick={() => void handleApplyConfirmedEdit()}
                         className="px-2 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-45 cursor-pointer"
                       >
-                        {isEn ? 'Confirm & Write (Checkpoint)' : '确认并受控落盘'}
+                        {isEn ? 'Confirm & Write (Checkpoint)' : '确认写入'}
                       </button>
                     </div>
                   )}
@@ -715,7 +837,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="inline-flex items-center gap-1 font-medium text-[var(--fg-primary)]">
                   <Terminal className="w-3 h-3 text-[var(--accent)]" strokeWidth={1.5} />
-                  <span>{isEn ? 'Streaming Action DSL' : '逐行流式动作'}</span>
+                  <span>{isEn ? 'Commands' : '批量操作'}</span>
                 </span>
                 <label className="inline-flex items-center gap-1 text-[10px] text-[var(--fg-muted)] cursor-pointer">
                   <input
@@ -724,21 +846,22 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                     onChange={(e) => setUseFastDecision(e.target.checked)}
                     className="accent-[var(--accent)]"
                   />
-                  <span>{isEn ? 'fastDecision role' : 'fastDecision 快判'}</span>
+                  <span>{isEn ? 'Model check · may incur charges' : '让模型检查 · 可能计费'}</span>
                 </label>
               </div>
               <textarea
                 rows={3}
                 value={dslInput}
                 onChange={(e) => setDslInput(e.target.value)}
-                placeholder={'click ref_1\ntype ref_2 "hello"\nscroll down 200\ndone'}
+                data-testid="browser-dsl"
+                placeholder={'click el_v20001_1\ntype el_v20001_2 "hello"\nscroll down 200\ndone'}
                 className="w-full px-2 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
               />
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] text-[var(--fg-muted)]">
                   {isEn
                     ? 'External submits always pause for approval (zero auto-send).'
-                    : '外部提交一律挂起审批，绝无倒计时自动发送。'}
+                    : '对外提交前会请求确认。'}
                 </span>
                 <button
                   type="button"
@@ -746,7 +869,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                   onClick={() => void handleRunStreamingDsl()}
                   className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium disabled:opacity-45 cursor-pointer shrink-0"
                 >
-                  {isEn ? 'Stream Lines' : '流式执行'}
+                  {isEn ? 'Run commands' : '逐行执行'}
                 </button>
               </div>
 

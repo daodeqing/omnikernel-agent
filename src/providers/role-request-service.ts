@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { requestedTier } from '../inference-speed.js';
+import { conversationPreferences } from '../conversation-preferences.js';
 import type { AppConfig } from '../config.js';
 import { getBillingDayString, type OmniDatabase } from '../storage/database.js';
 import type {
@@ -9,7 +11,9 @@ import type {
   ModelRoutingConfig,
   UsageRoleTag,
 } from '../types.js';
+import { chatCandidate } from '../model-selection.js';
 import {
+  isLoopbackGatewayUrl,
   computeUsageMicroUsd,
   type CustomPricingMap,
   type GatewayPool,
@@ -49,6 +53,7 @@ export class RoleRequestError extends Error {
 }
 
 export interface RoleRequestInput {
+  reasoningEffort?: import('../types.js').ReasoningEffort | null;
   requestId?: string;
   role: UsageRoleTag;
   sessionId?: string | null;
@@ -62,8 +67,11 @@ export interface RoleRequestInput {
   stream?: boolean;
   temperature?: number;
   maxTokens?: number;
+  responseContext?: Map<string, unknown[]>;
+  persistent?: import('./persistent-turn.js').PersistentTurn;
   locale?: AppLocale;
   strictBudget?: boolean;
+  singleAttempt?: boolean;
   allowPlayground?: boolean;
   onDelta?: (d: { text?: string; reasoning?: string }) => void;
   signal?: AbortSignal;
@@ -84,10 +92,19 @@ export interface RoleRequestResult {
 }
 
 function estimatePromptTokensUpperBound(messages: ChatMessagePayload[], tools?: unknown[]): number {
-  const msgBytes = JSON.stringify(messages ?? []).length;
-  const toolBytes = tools && tools.length > 0 ? JSON.stringify(tools).length : 0;
-  // Conservative upper bound (~3 chars/token + framing cushion)
-  return Math.max(16, Math.ceil((msgBytes + toolBytes) / 3) + 64);
+  const bytes = Buffer.byteLength(JSON.stringify(messages ?? [])) +
+    (tools?.length ? Buffer.byteLength(JSON.stringify(tools)) : 0);
+  // A byte per token plus per-message framing is intentionally conservative for
+  // non-ASCII text. Vendor image costs and custom rates remain estimates.
+  return Math.max(16, bytes + 64 + messages.length * 8);
+}
+
+/** Use the same upper bound for a parent swarm and its individual requests. */
+export function reserveEstimate(pricing: ModelPricing, messages: ChatMessagePayload[], tools: unknown[] | undefined, output: number) {
+  const promptUpper = estimatePromptTokensUpperBound(messages, tools);
+  const inputMicroPerMillion = Math.max(pricing.inputMicroPerMillion, pricing.cachedInputMicroPerMillion);
+  const amount = computeUsageMicroUsd({ ...pricing, inputMicroPerMillion }, promptUpper, output, 0);
+  return Math.max(inputMicroPerMillion > 0 || pricing.outputMicroPerMillion > 0 ? 1 : 0, amount);
 }
 
 export class RoleRequestService {
@@ -170,6 +187,8 @@ export class RoleRequestService {
   }): {
     gatewayId?: string;
     modelId: string;
+    pinGateway: boolean;
+    tier?: 'fast' | 'default';
     pricing: ModelPricing;
     isPlayground: boolean;
     resolvedRole: ModelRole;
@@ -196,29 +215,46 @@ export class RoleRequestService {
       chatRoute?.modelId?.trim() ||
       '';
 
-    const enabledGateways = this.gatewayPool
-      .getGateways()
-      .filter((g) => g.enabled && g.baseUrl.length > 0);
+    const gateways = this.gatewayPool.getGateways();
+    const enabledGateways = gateways.filter((g) => g.enabled && g.baseUrl.length > 0);
 
     // Support explicit "<gatewayId>/<modelId>" syntax
     if (modelId.includes('/')) {
       const slashIdx = modelId.indexOf('/');
       const maybeGw = modelId.slice(0, slashIdx);
-      if (enabledGateways.some((g) => g.id === maybeGw)) {
+      if (gateways.some((g) => g.id === maybeGw)) {
         gatewayId = maybeGw;
         modelId = modelId.slice(slashIdx + 1);
       }
     }
 
-    const matchedGateway =
-      (gatewayId ? enabledGateways.find((g) => g.id === gatewayId) : undefined) ??
-      (modelId
-        ? enabledGateways.find((g) => Array.isArray(g.models) && g.models.includes(modelId))
-        : undefined) ??
-      enabledGateways[0];
-
-    if (!modelId && matchedGateway?.models && matchedGateway.models.length > 0) {
-      modelId = matchedGateway.models[0];
+    const demo = modelId.startsWith('omnikernel-playground');
+    if (demo) gatewayId = enabledGateways.find((g) => g.baseUrl === PLAYGROUND_BASE_URL)?.id;
+    const matching = enabledGateways.filter((g) => g.models?.includes(modelId));
+    // A pre-existing session or arena can explicitly select a different
+    // model without the gateway prefix now offered by the desktop picker.
+    const selected = enabledGateways.find((g) => g.id === gatewayId);
+    if (selected && !demo && modelId !== chatRoute?.modelId &&
+        (input.sessionModelId === modelId || input.role === 'arena') &&
+        !selected.models?.includes(modelId) && matching.length) {
+      if (matching.length !== 1 || isLoopbackGatewayUrl(selected.baseUrl) !== isLoopbackGatewayUrl(matching[0].baseUrl)) {
+        throw new RoleRequestError('MODEL_UNCONFIGURED', 'Choose an explicit gateway/model in the session picker.');
+      }
+      gatewayId = matching[0].id;
+    }
+    if (!gatewayId && matching.length > 1 && modelId) {
+      throw new RoleRequestError('MODEL_UNCONFIGURED', 'Multiple gateways offer this model. Select a gateway in Settings.');
+    }
+    const matchedGateway = gatewayId
+      ? enabledGateways.find((g) => g.id === gatewayId) : matching[0] ?? enabledGateways[0];
+    if (!matchedGateway || (demo && matchedGateway.baseUrl !== PLAYGROUND_BASE_URL)) {
+      throw new RoleRequestError('MODEL_UNCONFIGURED', 'Selected gateway is disabled or no longer available. Check Settings.');
+    }
+    if (!modelId && isLoopbackGatewayUrl(matchedGateway.baseUrl)) {
+      modelId = matchedGateway.models?.find(chatCandidate) ?? '';
+    }
+    if (!modelId || !chatCandidate(modelId)) {
+      throw new RoleRequestError('MODEL_UNCONFIGURED', 'Choose a chat model in Settings before sending.');
     }
 
     const isPlayground =
@@ -232,10 +268,15 @@ export class RoleRequestService {
       );
     }
 
-    const pricing = resolveModelPricing(modelId, this.getCustomPricing());
+    const speed = this.db.getSetting<Partial<AppSettings>>('settings', {}).conversation?.speed;
+    const tier = requestedTier(speed, matchedGateway, modelId);
+    const fast = tier === 'fast' && speed?.mode === 'fast';
+    const pricing = resolveModelPricing(modelId, fast ? { [modelId]: speed.price } : this.getCustomPricing());
+    if (fast) pricing.pricingVersion += '-fast';
 
     return {
-      gatewayId: matchedGateway?.id ?? gatewayId,
+      gatewayId: matchedGateway.id,
+      pinGateway: Boolean(gatewayId) || !!tier, tier,
       modelId,
       pricing,
       isPlayground,
@@ -254,30 +295,31 @@ export class RoleRequestService {
       allowPlayground: input.allowPlayground,
     });
 
-    const strictBudget = input.strictBudget ?? this.isStrictBudgetEnabled();
+    const strictBudget = this.isStrictBudgetEnabled() || input.strictBudget === true;
+    const saved = this.db.getSetting<Partial<AppSettings>>('settings', {});
+    const prefs = conversationPreferences(saved.conversation);
     const dailyBudgetMicroUsd = this.getDailyBudgetMicroUsd();
 
-    if (strictBudget && dailyBudgetMicroUsd > 0 && !locked.pricing.known) {
+    if (strictBudget && !locked.pricing.known) {
       throw new RoleRequestError(
         'PRICING_UNKNOWN',
-        `Strict budget mode rejects unpriced model '${locked.modelId || '(default)'}' (configure pricing or disable strictBudget).`,
+        input.locale === 'zh-CN'
+          ? `严格日预算已拦截未定价的模型“${locked.modelId || '默认'}”。请在设置的“常规”中填写模型价格。`
+          : `Strict budget mode rejects unpriced model '${locked.modelId || '(default)'}'. Set its price in Settings under General.`,
         { requestId, retryable: false },
       );
     }
 
-    const promptUpper = estimatePromptTokensUpperBound(input.messages, input.tools);
-    const maxOutputTokens =
+    const maxOutputTokens = Math.min(prefs.maxOutputTokens,
       typeof input.maxTokens === 'number' && Number.isFinite(input.maxTokens) && input.maxTokens > 0
-        ? Math.floor(input.maxTokens)
-        : 4096;
+        ? Math.max(1, Math.floor(input.maxTokens))
+        : prefs.maxOutputTokens);
 
-    let reservedMicroUsd = computeUsageMicroUsd(locked.pricing, promptUpper, maxOutputTokens, 0);
-    if (
-      reservedMicroUsd === 0 &&
-      (locked.pricing.inputMicroPerMillion > 0 || locked.pricing.outputMicroPerMillion > 0)
-    ) {
-      reservedMicroUsd = 1;
-    }
+    const rates = this.getCustomPricing();
+    const replay = input.persistent?.prepare(input.messages);
+    // Reserve for the entire stateless replay including encrypted provider output and the hosted clock.
+    const reservedMicroUsd = reserveEstimate(locked.pricing, replay?.messages ?? input.messages,
+      replay ? [...(input.tools ?? []), { type: 'clock' }, ...replay.history] : input.tools, maxOutputTokens);
 
     const billingDay = getBillingDayString();
     const holdRes = this.db.reserveCostHold({
@@ -319,20 +361,30 @@ export class RoleRequestService {
       : undefined;
 
     try {
+      const agentEffort = input.role === 'planner' ? prefs.plannerEffort : input.role === 'executor' ? prefs.executorEffort : undefined;
       const resp = await this.gatewayPool.completeChat({
         gatewayId: locked.gatewayId,
+        pinGateway: !!input.persistent || input.singleAttempt || locked.pinGateway,
+        singleAttempt: !!input.persistent || input.singleAttempt,
+        persistent: input.persistent,
         model: locked.modelId || undefined,
         messages: input.messages,
         tools: input.tools,
         stream: input.stream !== false,
         temperature: input.temperature,
-        maxTokens: input.maxTokens,
+        maxTokens: maxOutputTokens,
+        reasoningEffort: input.reasoningEffort ?? (agentEffort && agentEffort !== 'inherit' ? agentEffort : prefs.reasoningEffort),
+        serviceTier: locked.tier,
+        reasoningSummary: input.role === 'chat' && input.sessionId && !saved.desktop?.broadcast && saved.desktop?.showThinking !== false
+          ? prefs.reasoningSummary : 'off',
+        responseContext: input.responseContext,
         locale: input.locale,
         onDelta: wrappedOnDelta,
         signal: input.signal,
       });
 
-      const finalPricing = resolveModelPricing(resp.modelUsed || locked.modelId, this.getCustomPricing());
+      const actualRates = resolveModelPricing(resp.modelUsed || locked.modelId, rates);
+      const finalPricing = locked.tier === 'fast' || Object.hasOwn(rates, locked.modelId) || !actualRates.known ? locked.pricing : actualRates;
       const actualMicroUsd = computeUsageMicroUsd(
         finalPricing,
         resp.promptTokens,
@@ -340,15 +392,15 @@ export class RoleRequestService {
         resp.cachedTokens,
       );
 
-      this.db.settleCostHold({
-        requestId,
-        providerId: resp.gatewayId,
-        modelId: resp.modelUsed,
-        promptTokens: resp.promptTokens,
-        completionTokens: resp.completionTokens,
-        cachedTokens: resp.cachedTokens,
-        actualMicroUsd,
-      });
+      if (reservedMicroUsd > 0 && resp.promptTokens === 0 && resp.completionTokens === 0) {
+        this.db.markCostHoldNeedsReconcile(requestId, 'Provider did not report usage');
+      } else {
+        this.db.settleCostHold({
+          requestId, providerId: resp.gatewayId, modelId: resp.modelUsed,
+          promptTokens: resp.promptTokens, completionTokens: resp.completionTokens,
+          cachedTokens: resp.cachedTokens, actualMicroUsd,
+        });
+      }
 
       return {
         requestId,

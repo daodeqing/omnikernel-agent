@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { ChatDisplay } from './ChatViewport';
 import { useI18n } from '../lib/i18n';
 
 /**
@@ -153,36 +154,43 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 }
 
 const FencedCodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
-  const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
+  const { t, locale } = useI18n();
+  const { collapseCode } = React.useContext(ChatDisplay);
+  const [result, setResult] = useState<'ok' | 'failed' | ''>('');
+  const timer = React.useRef<number | undefined>(undefined);
+  React.useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  const handleCopy = () => {
-    navigator.clipboard?.writeText(code).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+  const handleCopy = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    try {
+      await navigator.clipboard.writeText(code);
+      setResult('ok');
+    } catch {
+      setResult('failed');
+    }
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setResult(''), 1800);
   };
-
+  const lines = code.split('\n').length;
+  const failure = locale === 'en' ? 'Copy failed' : '复制失败';
   return (
-    <div className="my-3 rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-      <div className="flex items-center justify-between px-3.5 py-1.5 text-[11px] border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 text-[var(--fg-muted)]">
-        <span className="omni-mono uppercase tracking-wider">{lang || 'code'}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="omni-touch-target inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
-        >
-          {copied ? (
-            <Check className="w-3 h-3 text-[var(--status-ok)]" strokeWidth={1.5} />
-          ) : (
-            <Copy className="w-3 h-3" strokeWidth={1.5} />
-          )}
-          <span>{copied ? t.chat.copiedMessage : t.chat.copyMessage}</span>
-        </button>
-      </div>
-      <pre className="p-3.5 overflow-x-auto text-[12.5px] leading-[1.6] omni-mono text-[var(--fg-primary)] m-0">
+    <details data-testid="code-block" open={!collapseCode}
+      className="my-3 min-w-0 rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <summary className="cursor-pointer px-3.5 py-1.5 text-[11px] bg-[var(--bg-elevated)]/60 text-[var(--fg-muted)]">
+        <span className="inline-flex w-[calc(100%-1.5rem)] min-w-0 items-center align-middle gap-2">
+          <span className="omni-mono uppercase tracking-wider truncate">{lang || 'code'}</span>
+          <span className="shrink-0 tabular-nums">{lines}{locale === 'en' ? (lines === 1 ? ' line' : ' lines') : ' 行'}</span>
+          <button type="button" data-testid="copy-code" onClick={handleCopy}
+            className="omni-touch-target ml-auto shrink-0 inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] cursor-pointer">
+            {result === 'ok' ? <Check size={12} className="text-[var(--status-ok)]" /> : <Copy size={12} />}
+            <span aria-live="polite">{result === 'ok' ? t.chat.copiedMessage : result === 'failed' ? failure : t.chat.copyMessage}</span>
+          </button>
+        </span>
+      </summary>
+      <pre className="border-t border-[var(--border-subtle)] p-3.5 overflow-x-auto text-[12.5px] leading-[1.6] omni-mono text-[var(--fg-primary)] m-0">
         <code>{code}</code>
       </pre>
-    </div>
+    </details>
   );
 };
 
@@ -335,7 +343,7 @@ export const MemoMarkdown: React.FC<MemoMarkdownProps> = React.memo(
     }
 
     return (
-      <div className={`min-w-0 max-w-full break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 ${className}`}>
+      <div className={`omni-markdown min-w-0 max-w-full break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 ${className}`}>
         {blocks.map((block, idx) => (
           <MarkdownBlock
             key={`${idx}-${idx === blocks.length - 1 ? 'tail' : block.slice(0, 24)}`}

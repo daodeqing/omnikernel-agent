@@ -1,3 +1,4 @@
+import { supportsReasoningEffort } from '../conversation-preferences.js';
 import type { ToolCall, ToolDefinition } from '../types.js';
 import {
   type CompleteChatRequest,
@@ -31,6 +32,7 @@ export function buildOpenAiPayload(
   model: string,
   wantStream: boolean,
   formattedTools?: unknown[],
+  official = false,
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     model,
@@ -43,11 +45,16 @@ export function buildOpenAiPayload(
   if (formattedTools) {
     payload.tools = formattedTools;
   }
-  if (typeof req.temperature === 'number') {
+  const reasoning = supportsReasoningEffort(model);
+  if (req.serviceTier) payload.service_tier = req.serviceTier;
+  if (req.reasoningEffort && supportsReasoningEffort(model, req.reasoningEffort)) {
+    payload.reasoning_effort = req.reasoningEffort;
+  }
+  if (typeof req.temperature === 'number' && !reasoning) {
     payload.temperature = req.temperature;
   }
   if (typeof req.maxTokens === 'number') {
-    payload.max_tokens = req.maxTokens;
+    payload[official || reasoning ? 'max_completion_tokens' : 'max_tokens'] = req.maxTokens;
   }
   return payload;
 }

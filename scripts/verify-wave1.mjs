@@ -18,9 +18,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -209,6 +210,8 @@ function sendAnthropicResponse(res, { stream, text, model, inputTokens = 130, ou
 function findChromeExecutable() {
   const candidates = [
     process.env.CHROME_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
@@ -244,7 +247,7 @@ async function main() {
     `dist/daemon.mjs exceeded 1.5 MiB: ${bundleBytes} bytes`,
   );
 
-  const daemonMod = await import(distDaemonPath);
+  const daemonMod = await import(pathToFileURL(distDaemonPath).href);
   const {
     createDaemonServer,
     auditProviderFixedInput,
@@ -254,7 +257,7 @@ async function main() {
     computeArgsHash,
   } = daemonMod;
 
-  const tmpRoot = fs.mkdtempSync('/tmp/omnikernel-w1-');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'omnikernel-w1-'));
   const workspaceDir = path.join(tmpRoot, 'workspace');
   const dataDir = path.join(tmpRoot, 'data');
   fs.mkdirSync(path.join(workspaceDir, '.omnikernel', 'recipes'), { recursive: true });
@@ -1040,7 +1043,7 @@ steps:
   - id: report
     title: Emit Deterministic Summary
     dependsOn: [extract, verify]
-    program: "${process.execPath.replace(/\\/g, '\\\\')}"
+    program: "${process.platform === 'win32' ? 'node' : process.execPath}"
     argv:
       - "-e"
       - "console.log(JSON.stringify({finalTotal: Number(process.argv[1]), approved: process.argv[2] === 'true'}))"
@@ -1339,7 +1342,7 @@ steps:
   - id: gated
     title: Gated Shell Step
     dependsOn: [prep]
-    shell: "node -e \\"require('node:fs').appendFileSync('${approvalStepOutputFile.replace(/\\/g, '\\\\')}', 'RAN\\\\n'); console.log('APPROVED_RAN')\\""
+    shell: "node -e \\"require('node:fs').appendFileSync('${approvalStepOutputFile.split(path.sep).join('/')}', 'RAN\\\\n'); console.log('APPROVED_RAN')\\""
 `,
     );
 

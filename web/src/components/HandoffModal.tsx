@@ -49,7 +49,7 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
             ? 'Handoff Session'
             : '交接新对话',
       );
-      setTargetModelId(draft.suggestedTargetModelId || availableModels[0] || '');
+      setTargetModelId(draft.suggestedTargetModelId || draft.sourceModelId || '');
       setMarkdown(draft.markdown || '');
     }
   }, [open, draft, activeSpaceId, spaces, availableModels, locale]);

@@ -28,6 +28,8 @@ import type {
   SkillScanRejection,
 } from '../../../src/types';
 import { useI18n } from '../lib/i18n';
+import { api } from '../lib/api';
+import { SkillDirectories } from './SkillDirectories';
 
 export interface GrillInterviewPanelProps {
   interviews: GrillSessionState[];
@@ -854,6 +856,8 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            data-testid="memory-next-turn"
+            aria-pressed={disabledForTurn}
             onClick={onToggleDisableForTurn}
             className={`px-2 py-0.5 rounded-[var(--radius-sm)] border text-[10px] cursor-pointer ${
               disabledForTurn
@@ -863,11 +867,11 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
           >
             {disabledForTurn
               ? isEn
-                ? 'Disabled this turn'
-                : '本轮已禁用'
+                ? 'Memory off for next message'
+                : '下次发送不使用记忆'
               : isEn
-                ? 'Disable for turn'
-                : '本轮禁用'}
+                ? 'Skip memory once'
+                : '下次禁用一次'}
           </button>
           <button
             type="button"
@@ -1016,7 +1020,10 @@ export interface SkillsPanelProps {
   skills: SkillIndexEntry[];
   rejections: SkillScanRejection[];
   onRefresh: () => Promise<void>;
-  onTrustSkill: (skillKey: string) => Promise<void>;
+  sessionId: string;
+  spaceId?: string;
+  onUseSkill?: (skillKey: string) => void;
+  onTrustSkill: (skillKey: string, expectedHash: string) => Promise<void>;
   onRevokeSkill: (skillKey: string) => Promise<void>;
   onReadSkillBody: (skillKey: string) => Promise<string>;
 }
@@ -1026,6 +1033,9 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
   rejections,
   onRefresh,
   onTrustSkill,
+  sessionId,
+  spaceId,
+  onUseSkill,
   onRevokeSkill,
   onReadSkillBody,
 }) => {
@@ -1035,12 +1045,24 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
   const [previewBody, setPreviewBody] = useState<string>('');
   const [previewError, setPreviewError] = useState<string>('');
 
-  const handleRead = async (skillKey: string) => {
+  const [reviewedHash, setReviewedHash] = useState('');
+  const [filter, setFilter] = useState('');
+  const handleRead = async (skill: SkillIndexEntry) => {
+    const { skillKey } = skill;
     setPreviewError('');
+    setReviewedHash('');
+    setPreviewKey(null);
     try {
-      const body = await onReadSkillBody(skillKey);
+      const review = skill.trustStatus === 'trusted'
+        ? { body: await onReadSkillBody(skillKey), contentHash: skill.contentHash }
+        : await api.previewSkill(skillKey, sessionId);
+      if (review.contentHash !== skill.contentHash) {
+        await onRefresh();
+        throw new Error(isEn ? 'Version changed. Preview again.' : '文件已变化，请重新预览。');
+      }
       setPreviewKey(skillKey);
-      setPreviewBody(body);
+      setReviewedHash(review.contentHash);
+      setPreviewBody(review.body);
     } catch (err) {
       setPreviewKey(skillKey);
       setPreviewBody('');
@@ -1053,7 +1075,7 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-[var(--fg-primary)] inline-flex items-center gap-1.5">
           <BookMarked className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-          <span>{isEn ? 'Declarative Skills (SKILL.md)' : '声明式技能包 (SKILL.md)'}</span>
+          <span>{isEn ? 'Skills' : '技能'}</span>
         </span>
         <button
           type="button"
@@ -1065,8 +1087,12 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
         </button>
       </div>
 
-      <div className="space-y-2">
-        {skills.map((s) => (
+      <SkillDirectories sessionId={sessionId} spaceId={spaceId} onRefresh={onRefresh} />
+      <input type="search" data-testid="skill-filter" value={filter} onChange={e => setFilter(e.target.value)}
+        aria-label={isEn ? 'Filter skills' : '筛选技能'} placeholder={isEn ? 'Filter skills' : '按名称或说明筛选技能'}
+        className="w-full min-w-0 p-2 rounded-[var(--radius-sm)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)]" />
+      <div className="space-y-2 [overflow-wrap:anywhere]">
+        {skills.filter(s => (s.name + ' ' + s.description).toLowerCase().includes(filter.trim().toLowerCase())).map((s) => (
           <div
             key={s.skillKey}
             data-skill-row={s.skillKey}
@@ -1077,12 +1103,13 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
                 <div className="font-medium text-[var(--fg-primary)] flex items-center gap-1.5">
                   <Sparkles className="w-3 h-3 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
                   <span className="truncate">{s.name}</span>
-                  <span className="text-[10px] omni-mono text-[var(--fg-muted)]">({s.scope})</span>
+                  <span className="text-[10px] omni-mono text-[var(--fg-muted)]">{isEn ? { project: 'Project', user: 'Personal', builtin: 'Built-in' }[s.scope] : { project: '当前项目', user: '个人', builtin: '内置' }[s.scope]}</span>
                 </div>
-                <div className="text-[10px] omni-mono text-[var(--fg-muted)] mt-0.5">
-                  sha256:{s.contentHash.slice(0, 12)} · refs:{s.references.length} · scripts:
-                  {s.scripts.length} ({isEn ? 'no auto-exec' : '默认不执行'})
-                </div>
+                <details className="text-[10px] text-[var(--fg-muted)] mt-1">
+                  <summary className="cursor-pointer">{isEn ? 'Files and version' : '文件和版本'}</summary>
+                  <span>{isEn ? 'References' : '参考文件'} {s.references.length} · {isEn ? 'Scripts' : '脚本'} {s.scripts.length}（{isEn ? 'never auto-run' : '不会自动运行'}）</span>
+                  <div className="omni-mono">SHA-256 {s.contentHash}</div>
+                </details>
               </div>
               <span
                 className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] shrink-0 ${
@@ -1096,7 +1123,8 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
                 ) : (
                   <ShieldAlert className="w-3 h-3" strokeWidth={1.5} />
                 )}
-                <span>{s.trustStatus}</span>
+                <span>{isEn ? { trusted: 'Trusted', untrusted: 'Not trusted', trust_stale: 'Changed' }[s.trustStatus]
+                  : { trusted: '已信任', untrusted: '未信任', trust_stale: '内容已更改' }[s.trustStatus]}</span>
               </span>
             </div>
 
@@ -1115,8 +1143,11 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
               {s.scope !== 'builtin' && s.trustStatus !== 'trusted' && (
                 <button
                   type="button"
-                  onClick={() => void onTrustSkill(s.skillKey)}
-                  className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-[10px] cursor-pointer"
+                  data-testid="trust-reviewed"
+                  disabled={previewKey !== s.skillKey || reviewedHash !== s.contentHash}
+                  title={isEn ? 'Review the current version first' : '请先预览当前版本'}
+                  onClick={() => void onTrustSkill(s.skillKey, reviewedHash)}
+                  className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-[10px] cursor-pointer disabled:opacity-50"
                 >
                   {s.trustStatus === 'trust_stale'
                     ? isEn
@@ -1136,21 +1167,25 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
                   {isEn ? 'Revoke' : '撤销信任'}
                 </button>
               )}
+              {s.trustStatus === 'trusted' && onUseSkill && (
+                <button type="button" data-testid="use-skill" className="px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)]"
+                  onClick={() => onUseSkill(s.skillKey)}>{isEn ? 'Insert for one turn' : '插入对话'}</button>
+              )}
               <button
-                type="button"
-                onClick={() => void handleRead(s.skillKey)}
+                type="button" data-testid="review-skill"
+                onClick={() => void handleRead(s)}
                 className="px-2 py-0.5 rounded border border-[var(--border-subtle)] text-[10px] text-[var(--fg-primary)] cursor-pointer"
               >
-                {isEn ? 'Read Body' : '按需查看正文'}
+                {s.trustStatus === 'trusted' ? (isEn ? 'Read Body' : '查看内容') : (isEn ? 'Preview to review' : '预览内容')}
               </button>
             </div>
 
-            {previewKey === s.skillKey && (
+            {previewKey === s.skillKey && (previewError || reviewedHash === s.contentHash) && (
               <div className="pt-1">
                 {previewError ? (
                   <div className="text-[10px] text-[var(--status-danger)]">{previewError}</div>
                 ) : (
-                  <pre className="m-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 omni-mono text-[10px] whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
+                  <pre data-testid="skill-review" className="m-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 omni-mono text-[10px] whitespace-pre-wrap [overflow-wrap:anywhere] max-h-52 overflow-y-auto">
                     {previewBody}
                   </pre>
                 )}

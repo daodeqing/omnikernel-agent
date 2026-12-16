@@ -154,8 +154,10 @@ export class ExtensionManager implements AgentExtensionRunner {
     }
   >();
   private reloadCounter = 0;
+  private readonly enabled: () => boolean;
 
   constructor(deps: {
+    enabled?: () => boolean;
     dataDir: string;
     workspaceDir: string;
     toolRegistry: ToolRegistry;
@@ -165,6 +167,7 @@ export class ExtensionManager implements AgentExtensionRunner {
       payload: Record<string, unknown>,
     ) => void;
   }) {
+    this.enabled = deps.enabled ?? (() => true);
     this.dataDir = path.resolve(deps.dataDir);
     this.workspaceDir = path.resolve(deps.workspaceDir);
     this.toolRegistry = deps.toolRegistry;
@@ -223,12 +226,20 @@ export class ExtensionManager implements AgentExtensionRunner {
     this.summaries = [];
   }
 
+  unload(): void {
+    this.reloadCounter++;
+    this.clearPreviousRegistrations();
+  }
+
   async reload(options?: { sessionId?: string; workspaceDir?: string }): Promise<ExtensionSummary[]> {
     if (options?.workspaceDir) {
       this.workspaceDir = path.resolve(options.workspaceDir);
     }
 
-    this.clearPreviousRegistrations();
+    this.unload();
+    if (!this.enabled()) return [];
+    const epoch = this.reloadCounter;
+    const active = () => epoch === this.reloadCounter && this.enabled();
 
     const files = this.discoverExtensionFiles();
     const cacheDir = path.join(this.dataDir, '.ext-cache');
@@ -236,11 +247,11 @@ export class ExtensionManager implements AgentExtensionRunner {
       fs.mkdirSync(cacheDir, { recursive: true });
     }
 
-    this.reloadCounter += 1;
     const reloadStamp = `${Date.now()}_${this.reloadCounter}`;
     const loadedSummaries: ExtensionSummary[] = [];
 
     for (const filePath of files) {
+      if (!active()) return [];
       const extName = path.basename(filePath, path.extname(filePath));
       const safeName = extName.replace(/[^A-Za-z0-9._-]/g, '_');
       const toolsRegistered: string[] = [];
@@ -255,6 +266,7 @@ export class ExtensionManager implements AgentExtensionRunner {
         if (/\.m?ts$/i.test(filePath)) {
           const source = fs.readFileSync(filePath, 'utf8');
           const jsCode = await transpileTypeScript(source, filePath);
+          if (!active()) return [];
           const cachedFile = path.join(cacheDir, `${safeName}.ts.mjs`);
           fs.writeFileSync(cachedFile, jsCode, 'utf8');
           importTarget = cachedFile;
@@ -270,6 +282,7 @@ export class ExtensionManager implements AgentExtensionRunner {
           };
         };
 
+        if (!active()) return [];
         if (loadedMod.metadata && typeof loadedMod.metadata === 'object') {
           if (loadedMod.metadata.name) meta.name = loadedMod.metadata.name;
           if (loadedMod.metadata.version) meta.version = loadedMod.metadata.version;
@@ -284,6 +297,7 @@ export class ExtensionManager implements AgentExtensionRunner {
             if (nextMeta.description) meta.description = nextMeta.description;
           },
           registerTool: (def, handler) => {
+            if (!active()) return;
             const normalizedDef: ToolDefinition = {
               ...def,
               parameters: def.parameters ?? { type: 'object', properties: {} },
@@ -301,6 +315,7 @@ export class ExtensionManager implements AgentExtensionRunner {
             toolsRegistered.push(normalizedDef.name);
 
             this.toolRegistry.registerLazyTool(normalizedDef, async (args, ctx) => {
+              if (!active()) throw new Error('Plugin disabled or reloaded');
               const out = await handler(args, {
                 sessionId: ctx.sessionId,
                 workspaceDir: ctx.workspaceDir,
@@ -325,12 +340,14 @@ export class ExtensionManager implements AgentExtensionRunner {
             });
           },
           on: (event, handler) => {
+            if (!active()) return;
             hooksRegistered.push(event);
             const list = this.eventHandlers.get(event) ?? [];
             list.push({ extensionId: extName, handler });
             this.eventHandlers.set(event, list);
           },
           registerCommand: (name, handler) => {
+            if (!active()) return;
             const cmdName = name.startsWith('/') ? name.slice(1) : name;
             this.commands.set(cmdName, { extensionId: extName, handler });
           },
@@ -382,6 +399,7 @@ export class ExtensionManager implements AgentExtensionRunner {
       }
     }
 
+    if (!active()) return [];
     this.summaries = loadedSummaries;
     const emitSessionId = options?.sessionId || 'default-session';
     this.emitEvent?.(emitSessionId, 'extension.reloaded', {
@@ -411,6 +429,7 @@ export class ExtensionManager implements AgentExtensionRunner {
     modifiedArgs?: Record<string, unknown>;
     injectedNote?: string;
   } | void> {
+    const epoch = this.reloadCounter;
     const keys = EVENT_ALIASES[event] ?? [event];
     const matching: Array<{
       extensionId: string;
@@ -436,7 +455,9 @@ export class ExtensionManager implements AgentExtensionRunner {
 
     for (const entry of matching) {
       try {
+        if (epoch !== this.reloadCounter || !this.enabled()) return;
         const res = await entry.handler(currentPayload);
+        if (epoch !== this.reloadCounter || !this.enabled()) return;
         if (!res || typeof res !== 'object') {
           continue;
         }
@@ -479,7 +500,7 @@ export class ExtensionManager implements AgentExtensionRunner {
     ctx: Record<string, unknown> = {},
   ): Promise<{ found: boolean; output?: string; error?: string }> {
     const cmdName = name.startsWith('/') ? name.slice(1) : name;
-    const entry = this.commands.get(cmdName);
+    const entry = this.enabled() && this.commands.get(cmdName);
     if (!entry) {
       return { found: false };
     }

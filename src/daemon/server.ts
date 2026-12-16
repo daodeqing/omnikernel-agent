@@ -3,12 +3,15 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import { WebSocket, WebSocketServer } from 'ws';
 import { type AppConfig, ensureDaemonToken, loadConfig } from '../config.js';
+import { A2aBridgeManager } from '../ecosystem/a2a-bridge.js';
 import { AcpManager } from '../ecosystem/acp-adapter.js';
 import { ControlledBrowserManager } from '../ecosystem/browser-controller.js';
 import { DocumentService } from '../ecosystem/document-parser.js';
+import { ImBridgeManager } from '../ecosystem/im-bridge.js';
 import { LocalRagEngine } from '../ecosystem/local-rag.js';
 import { LspManager } from '../ecosystem/lsp-manager.js';
 import { McpClientManager } from '../ecosystem/mcp-client.js';
+import { RepoMapService } from '../ecosystem/repo-map.js';
 import { WebResearchClient } from '../ecosystem/web-research-client.js';
 import { ExtensionManager } from '../extensions/extension-manager.js';
 import { GeneCatalog } from '../genes/gene-catalog.js';
@@ -19,15 +22,22 @@ import { AgentLoop } from '../harness/agent-loop.js';
 import { CoreToolExecutor } from '../harness/core-tools.js';
 import { HandoffManager } from '../harness/handoff.js';
 import { ToolRegistry } from '../harness/tool-registry.js';
-import { GatewayPool, PLAYGROUND_BASE_URL } from '../providers/gateway-pool.js';
+import { desktopPreferences, parseDesktop } from '../desktop-preferences.js';
+import { conversationPreferences, parseConversation } from '../conversation-preferences.js';
+import { parseCustomPricing } from '../model-pricing.js';
+import { GatewayDraftError, GatewayPool, PLAYGROUND_BASE_URL, publicGateways } from '../providers/gateway-pool.js';
+import { LocalModelLifecycleManager } from '../providers/local-model-lifecycle.js';
 import { RoleRequestService } from '../providers/role-request-service.js';
 import { RecipeEngine } from '../recipes/recipe-engine.js';
 import { LocalScheduler } from '../recipes/scheduler.js';
 import { HookManager } from '../runtime/hook-manager.js';
+import { LivePilotBridge } from '../runtime/live-pilot-bridge.js';
 import { OmarchyThemeWatcher } from '../runtime/omarchy-theme.js';
 import { PiiRedactor } from '../runtime/pii-redactor.js';
+import { PtyManager } from '../runtime/pty-manager.js';
 import { SafetyGuard } from '../runtime/safety-guard.js';
 import { ScriptSandbox } from '../runtime/script-sandbox.js';
+import { VoiceInputAdapter } from '../runtime/voice-adapter.js';
 import { WorktreeManager } from '../runtime/worktree-manager.js';
 import { GrillManager } from '../skills/grill-manager.js';
 import { SkillRegistry } from '../skills/skill-registry.js';
@@ -51,6 +61,7 @@ import {
   type DaemonRouteContext,
   decodeSegment,
   HttpRequestError,
+  isImChannelRouteAllowed,
   isMobileRouteAllowed,
   isValidLocale,
   isValidPermissionMode,
@@ -64,10 +75,19 @@ import {
 } from './routes/context.js';
 import { handleEcosystemRoutes } from './routes/ecosystem.js';
 import { handleGatewayRoutes } from './routes/gateways.js';
-import { handleSandboxRoute, handleSnapshotRoute, handleStaticUi } from './routes/sandbox.js';
+import {
+  handleSandboxRoute,
+  handleSnapshotRoute,
+  handleStaticUi,
+  McpAppSandboxManager,
+} from './routes/sandbox.js';
+import { existingFolder, handleDesktopRoutes } from './routes/desktop.js';
 import { handleSessionRoutes } from './routes/sessions.js';
 import { handleWave3Routes } from './routes/wave3.js';
 import { handleWave4Routes } from './routes/wave4.js';
+import { handleWave5Routes } from './routes/wave5.js';
+import { handleWave6Routes } from './routes/wave6.js';
+import { handleWave7Routes } from './routes/wave7.js';
 import { StreamBuffer } from './stream-buffer.js';
 import crypto from 'node:crypto';
 
@@ -235,7 +255,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   const gatewayPool = new GatewayPool(db, config);
   const roleRequestService = new RoleRequestService({ db, config, gatewayPool });
   const coreExecutor = new CoreToolExecutor({ db, sessionTree, safetyGuard });
-  const handoff = new HandoffManager({ db, sessionTree, gatewayPool });
+  const handoff = new HandoffManager({ db, sessionTree, gatewayPool, roleRequestService });
   const orchestrator = new Orchestrator({
     db,
     sessionTree,
@@ -257,6 +277,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   });
   const agentLoop = new AgentLoop({
     config,
+    safetyGuard,
     db,
     sessionTree,
     toolRegistry,
@@ -290,6 +311,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     },
   });
   const extensionManager = new ExtensionManager({
+    enabled: () => geneCatalog.isEnabled('ts_extensions'),
     dataDir: config.dataDir,
     workspaceDir: config.workspaceDir,
     toolRegistry,
@@ -307,7 +329,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     ...(lspIdleMs !== undefined ? { idleSleepMs: lspIdleMs } : {}),
   });
   const ragEngine = new LocalRagEngine(config.dataDir);
-  const mcpClient = new McpClientManager({ db, toolRegistry, safetyGuard });
+  const mcpClient = new McpClientManager({ db, toolRegistry, safetyGuard, geneCatalog });
 
   const parsePositiveEnvInt = (name: string): number | undefined => {
     const raw = process.env[name]?.trim();
@@ -396,6 +418,47 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     emitEvent,
     resolveWorkspaceDir,
   });
+  const ptyManager = new PtyManager({
+    db,
+    safetyGuard,
+    emitEvent,
+  });
+  const livePilotBridge = new LivePilotBridge({
+    db,
+    geneCatalog,
+    safetyGuard,
+    piiRedactor,
+    roleRequestService,
+    emitEvent,
+  });
+  const voiceAdapter = new VoiceInputAdapter({
+    db,
+    geneCatalog,
+    gatewayPool,
+    dataDir: config.dataDir,
+    emitEvent,
+  });
+  const repoMapService = new RepoMapService({
+    lspManager,
+    geneCatalog,
+  });
+  const localModelLifecycle = new LocalModelLifecycleManager({
+    db,
+    gatewayPool,
+    geneCatalog,
+  });
+  const imBridge = new ImBridgeManager({
+    db,
+    geneCatalog,
+    emitEvent,
+  });
+  const a2aBridge = new A2aBridgeManager({
+    db,
+    geneCatalog,
+    daemonMasterToken: token,
+    emitEvent,
+  });
+  const mcpAppSandbox = new McpAppSandboxManager();
 
   recipeEngine.setBrowserInspector(async (inspectInput) => {
     if (!geneCatalog.isEnabled('controlled_browser')) {
@@ -449,6 +512,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
   toolRegistry.setLocalScheduler(localScheduler);
   toolRegistry.setSwarmCoordinator(swarmCoordinator);
   toolRegistry.setBrowserManager(browserManager);
+  toolRegistry.setPtyManager(ptyManager);
+  toolRegistry.setLivePilotBridge(livePilotBridge);
+  toolRegistry.setRepoMapService(repoMapService);
+  toolRegistry.setLocalModelLifecycle(localModelLifecycle);
+  toolRegistry.setA2aBridge(a2aBridge);
 
   agentLoop.setHookManager(hookManager);
   agentLoop.setExtensionHooks(extensionManager);
@@ -507,10 +575,14 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         tokenId: matchedMeta.id,
       };
     }
+    const imPrincipal = imBridge.authenticateImToken(candidate);
+    if (imPrincipal) {
+      return imPrincipal;
+    }
     return null;
   }
 
-  function getAppSettings(): AppSettings {
+  function getAppSettings(includePersonal = true): AppSettings {
     const stored = db.getSetting<Partial<AppSettings>>('settings', {});
     const gateways = gatewayPool.getGateways();
     const hasPlaygroundGw = gateways.some(
@@ -518,7 +590,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     );
     return {
       locale: isValidLocale(stored.locale) ? stored.locale : 'zh-CN',
-      themeMode: isValidThemeMode(stored.themeMode) ? stored.themeMode : 'omarchy',
+      themeMode: isValidThemeMode(stored.themeMode) ? stored.themeMode : process.platform === 'linux' ? 'omarchy' : 'dark',
       uiMode: isValidUiMode(stored.uiMode) ? stored.uiMode : 'control',
       defaultPermissionMode: isValidPermissionMode(stored.defaultPermissionMode)
         ? stored.defaultPermissionMode
@@ -530,6 +602,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
           ? stored.dailyBudgetUsd
           : config.dailyBudgetUsd,
       strictBudget: typeof stored.strictBudget === 'boolean' ? stored.strictBudget : false,
+      defaultStrictHonesty:
+        typeof stored.defaultStrictHonesty === 'boolean' ? stored.defaultStrictHonesty : false,
       piiRedaction:
         typeof stored.piiRedaction === 'boolean' ? stored.piiRedaction : config.piiRedaction,
       telemetry: false as const,
@@ -541,7 +615,12 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         typeof stored.localPlaygroundEnabled === 'boolean'
           ? stored.localPlaygroundEnabled && hasPlaygroundGw
           : hasPlaygroundGw,
-      gateways,
+      gateways: includePersonal ? publicGateways(gateways) : [],
+      ...(includePersonal ? {
+        desktop: desktopPreferences(stored.desktop),
+        conversation: conversationPreferences(stored.conversation),
+        customPricing: roleRequestService.getCustomPricing(),
+      } : {}),
       modelRouting: orchestrator.getModelRouting(),
     };
   }
@@ -553,6 +632,44 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       telemetry: false as const,
     };
     let securityPolicyChanged = false;
+    const gateways = Array.isArray(patch.gateways)
+      ? gatewayPool.resolveDrafts(patch.gateways as GatewayEndpoint[]) : null;
+    let pricing: AppSettings['customPricing'];
+    if (patch.customPricing !== undefined) {
+      try {
+        pricing = parseCustomPricing(patch.customPricing);
+      } catch (err) {
+        throw new HttpRequestError(400, (err as Error).message);
+      }
+    }
+    if (patch.desktop !== undefined) {
+      try {
+        nextStored.desktop = parseDesktop(patch.desktop, desktopPreferences(current.desktop));
+        const folder = nextStored.desktop.independentFolder;
+        if (folder && folder !== current.desktop?.independentFolder) nextStored.desktop.independentFolder = existingFolder(folder);
+        const shell = nextStored.desktop.terminalShell;
+        if (shell && shell !== 'default' && (process.platform === 'win32') !== ['cmd', 'powershell'].includes(shell)) {
+          throw new Error('Unsupported shell on this operating system.');
+        }
+      } catch (err) {
+        throw new HttpRequestError(400, (err as Error).message);
+      }
+    }
+    if (patch.conversation !== undefined) {
+      const previous = conversationPreferences(current.conversation);
+      try {
+        nextStored.conversation = parseConversation(patch.conversation, previous);
+      } catch (err) {
+        throw new HttpRequestError(400, (err as Error).message);
+      }
+      if (previous.reviewAgentChanges !== nextStored.conversation.reviewAgentChanges ||
+          previous.memoryTools !== nextStored.conversation.memoryTools) securityPolicyChanged = true;
+    }
+    if ('dailyBudgetUsd' in patch && (typeof patch.dailyBudgetUsd !== 'number' ||
+        !Number.isFinite(patch.dailyBudgetUsd) || patch.dailyBudgetUsd < 0 ||
+        (patch.dailyBudgetUsd > 0 && patch.dailyBudgetUsd < 0.000001))) {
+      throw new HttpRequestError(400, 'Daily budget must be 0 (unlimited) or at least USD 0.000001.');
+    }
 
     if (isValidLocale(patch.locale)) {
       nextStored.locale = patch.locale;
@@ -582,11 +699,17 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       }
       nextStored.strictBudget = patch.strictBudget;
     }
+    if (typeof patch.defaultStrictHonesty === 'boolean') {
+      nextStored.defaultStrictHonesty = patch.defaultStrictHonesty;
+    }
     if (typeof patch.piiRedaction === 'boolean') {
       if (patch.piiRedaction !== current.piiRedaction) {
         securityPolicyChanged = true;
       }
       nextStored.piiRedaction = patch.piiRedaction;
+      if (geneCatalog.isEnabled('pii_redactor') !== patch.piiRedaction) {
+        geneCatalog.setGeneEnabled('pii_redactor', patch.piiRedaction);
+      }
     }
     if (typeof patch.allowLanRemote === 'boolean') {
       if (patch.allowLanRemote !== current.allowLanRemote) {
@@ -599,9 +722,10 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     }
 
     db.setSetting('settings', nextStored);
+    if (pricing) roleRequestService.setCustomPricing(pricing);
 
-    if (Array.isArray(patch.gateways)) {
-      gatewayPool.saveGateways(patch.gateways as GatewayEndpoint[]);
+    if (gateways) {
+      gatewayPool.saveGateways(gateways);
       securityPolicyChanged = true;
     }
     if (patch.modelRouting && typeof patch.modelRouting === 'object') {
@@ -652,6 +776,14 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     localScheduler,
     swarmCoordinator,
     browserManager,
+    ptyManager,
+    livePilotBridge,
+    voiceAdapter,
+    repoMapService,
+    localModelLifecycle,
+    imBridge,
+    a2aBridge,
+    mcpAppSandbox,
     emitEvent,
     resolveWorkspaceDir,
     getAppSettings,
@@ -694,6 +826,10 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (await handleAttachmentRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave3Routes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleWave4Routes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleWave5Routes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleWave6Routes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleWave7Routes(routeCtx, method, pathname, segments, url, req, res)) return;
+    if (await handleDesktopRoutes(routeCtx, method, pathname, req, res)) return;
     if (await handleSessionRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleGatewayRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
     if (await handleAutomationRoutes(routeCtx, method, pathname, segments, url, req, res)) return;
@@ -716,6 +852,28 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
     if (method === 'GET' && pathname === '/healthz') {
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Isolated MCP Apps sandbox route: authenticated strictly by ephemeral renderTicket (NEVER master Bearer token)
+    if (pathname.startsWith('/sandbox/mcp-app/')) {
+      const settings = getAppSettings();
+      if (!isAllowedOriginHeader(req.headers.origin, settings.allowLanRemote)) {
+        sendJson(res, 403, { error: 'Forbidden origin' });
+        return;
+      }
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return;
+      }
+      if (url.searchParams.has('token') || extractBearerToken(req)) {
+        sendJson(res, 400, {
+          error: 'Daemon master token is strictly forbidden on MCP App sandbox routes; use ephemeral render ticket',
+          code: 'MASTER_TOKEN_FORBIDDEN_IN_SANDBOX',
+        });
+        return;
+      }
+      handleSandboxRoute(routeCtx, pathname, res, url);
       return;
     }
 
@@ -757,6 +915,17 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
         return;
       }
 
+      if (principal.role === 'im_channel' && !isImChannelRouteAllowed(method, pathname)) {
+        const isApprovalAttempt = pathname.includes('/approvals/');
+        sendJson(res, 403, {
+          error: isApprovalAttempt
+            ? `Forbidden: IM identity (${principal.actorId}) cannot approve SafetyGuard actions`
+            : `Forbidden: IM identity (${principal.actorId}) cannot access ${method} ${pathname}`,
+          code: isApprovalAttempt ? 'IM_APPROVAL_FORBIDDEN' : 'IM_ROUTE_FORBIDDEN',
+        });
+        return;
+      }
+
       try {
         if (isApi) {
           await handleApiRoute(method, pathname, url, req, res);
@@ -765,7 +934,7 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
             sendJson(res, 405, { error: 'Method not allowed' });
             return;
           }
-          handleSandboxRoute(routeCtx, pathname, res);
+          handleSandboxRoute(routeCtx, pathname, res, url);
         } else if (isSnapshot) {
           if (method !== 'GET') {
             sendJson(res, 405, { error: 'Method not allowed' });
@@ -785,6 +954,10 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
             code: err.code,
             ...(err.meta ?? {}),
           });
+          return;
+        }
+        if (err instanceof GatewayDraftError) {
+          sendJson(res, 400, { error: err.message });
           return;
         }
         if (err instanceof HttpRequestError) {
@@ -920,6 +1093,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
       socket.destroy();
       return;
     }
+    if (principal.role === 'im_channel') {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
 
     const initialSessionId = url.searchParams.get('sessionId')?.trim() || '';
     const initialRunId = url.searchParams.get('runId')?.trim() || '';
@@ -966,7 +1144,11 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
           event.type === 'browser.updated' ||
           event.type === 'browser.dsl.step' ||
           event.type === 'browser.takeover' ||
-          event.type === 'browser.emergency_stopped';
+          event.type === 'browser.emergency_stopped' ||
+          event.type === 'im.draft_created' ||
+          event.type === 'im.updated' ||
+          event.type === 'a2a.task_updated' ||
+          event.type === 'mcp_app.updated';
         if (
           event.type === 'extension.reloaded' ||
           event.type === 'worktree.updated' ||
@@ -1069,6 +1251,8 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     if (geneCatalog.isEnabled('local_scheduler')) {
       localScheduler.start();
     }
+    localModelLifecycle.startSweepLoop();
+    imBridge.startPolling();
     await extensionManager.reload({ workspaceDir: resolveWorkspaceDir() });
     isStarted = true;
     return { host: boundHost, port: boundPort, token };
@@ -1082,8 +1266,21 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
 
     omarchyWatcher.stop();
     localScheduler.stop();
+    localModelLifecycle.stop();
+    imBridge.stop();
     await swarmCoordinator.stopAll().catch(() => {});
     await browserManager.shutdownAll().catch(() => {});
+    await ptyManager.shutdownAll().catch(() => {});
+    try {
+      livePilotBridge.stopAll();
+    } catch {
+      // ignore
+    }
+    try {
+      voiceAdapter.stopAll();
+    } catch {
+      // ignore
+    }
     await mcpClient.shutdownAll().catch(() => {});
     await acpManager.stopAll().catch(() => {});
     await lspManager.sleep().catch(() => {});
@@ -1165,6 +1362,14 @@ export function createDaemonServer(overrides: Partial<AppConfig> = {}) {
     localScheduler,
     swarmCoordinator,
     browserManager,
+    ptyManager,
+    livePilotBridge,
+    voiceAdapter,
+    repoMapService,
+    localModelLifecycle,
+    imBridge,
+    a2aBridge,
+    mcpAppSandbox,
     start,
     stop,
   };

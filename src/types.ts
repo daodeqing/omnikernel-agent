@@ -29,7 +29,7 @@ export type CoreModelRole =
 
 export type ModelRole = CoreModelRole | 'fastDecision';
 
-export type ThemeMode = 'omarchy' | 'dark' | 'light';
+export type ThemeMode = 'omarchy' | 'system' | 'dark' | 'light';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 
@@ -53,6 +53,7 @@ export interface SpaceRecord {
   name: string;
   workspace_path: string;
   memory_bank_md: string;
+  project_instructions?: string;
   created_at: number;
   updated_at: number;
 }
@@ -66,6 +67,10 @@ export interface SessionRecord {
   ui_mode: UiMode;
   permission_mode: PermissionMode;
   model_id: string | null;
+  /** null follows the default, 'default' leaves the decision to the model. */
+  reasoning_effort?: ReasoningEffort | null;
+  pinned_at?: number | null;
+  archived_at?: number | null;
   worktree_id?: string | null;
   worktree_path?: string | null;
   created_at: number;
@@ -165,7 +170,7 @@ export interface KvSettingRecord {
 
 // --- Caller Identity & Scopes (W1) ---
 
-export type PrincipalRole = 'master' | 'mobile_pairing';
+export type PrincipalRole = 'master' | 'mobile_pairing' | 'im_channel';
 
 export interface CallerPrincipal {
   actorId: string;
@@ -319,6 +324,19 @@ export type StreamEventType =
   | 'browser.dsl.step'
   | 'browser.takeover'
   | 'browser.emergency_stopped'
+  | 'pty.output'
+  | 'pty.updated'
+  | 'pty.takeover'
+  | 'pty.exited'
+  | 'live_pilot.updated'
+  | 'live_pilot.dsl.step'
+  | 'live_pilot.takeover'
+  | 'live_pilot.emergency_stopped'
+  | 'voice.updated'
+  | 'im.draft_created'
+  | 'im.updated'
+  | 'a2a.task_updated'
+  | 'mcp_app.updated'
   | 'metrics.tokens'
   | 'queue.updated'
   | 'theme.omarchy_updated'
@@ -351,7 +369,7 @@ export interface OmarchyPalette {
 
 // --- Gateways & Explicit Multi-Model Routing ---
 
-export type GatewayProtocol = 'openai' | 'anthropic';
+export type GatewayProtocol = 'openai' | 'responses' | 'anthropic';
 
 export interface GatewayEndpoint {
   id: string;
@@ -359,10 +377,17 @@ export interface GatewayEndpoint {
   baseUrl: string;
   protocol?: GatewayProtocol;
   apiKeys: string[];
+  /** Only present on public DTOs. Empty keys plus this count retains the same endpoint’s stored keys. */
+  savedKeyCount?: number;
+  /** Forget API keys on daemon exit. Never write these keys to the settings database. */
+  sessionKeys?: boolean;
   enabled: boolean;
   models?: string[];
   latencyMs?: number;
   lastError?: string;
+  /** Explicitly declares local residency / TTL support (e.g. LM Studio / Ollama). Never inferred for plain 8317 gateways. */
+  ttlProvider?: 'none' | 'lmstudio' | 'ollama';
+  defaultTtlSeconds?: number;
 }
 
 export interface ModelRouteTarget {
@@ -635,22 +660,112 @@ export interface AttachmentInput {
   errorMessage?: string;
 }
 
+export type ReasoningEffort = 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type StyleWeight = 'less' | 'default' | 'more';
+export interface ConversationPreferences {
+  plannerEffort?: ReasoningEffort | 'inherit';
+  executorEffort?: ReasoningEffort | 'inherit';
+  warmth?: StyleWeight;
+  enthusiasm?: StyleWeight;
+  emoji?: StyleWeight;
+  headings?: StyleWeight;
+  visualAnswers?: StyleWeight;
+  verbosity?: StyleWeight;
+  reasoningSummary?: 'off' | 'auto';
+  persistent?: boolean;
+  speed?: import('./inference-speed.js').RequestSpeed;
+  style: 'default' | 'concise' | 'stepByStep' | 'technical';
+  instructions: string;
+  instructionsEnabled: boolean;
+  reasoningEffort: ReasoningEffort;
+  maxOutputTokens: number;
+  compactAtTokens: number;
+  busySendMode: 'inject' | 'queue';
+  reviewAgentChanges: boolean;
+  memoryTools: boolean;
+  sideQuestionContext: boolean;
+  swarmConcurrency: number;
+  swarmTurns: number;
+}
+
+export interface DesktopPreferences {
+  interfaceSize?: number;
+  codeSize?: number;
+  interfaceFont?: 'system' | 'sans' | 'serif' | 'mono';
+  contentFont?: 'system' | 'sans' | 'serif' | 'mono';
+  codeFont?: 'system' | 'consolas' | 'jetbrains' | 'cascadia';
+  interfaceWeight?: 'normal' | 'medium' | 'bold';
+  motion?: 'system' | 'reduce' | 'full';
+  pointerCursor?: boolean;
+  spellcheck?: boolean;
+  smartPunctuation?: boolean;
+  translucentSidebar?: boolean;
+  diffMarkers?: boolean;
+  contextMeter?: boolean;
+  plainText?: boolean;
+  predictions?: boolean;
+  homeSuggestions?: boolean;
+  fullView?: boolean;
+  fileLocation?: 'app' | 'manager';
+  readAloud?: boolean;
+  readingSpeed?: number;
+  readingVoice?: string;
+  completionWhen?: 'always' | 'unfocused';
+  alertSound?: 'off' | 'chime' | 'bell';
+  alertVolume?: number;
+  notifyQuestion?: boolean;
+  contrast?: number;
+  splitPalette?: boolean;
+  lightColors?: DesktopColors;
+  darkColors?: DesktopColors;
+  reasoningLevels?: ReasoningEffort[];
+  startup?: 'last' | 'new' | 'projects';
+  autoArchiveDays?: 0 | 7 | 30 | 90;
+  showPreviews?: boolean;
+  independentFolder?: string;
+  terminalShell?: 'default' | 'powershell' | 'cmd' | 'sh' | 'bash';
+  localName?: string;
+  shortcuts?: import('./desktop-shortcuts.js').DesktopBindings;
+  highContrast: boolean;
+  broadcast: boolean;
+  blockKeyPaste: boolean;
+  chatFontSize: number;
+  wideChat: boolean;
+  followReplies: boolean;
+  collapseCode: boolean;
+  showThinking: boolean;
+  notifyApproval: boolean;
+  notifyCompletion: boolean;
+  systemNotices: boolean;
+}
+
+export interface DesktopColors {
+  accent?: string;
+  background?: string;
+  foreground?: string;
+}
+
 export interface AppSettings {
+  desktop?: DesktopPreferences;
+  conversation?: ConversationPreferences;
   locale?: AppLocale;
   themeMode: ThemeMode;
   uiMode: UiMode;
   defaultPermissionMode: PermissionMode;
   dailyBudgetUsd: number;
   strictBudget?: boolean;
+  defaultStrictHonesty?: boolean;
   piiRedaction: boolean;
   telemetry: false;
   allowLanRemote: boolean;
   localPlaygroundEnabled?: boolean;
+  customPricing?: import('./model-pricing.js').CustomPricingMap;
   gateways: GatewayEndpoint[];
   modelRouting: ModelRoutingConfig;
 }
 
 export interface BootstrapPayload {
+  terminalFamily?: 'windows' | 'posix';
   spaces: SpaceRecord[];
   sessions: SessionInboxItem[];
   genes: GeneDefinition[];
@@ -950,6 +1065,8 @@ export interface McpServerRecord {
   configHash?: string;
   trustedConfigHash?: string;
   supportsElicitation?: boolean;
+  supportsUiResources?: boolean;
+  uiResources?: McpUiResource[];
 }
 
 export interface WorkspaceFileEntry {
@@ -1600,7 +1717,7 @@ export interface ScheduleView extends ScheduleRecord {
 
 export interface InboxReviewItem {
   id: string;
-  kind: 'schedule_execution' | 'swarm_patch' | 'approval';
+  kind: 'schedule_execution' | 'swarm_patch' | 'approval' | 'im_draft';
   title: string;
   status: string;
   summary: string;
@@ -1611,6 +1728,8 @@ export interface InboxReviewItem {
   swarmId?: string;
   patchId?: string;
   approvalId?: string;
+  imDraftId?: string;
+  imPlatform?: ImPlatform;
   runId?: string | null;
   createdAt: number;
 }
@@ -1904,4 +2023,446 @@ export interface BrowserSessionView {
   lastSnapshot?: BrowserPageSnapshot | null;
   createdAt: number;
   updatedAt: number;
+}
+
+// --- Wave 5: Reconnectable Interactive PTY, LivePilot Desktop Sidecar & Pluggable Voice Input ---
+
+export type PtyBackendKind = 'rust_portable_pty' | 'python_pty_helper' | 'controlled_pipe';
+export type PtySessionStatus = 'alive' | 'exited' | 'history_only';
+export type PtyChunkDirection = 'output' | 'input' | 'system';
+
+export interface PtySessionRecord {
+  pty_id: string;
+  session_id: string;
+  space_id: string;
+  actor_id: string;
+  cwd: string;
+  shell: string;
+  cols: number;
+  rows: number;
+  backend: PtyBackendKind;
+  status: PtySessionStatus;
+  exit_code: number | null;
+  daemon_instance_id: string;
+  human_takeover: number;
+  takeover_reason: string | null;
+  password_prompt_active: number;
+  last_seq: number;
+  created_at: number;
+  updated_at: number;
+  closed_at: number | null;
+}
+
+export interface PtyChunkRecord {
+  id: number;
+  pty_id: string;
+  seq: number;
+  direction: PtyChunkDirection;
+  text: string;
+  redacted: number;
+  created_at: number;
+}
+
+export interface PtySessionView {
+  ptyId: string;
+  sessionId: string;
+  spaceId: string;
+  cwd: string;
+  shell: string;
+  cols: number;
+  rows: number;
+  backend: PtyBackendKind;
+  status: PtySessionStatus;
+  processAlive: boolean;
+  historyOnly: boolean;
+  daemonRestarted: boolean;
+  exitCode: number | null;
+  humanTakeover: boolean;
+  takeoverReason: string | null;
+  passwordPromptActive: boolean;
+  queuedAgentInputCount: number;
+  lastSeq: number;
+  createdAt: number;
+  updatedAt: number;
+  closedAt: number | null;
+}
+
+export interface PtyReconnectResult {
+  session: PtySessionView;
+  chunks: PtyChunkRecord[];
+  replayed: true;
+  wroteToPty: false;
+  processAlive: boolean;
+  historyOnly: boolean;
+  daemonRestarted: boolean;
+  lastSeq: number;
+}
+
+export type LivePilotDisplayServer =
+  | 'windows_uia'
+  | 'macos_cocoa'
+  | 'wayland'
+  | 'x11'
+  | 'headless';
+
+export interface DesktopWindow {
+  id: string;
+  app: string;
+  title: string;
+}
+
+export interface DesktopControl {
+  id: string;
+  kind: 'append' | 'toggle' | 'invoke' | 'read';
+  label: string;
+  value: string;
+}
+
+export interface DesktopSnapshot {
+  controls: DesktopControl[];
+  expiresAt: number;
+  shareWithAgent: boolean;
+  proposal: {
+    id: string;
+    control: DesktopControl;
+    text?: string;
+    fromAgent: boolean;
+    expiresAt: number;
+  } | null;
+}
+
+export type LivePilotEffectiveMode =
+  | 'selected_window'
+  | 'full_native'
+  | 'observe_only'
+  | 'isolated_virtual_desktop'
+  | 'capability_unavailable';
+
+export type LivePilotSessionState =
+  | 'ready'
+  | 'observe_only'
+  | 'running_dsl'
+  | 'human_takeover'
+  | 'paused_focus_lost'
+  | 'paused_screen_locked'
+  | 'paused_password_field'
+  | 'awaiting_approval'
+  | 'emergency_stopped'
+  | 'stopped';
+
+export interface LivePilotCapabilities {
+  platform: 'win32' | 'darwin' | 'linux' | 'other';
+  displayServer: LivePilotDisplayServer;
+  nativeObserveAvailable: boolean;
+  nativeInputAvailable: boolean;
+  permissions: {
+    accessibility: 'granted' | 'denied' | 'unavailable';
+    screenRecording: 'granted' | 'denied' | 'unavailable';
+    portalScreenCast?: 'available' | 'unavailable';
+    portalRemoteDesktop?: 'available' | 'unavailable';
+    uia?: 'available' | 'unavailable';
+  };
+  effectiveMode: LivePilotEffectiveMode;
+  isolatedVirtualDesktop: {
+    available: boolean;
+    adapterId: string | null;
+    label: string;
+  };
+  blindCoordinateClickingAllowed: false;
+  sidecarConnected: boolean;
+  reason: string;
+}
+
+export interface LivePilotAuditRecord {
+  audit_id: string;
+  pilot_session_id: string;
+  session_id: string;
+  space_id: string;
+  action_raw: string;
+  safety_class: string;
+  status: string;
+  approval_id: string | null;
+  desktop_mode: string;
+  window_id: string | null;
+  before_summary_redacted: string;
+  after_summary_redacted: string;
+  pii_redacted_count: number;
+  model_role: string | null;
+  model_id: string | null;
+  cost_micro_usd: number;
+  created_at: number;
+}
+
+export interface LivePilotSessionView {
+  reviewPending?: boolean;
+  pilotSessionId: string;
+  sessionId: string;
+  spaceId: string;
+  state: LivePilotSessionState;
+  effectiveMode: LivePilotEffectiveMode;
+  desktopTarget: 'native' | 'isolated_virtual_desktop';
+  desktopAdapterId: string | null;
+  isIsolatedVirtualDesktop: boolean;
+  lockedWindowId: string;
+  lockedWindowTitle: string;
+  activeWindowId: string;
+  windowFocused: boolean;
+  screenLocked: boolean;
+  passwordFieldFocused: boolean;
+  canObserve: boolean;
+  canInput: boolean;
+  blindCoordinateClickingAllowed: false;
+  countdownAutoSendAllowed: false;
+  queuedActionCount: number;
+  takeoverCount: number;
+  clearedQueueTotal: number;
+  screenshotsCaptured: number;
+  screenshotsSuppressed: number;
+  screenshotsDuringBlockedState: number;
+  highRiskAttemptCount: number;
+  highRiskExecutedCount: number;
+  pendingApprovalId: string | null;
+  degradedReason: string | null;
+  capabilities: LivePilotCapabilities;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type VoiceProviderMode = 'web_speech' | 'whisper_cpp' | 'openai_stt';
+
+export interface VoiceInputConfig {
+  provider: VoiceProviderMode;
+  language: string;
+  whisperBinaryPath: string;
+  whisperModelPath: string;
+  sttGatewayId: string;
+  sttModelId: string;
+  autoSend: false;
+}
+
+export interface VoiceInputStatus {
+  enabled: boolean;
+  /** Reject pending recordings when the selected destination changes. */
+  configVersion: string;
+  config: VoiceInputConfig;
+  adapters: {
+    webSpeech: { supportedInBrowser: true; zeroCost: true };
+    whisperCpp: { available: boolean; binaryPath: string | null; modelConfigured: boolean };
+    openaiStt: { configured: boolean; gatewayId: string | null; modelId: string };
+  };
+  activeSessions: number;
+  residualAudioFiles: number;
+}
+
+// --- Wave 6: Repo Symbol Map (Pack 12) & Local Model Residency / TTL (Pack 22) ---
+
+export type RepoSymbolKind =
+  | 'function'
+  | 'class'
+  | 'interface'
+  | 'type'
+  | 'method'
+  | 'const'
+  | 'enum'
+  | 'export';
+
+export interface RepoSymbolEntry {
+  symbolId: string;
+  name: string;
+  disambiguatedLabel: string;
+  kind: RepoSymbolKind;
+  filePath: string;
+  line: number;
+  column: number;
+  container?: string;
+  signature: string;
+  exported: boolean;
+  unsavedOverlay?: boolean;
+  referenceCount: number;
+  referencedByFiles: string[];
+  score: number;
+}
+
+export interface RepoMapResult {
+  workspaceDir: string;
+  engine: 'lsp_ast' | 'regex_fallback';
+  degraded: boolean;
+  callGraphAvailable: boolean;
+  degradedReason?: string;
+  tokenBudget: number;
+  estimatedTokens: number;
+  totalFilesScanned: number;
+  totalSymbolsFound: number;
+  symbols: RepoSymbolEntry[];
+  formatted: string;
+  generatedAt: number;
+}
+
+export type LocalModelResidencyState = 'loading' | 'ready' | 'queued' | 'idle_evicted';
+
+export interface LocalModelInstanceView {
+  instanceKey: string;
+  gatewayId: string;
+  gatewayName: string;
+  provider: 'lmstudio' | 'ollama';
+  modelId: string;
+  upstreamInstanceId?: string;
+  state: LocalModelResidencyState;
+  owner: 'omnikernel' | 'external';
+  ttlSeconds: number;
+  loadCount: number;
+  reuseCount: number;
+  waitQueueLength: number;
+  loadedAt: number;
+  lastUsedAt: number;
+  evictAt: number | null;
+  idleRemainingSec: number | null;
+}
+
+export interface LocalModelGatewayView {
+  gatewayId: string;
+  gatewayName: string;
+  baseUrl: string;
+  provider: 'lmstudio' | 'ollama';
+  supportsResidencyControl: true;
+  defaultTtlSeconds: number;
+  reachable: boolean;
+  instances: LocalModelInstanceView[];
+  error?: string;
+}
+
+export interface LocalModelLifecycleStatus {
+  enabled: boolean;
+  supportedGateways: LocalModelGatewayView[];
+  hiddenUnsupportedGatewayIds: string[];
+  ownedInstanceCount: number;
+  externalInstanceCount: number;
+}
+
+// --- Wave 7: IM External Task Entry (Pack 28), A2A v1.0 Bridge (Pack 21), MCP Apps (Pack 29) ---
+
+export type ImPlatform = 'telegram' | 'discord' | 'webhook';
+
+export interface ImAllowedSender {
+  senderId: string;
+  displayName?: string;
+  pairedAt: number;
+}
+
+export interface ImChannelConfig {
+  apiBaseUrl?: string;
+  botToken?: string;
+  webhookUrl?: string;
+  webhookSecret?: string;
+  pollIntervalMs?: number;
+  lastUpdateId?: number;
+}
+
+export interface ImChannelRecord {
+  channel_id: string;
+  platform: ImPlatform;
+  name: string;
+  enabled: boolean;
+  config: ImChannelConfig;
+  pairing_code: string | null;
+  pairing_expires_at: number | null;
+  allowed_senders: ImAllowedSender[];
+  status: 'idle' | 'polling' | 'error' | 'disabled';
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export type ImInboxDraftStatus = 'pending_review' | 'accepted' | 'rejected' | 'replied';
+
+export interface ImInboxDraftRecord {
+  draft_id: string;
+  channel_id: string;
+  event_id: string;
+  sender_id: string;
+  sender_name: string | null;
+  platform: ImPlatform;
+  session_id: string | null;
+  space_id: string;
+  title: string;
+  content: string;
+  status: ImInboxDraftStatus;
+  outbound_reply_preview: string | null;
+  outbound_confirmed: boolean;
+  outbound_sent_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface A2aEndpointRecord {
+  endpoint_id: string;
+  name: string;
+  base_url: string;
+  agent_card_url: string | null;
+  auth_header_name: string;
+  has_auth_token: boolean;
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export type A2aTaskStatus =
+  | 'submitted'
+  | 'working'
+  | 'input-required'
+  | 'completed'
+  | 'failed'
+  | 'rejected'
+  | 'canceled'
+  | 'needs_reconcile';
+
+export interface A2aTaskRecord {
+  task_id: string;
+  endpoint_id: string;
+  remote_task_id: string | null;
+  context_id: string;
+  session_id: string;
+  space_id: string;
+  status: A2aTaskStatus;
+  prompt: string;
+  input_prompt: string | null;
+  last_message: string | null;
+  error_message: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface A2aArtifactRecord {
+  artifact_id: string;
+  task_id: string;
+  context_id: string;
+  name: string;
+  mime_type: string;
+  content: string;
+  created_at: number;
+}
+
+export interface McpUiResource {
+  serverId: string;
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType: string;
+  readOnly: true;
+  textFallback?: string;
+}
+
+export interface McpAppInstanceView {
+  instanceId: string;
+  serverId: string;
+  resourceUri: string;
+  sessionId: string;
+  renderMode: 'sandboxed_iframe' | 'text_fallback';
+  fallbackReason?: string;
+  iframeUrl: string | null;
+  textContent: string;
+  nonce: string | null;
+  csp: string | null;
+  filterState: Record<string, unknown>;
+  createdAt: number;
 }

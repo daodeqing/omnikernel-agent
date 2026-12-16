@@ -1,5 +1,23 @@
 /* OmniKernel Agent Design Tokens & Omarchy Live Theme Variables */
 
+[data-branch-message] .omni-markdown > :is(p, ul, ol, blockquote),
+textarea[data-testid="message-composer"] {
+  font-size: var(--chat-font-size, 14px);
+  overflow-wrap: anywhere;
+}
+
+[data-branch-message] .omni-markdown > :is(h1, h2, h3, h4, h5, h6) {
+  font-size: calc(var(--chat-font-size, 14px) + 2px);
+  overflow-wrap: anywhere;
+}
+
+[data-branch-message][data-search-hit] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-md);
+  scroll-margin-block: 12px;
+}
+
 :root,
 [data-theme="dark"] {
   --bg-canvas: #0b0d12;
@@ -82,9 +100,100 @@
   color-scheme: light;
 }
 
+
+/* Desktop palette presets. All components read semantic tokens, including custom themes. */
+:root {
+  --base-light-background: #ffffff;
+  --base-light-foreground: #1a1c1f;
+  --base-light-accent: #086bcd;
+  --base-dark-background: #1d1e20;
+  --base-dark-foreground: #f1f2f4;
+  --base-dark-accent: #7fbbff;
+  --paper-light-background: #faf8f3;
+  --paper-light-foreground: #332e27;
+  --paper-light-accent: #9f4d25;
+  --paper-dark-background: #282420;
+  --paper-dark-foreground: #f8eee2;
+  --paper-dark-accent: #f3af83;
+  --sea-light-background: #f4faf9;
+  --sea-light-foreground: #123531;
+  --sea-light-accent: #007566;
+  --sea-dark-background: #112220;
+  --sea-dark-foreground: #e5f7f3;
+  --sea-dark-accent: #62d4bd;
+}
+[data-theme="light"] .omni-workbench[data-palette="true"] {
+  --bg-canvas: var(--custom-background-light, var(--base-light-background));
+  --fg-primary: var(--custom-foreground-light, var(--base-light-foreground));
+  --accent: var(--custom-accent-light, var(--base-light-accent));
+  --accent-fg: var(--custom-ink-light, var(--base-dark-foreground));
+}
+[data-theme="dark"] .omni-workbench[data-palette="true"] {
+  --bg-canvas: var(--custom-background-dark, var(--base-dark-background));
+  --fg-primary: var(--custom-foreground-dark, var(--base-dark-foreground));
+  --accent: var(--custom-accent-dark, var(--base-dark-accent));
+  --accent-fg: var(--custom-ink-dark, var(--base-light-foreground));
+}
+.omni-workbench[data-palette="true"] {
+  --bg-surface: var(--bg-canvas);
+  --bg-hover: color-mix(in srgb, var(--fg-primary) 5%, transparent);
+  --bg-elevated: color-mix(in srgb, var(--fg-primary) 6%, var(--bg-canvas));
+  --accent-soft: color-mix(in srgb, var(--accent) 11%, var(--bg-canvas));
+  --accent-hover: color-mix(in srgb, var(--accent) 85%, var(--fg-primary));
+  --border-strong: color-mix(in srgb, var(--fg-primary) 21%, var(--bg-canvas));
+}
+.omni-workbench {
+  --panel-tint: color-mix(in srgb, var(--fg-primary) 3%, var(--bg-canvas));
+  --active-tint: color-mix(in srgb, var(--fg-primary) 8%, var(--bg-canvas));
+  --button-ink: var(--bg-canvas);
+  --switch-thumb: var(--base-light-background);
+  --switch-track: color-mix(in srgb, var(--fg-primary) 28%, var(--bg-canvas));
+  --focus-ring: color-mix(in srgb, var(--accent) 75%, var(--fg-primary));
+}
+.omni-workbench:is([data-palette="true"], [data-adjust-contrast="true"]):not([data-contrast="more"]) {
+  --border-subtle: color-mix(in srgb, var(--fg-primary) var(--contrast-line), var(--bg-canvas));
+  --fg-muted: color-mix(in srgb, var(--fg-primary) var(--contrast-text), var(--bg-canvas));
+}
+.omni-workbench[data-contrast="more"] {
+  --border-strong: color-mix(in srgb, var(--fg-primary) 74%, var(--bg-canvas));
+}
+@media (min-width:960px) {
+  .omni-workspace-grid[data-dock="full"] { --left-pane-width: clamp(250px, 18vw, 304px); }
+  .omni-workspace-grid[data-dock="rail"] { --left-pane-width: 56px; }
+}
+
 /* Numeric precision for Token Microscope & Cost Ledger */
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* The inspector changes the usable width without resizing the window. */
+.omni-composer-toolbar {
+  container: composer / inline-size;
+}
+
+@container composer (max-width: 890px) {
+  .omni-composer-detail { display: none; }
+}
+
+@container composer (max-width: 740px) {
+  .omni-composer-action { display: none; }
+}
+
+@container composer (max-width: 570px) {
+  .omni-model-choice { max-width: 96px; }
+}
+
+/* Stronger text and edges follow the active palette, including live Omarchy changes. */
+[data-contrast="more"] {
+  --fg-muted: color-mix(in srgb, var(--fg-primary) 92%, var(--bg-canvas));
+  --border-subtle: color-mix(in srgb, var(--fg-primary) 48%, var(--bg-surface));
+  --border-strong: color-mix(in srgb, var(--fg-primary) 75%, var(--bg-surface));
+  --syn-comment: var(--fg-muted);
+}
+[data-contrast="more"] :focus-visible {
+  outline: 2px solid var(--fg-primary);
+  outline-offset: -2px;
 }
 
 /* Responsive Breakpoints (Windows, Laptop, Hyprland Split-Tiling, Mobile) */
@@ -155,6 +264,19 @@
     background-color: var(--bg-surface);
     border-color: var(--border-subtle);
   }
+}
+
+/* Reserve the control strip above overlays, including the panel that starts it. */
+.omni-workbench:has(> .omni-window-access) {
+  --window-access-height: 2rem;
+}
+
+.omni-window-access {
+  height: var(--window-access-height, 2rem);
+}
+
+.omni-workbench:has(> .omni-window-access) > [role="dialog"].fixed.inset-0 {
+  top: var(--window-access-height);
 }
 
 /* 4. Mobile Companion (< 600px): Single-handed thumb navigation & >= 44px touch targets */

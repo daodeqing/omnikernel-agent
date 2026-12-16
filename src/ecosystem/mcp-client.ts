@@ -1,10 +1,17 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
+import type { GeneCatalog } from '../genes/gene-catalog.js';
 import type { CoreExecutionContext } from '../harness/core-tools.js';
 import type { ToolRegistry } from '../harness/tool-registry.js';
 import type { SafetyGuard } from '../runtime/safety-guard.js';
 import type { OmniDatabase } from '../storage/database.js';
-import type { McpServerRecord, McpToolSummary, McpTransport, ToolJsonSchema } from '../types.js';
+import type {
+  McpServerRecord,
+  McpToolSummary,
+  McpTransport,
+  McpUiResource,
+  ToolJsonSchema,
+} from '../types.js';
 
 const MCP_SERVERS_KV_KEY = 'mcp:servers';
 const DEFAULT_RPC_TIMEOUT_MS = 20_000;
@@ -114,10 +121,20 @@ function formatToolCallOutput(result: Record<string, unknown>): string {
   return JSON.stringify(result);
 }
 
+function stripHtmlToPlainText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export class McpClientManager {
   private readonly db: OmniDatabase;
   private readonly toolRegistry: ToolRegistry;
   private readonly safetyGuard?: SafetyGuard;
+  private readonly geneCatalog?: GeneCatalog;
   private readonly connections = new Map<string, ActiveConnection>();
   private readonly runtimeMeta = new Map<
     string,
@@ -127,13 +144,25 @@ export class McpClientManager {
       lastError?: string;
       lastConnectedAt?: number;
       supportsElicitation?: boolean;
+      supportsUiResources?: boolean;
+      uiResources?: McpUiResource[];
     }
   >();
 
-  constructor(deps: { db: OmniDatabase; toolRegistry: ToolRegistry; safetyGuard?: SafetyGuard }) {
+  constructor(deps: {
+    db: OmniDatabase;
+    toolRegistry: ToolRegistry;
+    safetyGuard?: SafetyGuard;
+    geneCatalog?: GeneCatalog;
+  }) {
     this.db = deps.db;
     this.toolRegistry = deps.toolRegistry;
     this.safetyGuard = deps.safetyGuard;
+    this.geneCatalog = deps.geneCatalog;
+  }
+
+  isMcpAppsEnabled(): boolean {
+    return Boolean(this.geneCatalog?.isEnabled('mcp_apps'));
   }
 
   private loadPersistedConfigs(): McpServerRecord[] {
@@ -184,6 +213,8 @@ export class McpClientManager {
         ...(meta.lastError ? { lastError: meta.lastError } : {}),
         ...(meta.lastConnectedAt ? { lastConnectedAt: meta.lastConnectedAt } : {}),
         supportsElicitation: Boolean(meta.supportsElicitation),
+        supportsUiResources: Boolean(meta.supportsUiResources),
+        ...(meta.uiResources ? { uiResources: meta.uiResources } : {}),
       };
     });
   }
@@ -596,9 +627,12 @@ export class McpClientManager {
     this.connections.set(id, conn);
 
     try {
+      const mcpAppsActive = this.isMcpAppsEnabled();
       const initRes = await this.sendRpc(id, conn, 'initialize', {
         protocolVersion: '2024-11-05',
-        capabilities: {},
+        capabilities: mcpAppsActive
+          ? { extensions: { ui: { mimeTypes: ['text/html;profile=mcp-app', 'text/html'] } } }
+          : {},
         clientInfo: {
           name: 'omnikernel-agent',
           version: '1.0.0',
@@ -609,6 +643,13 @@ export class McpClientManager {
           ? (initRes.capabilities as Record<string, unknown>)
           : {};
       const supportsElicitation = Boolean(initCaps.elicitation);
+      const extCaps =
+        initCaps.extensions && typeof initCaps.extensions === 'object'
+          ? (initCaps.extensions as Record<string, unknown>)
+          : null;
+      const supportsUiResources = Boolean(
+        initCaps.resources || (extCaps && extCaps.ui) || initCaps.uiResources,
+      );
       await this.sendRpc(id, conn, 'notifications/initialized', {}, true).catch(() => ({}));
 
       const rawTools: Array<{
@@ -700,11 +741,18 @@ export class McpClientManager {
         );
       }
 
+      let uiResources: McpUiResource[] = [];
+      if (mcpAppsActive && supportsUiResources) {
+        uiResources = await this.fetchUiResourcesFromConn(id, conn).catch(() => []);
+      }
+
       this.runtimeMeta.set(id, {
         status: 'connected',
         tools: summaries,
         lastConnectedAt: Date.now(),
         supportsElicitation,
+        supportsUiResources: supportsUiResources || uiResources.length > 0,
+        uiResources,
       });
       return this.getServer(id)!;
     } catch (err) {
@@ -717,6 +765,117 @@ export class McpClientManager {
       });
       throw new Error(message);
     }
+  }
+
+  private async fetchUiResourcesFromConn(
+    serverId: string,
+    conn: ActiveConnection,
+  ): Promise<McpUiResource[]> {
+    const listed = await this.sendRpc(serverId, conn, 'resources/list', {});
+    const rawList = Array.isArray(listed.resources) ? listed.resources : [];
+    const out: McpUiResource[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const uri = typeof obj.uri === 'string' ? obj.uri.trim() : '';
+      // Strictly allow ui:// resources only (never file://, http://, javascript:, etc.)
+      if (!uri.startsWith('ui://')) continue;
+      out.push({
+        serverId,
+        uri,
+        name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : uri,
+        ...(typeof obj.description === 'string' ? { description: obj.description } : {}),
+        mimeType:
+          typeof obj.mimeType === 'string' && obj.mimeType.trim()
+            ? obj.mimeType.trim()
+            : 'text/html;profile=mcp-app',
+        readOnly: true,
+        ...(typeof obj.textFallback === 'string' ? { textFallback: obj.textFallback } : {}),
+      });
+    }
+    return out;
+  }
+
+  listAllUiResources(): McpUiResource[] {
+    if (!this.isMcpAppsEnabled()) return [];
+    const out: McpUiResource[] = [];
+    for (const meta of this.runtimeMeta.values()) {
+      if (meta.status === 'connected' && Array.isArray(meta.uiResources)) {
+        out.push(...meta.uiResources);
+      }
+    }
+    return out;
+  }
+
+  async discoverUiResources(serverId: string): Promise<McpUiResource[]> {
+    if (!this.isMcpAppsEnabled()) {
+      throw new Error('Capability disabled: mcp_apps');
+    }
+    const conn = this.connections.get(serverId);
+    if (!conn) {
+      throw new Error(`MCP server "${serverId}" is not connected`);
+    }
+    const latest = this.loadPersistedConfigs().find((s) => s.id === serverId);
+    if (!latest) {
+      throw new Error(`MCP server "${serverId}" configuration not found`);
+    }
+    if (latest.trustedConfigHash && latest.configHash && latest.trustedConfigHash !== latest.configHash) {
+      throw new Error(`MCP server "${serverId}" config drifted from trusted hash`);
+    }
+    const resources = await this.fetchUiResourcesFromConn(serverId, conn);
+    const meta = this.runtimeMeta.get(serverId);
+    if (meta) {
+      meta.uiResources = resources;
+      meta.supportsUiResources = resources.length > 0 || meta.supportsUiResources;
+    }
+    return resources;
+  }
+
+  async readUiResource(
+    serverId: string,
+    uri: string,
+  ): Promise<{ uri: string; mimeType: string; html: string; textFallback: string }> {
+    if (!this.isMcpAppsEnabled()) {
+      throw new Error('Capability disabled: mcp_apps');
+    }
+    const cleanUri = (uri || '').trim();
+    if (!cleanUri.startsWith('ui://')) {
+      throw new Error('Forbidden resource scheme: only ui:// MCP App resources are allowed');
+    }
+    const conn = this.connections.get(serverId);
+    if (!conn) {
+      throw new Error(`MCP server "${serverId}" is not connected`);
+    }
+    const latest = this.loadPersistedConfigs().find((s) => s.id === serverId);
+    if (!latest) {
+      throw new Error(`MCP server "${serverId}" configuration not found`);
+    }
+    if (latest.trustedConfigHash && latest.configHash && latest.trustedConfigHash !== latest.configHash) {
+      throw new Error(`MCP server "${serverId}" config drifted from trusted hash`);
+    }
+
+    const res = await this.sendRpc(serverId, conn, 'resources/read', { uri: cleanUri });
+    const contents = Array.isArray(res.contents) ? res.contents : [];
+    const first = (contents[0] && typeof contents[0] === 'object'
+      ? contents[0]
+      : res) as Record<string, unknown>;
+    const html = typeof first.text === 'string' ? first.text : '';
+    const mimeType =
+      typeof first.mimeType === 'string' && first.mimeType.trim()
+        ? first.mimeType.trim()
+        : 'text/html;profile=mcp-app';
+    const metaObj =
+      first._meta && typeof first._meta === 'object'
+        ? (first._meta as Record<string, unknown>)
+        : null;
+    const explicitFallback =
+      typeof metaObj?.textFallback === 'string'
+        ? metaObj.textFallback
+        : typeof first.textFallback === 'string'
+          ? first.textFallback
+          : '';
+    const textFallback = explicitFallback.trim() || stripHtmlToPlainText(html) || cleanUri;
+    return { uri: cleanUri, mimeType, html, textFallback };
   }
 
   async callTool(

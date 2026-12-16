@@ -1,3 +1,4 @@
+import { chatEfforts, isEffort } from '../../../src/conversation-preferences';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppLocale,
@@ -28,7 +29,7 @@ import type {
   StreamEvent,
   UiMode,
 } from '../../../src/types';
-import { api, ApiAuthError, getAuthToken } from '../lib/api';
+import { api, ApiAuthError, getAuthToken, type SideAnswer } from '../lib/api';
 import {
   getCachedBootstrap,
   getCachedDraft,
@@ -58,7 +59,14 @@ export interface LiveStreamState {
   tools: LiveToolItem[];
 }
 
-export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan' | 'sources';
+export type InspectorTab = 'files' | 'canvas' | 'diff' | 'plan' | 'sources' | 'terminal';
+export interface SideQuestion {
+  sessionId: string;
+  question: string;
+  answer?: SideAnswer;
+  error?: string;
+}
+
 export type SourcesSubTab = 'citations' | 'research' | 'memories' | 'skills';
 
 export function computeAncestryChain(
@@ -85,6 +93,7 @@ export function computeAncestryChain(
 }
 
 export interface UseSessionStreamOptions {
+  pendingRetryId?: string;
   activeSessionId: string;
   activeSession?: SessionInboxItem;
   activeSpaceId: string;
@@ -100,6 +109,11 @@ export interface UseSessionStreamOptions {
   onApplyBootstrap: (boot: BootstrapPayload) => void;
   onRefreshBootstrap: () => Promise<void>;
   onAutoOpenInspector: (tab?: InspectorTab) => void;
+  onOpenUtility: (name: string) => void;
+  onOpenSettings: (tab: 'providers' | 'routing' | 'conversation' | 'safety' | 'desktop') => void;
+  onTaskEvent: (event: StreamEvent) => void;
+  onSavedSettings: (value: AppSettings) => void;
+  onSavedHonesty: (enabled: boolean) => void;
   onOpenArena: () => void;
   onOpenHandoff: () => void;
   onOpenAutomationTab?: (tab: 'schedules' | 'swarm') => void;
@@ -157,6 +171,30 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   >({});
   const [wsState, setWsState] = useState<WsConnectionState>('disconnected');
   const [composerText, setComposerText] = useState('');
+  const [commandNotice, setCommandNotice] = useState('');
+  const savingEffort = useRef(false);
+  useEffect(() => { setCommandNotice(''); }, [activeSessionId]);
+  useEffect(() => {
+    if (!commandNotice) return;
+    const timer = window.setTimeout(() => setCommandNotice(''), 6000);
+    return () => window.clearTimeout(timer);
+  }, [commandNotice]);
+  const [sideQuestion, setSideQuestion] = useState<SideQuestion | null>(null);
+  const [skillError, setSkillError] = useState('');
+  const latestText = useRef(composerText);
+  latestText.current = composerText;
+  const sideRequest = useRef<AbortController | null>(null);
+  const draftSession = useRef('');
+  const dismissSideQuestion = useCallback(() => {
+    sideRequest.current?.abort();
+    sideRequest.current = null;
+    setSideQuestion(null);
+  }, []);
+  useEffect(() => {
+    dismissSideQuestion();
+    setSkillError('');
+    return () => sideRequest.current?.abort();
+  }, [activeSessionId, dismissSideQuestion]);
   const [composerAttachments, setComposerAttachments] = useState<AttachmentInput[]>([]);
   const [automationRefreshSignal, setAutomationRefreshSignal] = useState(0);
   const [filesRefreshSignal, setFilesRefreshSignal] = useState(0);
@@ -193,7 +231,25 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     thinking: '',
     tools: [],
   };
-  const isRunning = sessionLive.running || activeSession?.status === 'running';
+  const isRunning = sessionLive.running || activeSession?.status === 'running' || Boolean(opts.pendingRetryId);
+
+  // Another client may have started this turn. Show the current prompt and
+  // completed calls while paused, without resetting drafts or moving the inspector.
+  useEffect(() => {
+    if (!activeSessionId || !opts.pendingRetryId || !bootstrapReady) return;
+    let cancelled = false;
+    void api.getSessionTree(activeSessionId).then((tree) => {
+      if (cancelled || activeSessionRef.current !== activeSessionId) return;
+      setNodes(tree.nodes);
+      setActiveLeafId(tree.activeLeafId);
+      setSessionCitations(tree.citations ?? []);
+    }).catch((err) => {
+      if (!cancelled && !(err instanceof ApiAuthError)) {
+        callbacksRef.current.onSetError(err instanceof Error ? err.message : String(err));
+      }
+    });
+    return () => { cancelled = true; };
+  }, [activeSessionId, opts.pendingRetryId, bootstrapReady]);
 
   const sessionTokens = useMemo(() => {
     let promptTokens = 0;
@@ -350,8 +406,9 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         setActiveLeafId(cachedTree.activeLeafId);
         setCheckpoints(cachedTree.checkpoints);
       }
-      if (activeSessionRef.current === sessionId) {
-        setComposerText(cachedDraft);
+      if (activeSessionRef.current === sessionId && draftSession.current !== sessionId) {
+        draftSession.current = sessionId;
+        setComposerText(/^\s*\/btw(?:\s|$)/i.test(cachedDraft) ? '' : cachedDraft);
       }
 
       try {
@@ -409,6 +466,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   // Mount WebSocket + initial cache + bootstrap sync
   useEffect(() => {
     const token = getAuthToken();
+    let disposed = false;
     const ws = new OmniWsClient();
     wsRef.current = ws;
 
@@ -420,6 +478,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     });
 
     const unsubEvents = ws.onEvent((event: StreamEvent) => {
+      callbacksRef.current.onTaskEvent(event);
       const sid = event.sessionId;
       const payload = event.payload ?? {};
 
@@ -525,7 +584,10 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         const apr = (payload.approval ?? payload) as ApprovalRecord;
         if (apr?.id) {
           callbacksRef.current.onSetApprovals((prev) => prev.map((x) => (x.id === apr.id ? apr : x)));
-          void callbacksRef.current.onRefreshBootstrap();
+          // The next request may already be pending. The run or the deciding
+          // window will refresh the inbox without racing a second HTTP snapshot.
+          callbacksRef.current.onSetSessions((prev) => prev.map((s) => s.id === apr.session_id
+            ? { ...s, pending_approvals: Math.max(0, (s.pending_approvals ?? 0) - 1) } : s));
         }
         return;
       }
@@ -702,6 +764,11 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         return;
       }
 
+      if (event.type === 'live_pilot.updated' || event.type === 'live_pilot.emergency_stopped') {
+        window.dispatchEvent(new Event('omni:desktop-changed'));
+        return;
+      }
+
       if (event.type === 'document.updated' || event.type === 'citation.created') {
         void refreshDocuments();
         return;
@@ -774,7 +841,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
 
     void (async () => {
       const cached = await getCachedBootstrap();
-      if (cached) {
+      if (disposed) return;
+      if (cached && !callbacksRef.current.bootstrapReady) {
         callbacksRef.current.onApplyBootstrap(cached);
       }
       if (!token) {
@@ -785,6 +853,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     })();
 
     return () => {
+      disposed = true;
       unsubState();
       unsubEvents();
       ws.disconnect();
@@ -792,7 +861,24 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   }, [loadSessionDetails, refreshGitDiff, refreshDocuments, refreshWave3Data, refreshInboxReviews]);
 
   useEffect(() => {
+    setMemoryDisabledForTurn(false);
     if (!activeSessionId) return;
+    if (draftSession.current !== activeSessionId) {
+      setComposerText('');
+      setComposerAttachments([]);
+      setNodes([]);
+      setActiveLeafId(null);
+      setCheckpoints([]);
+      setQueuedItems([]);
+      setPlans([]);
+      setArtifacts([]);
+      setActiveArtifactId(null);
+      setActiveCitation(null);
+      setSessionCitations([]);
+      setLatestReview(null);
+      setLastRetryPayload(null);
+      setGitDiff(null);
+    }
     void loadSessionDetails(activeSessionId);
     if (getAuthToken()) {
       wsRef.current?.connect(activeSessionId);
@@ -813,8 +899,11 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
 
   const handleComposerChange = useCallback(
     (val: string) => {
+      draftSession.current = activeSessionId;
+      setSkillError('');
+      setCommandNotice('');
       setComposerText(val);
-      void setCachedDraft(activeSessionId, val);
+      void setCachedDraft(activeSessionId, /^\s*\/btw(?:\s|$)/i.test(val) ? '' : val);
     },
     [activeSessionId],
   );
@@ -828,12 +917,13 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           nodeId,
           `branch-${Date.now().toString(36).slice(-4)}`,
         );
+        dismissSideQuestion();
         await loadSessionDetails(activeSessionId);
       } catch (err) {
         onSetError(err instanceof Error ? err.message : String(err));
       }
     },
-    [activeSessionId, loadSessionDetails, onSetError],
+    [activeSessionId, loadSessionDetails, onSetError, dismissSideQuestion],
   );
 
   const handleForkLatest = useCallback(() => {
@@ -846,6 +936,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const handleSelectLeaf = useCallback(
     async (leafId: string) => {
       if (!activeSessionId) return;
+      dismissSideQuestion();
       setActiveLeafId(leafId);
       try {
         await api.selectLeaf(activeSessionId, leafId);
@@ -854,7 +945,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         onSetError(err instanceof Error ? err.message : String(err));
       }
     },
-    [activeSessionId, loadSessionDetails, onSetError],
+    [activeSessionId, loadSessionDetails, onSetError, dismissSideQuestion],
   );
 
   const handlePruneNode = useCallback(
@@ -928,7 +1019,84 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   const handleSend = useCallback(
     async (mode: SendMode, explicitText?: string) => {
       const rawContent = (explicitText ?? composerText).trim();
-      let outgoingAttachments = !explicitText && mode === 'normal' ? [...composerAttachments] : [];
+      // Desktop actions must never reach a provider, the budget or a busy session's queue.
+      const action = /^\/(settings|model|permissions|effort|desktop|computer|skills|browser|temporary|keybindings)(?:\s+([\s\S]+))?$/i.exec(rawContent);
+      if (action) {
+        const en = localeRef.current === 'en';
+        const command = action[1].toLowerCase();
+        const level = action[2]?.trim().toLowerCase();
+        if (!level && ['computer', 'browser', 'skills', 'temporary', 'keybindings'].includes(command)) {
+          callbacksRef.current.onOpenUtility(command);
+        } else if (!level) {
+          const tab = command === 'desktop' ? 'desktop' : command === 'permissions' ? 'safety' : command === 'model' ? 'routing'
+            : command === 'effort' ? 'conversation' : 'providers';
+          callbacksRef.current.onOpenSettings(tab);
+        } else if (command !== 'effort') {
+          setCommandNotice(en ? 'Use /' + command + ' without arguments.' : '请直接输入 /' + command + '，无需参数。');
+          return;
+      } else if (isEffort(level)) {
+        if (level !== 'default' && !chatEfforts(callbacksRef.current.settings, activeSession?.model_id).includes(level)) {
+            setCommandNotice(en ? 'Select a compatible reasoning model first.' : '当前模型不支持此设置，请先选择兼容的推理模型。');
+            return;
+          }
+          if (savingEffort.current) return;
+          savingEffort.current = true;
+          try {
+          const saved = await api.updateSession(activeSessionId, { reasoning_effort: level });
+          callbacksRef.current.onSetSessions((prev) => prev.map((s) => s.id === saved.id ? { ...s, reasoning_effort: saved.reasoning_effort } : s));
+            if (activeSessionRef.current !== activeSessionId) return;
+            const label = { default: '模型默认', none: '关闭推理', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' }[level];
+            setCommandNotice(en ? 'Reasoning effort for compatible models · ' + level : '兼容模型的推理强度已设为' + label);
+          } catch (err) {
+            if (activeSessionRef.current === activeSessionId) setCommandNotice(err instanceof Error ? err.message : String(err));
+            return;
+          } finally {
+            savingEffort.current = false;
+          }
+        } else {
+          setCommandNotice(en ? 'Use /effort none, minimal, low, medium, high, xhigh, max or default.' : '可用参数为 /effort none、minimal、low、medium、high、xhigh、max 或 default。');
+          return;
+        }
+        if (!explicitText && latestText.current === composerText) {
+          setComposerText('');
+          void setCachedDraft(activeSessionId, '');
+        }
+        return;
+      }
+      // Route before @file expansion, normal draft handling and the steering queue.
+      if (activeSessionId && /^\/btw(?:\s|$)/i.test(rawContent)) {
+        if (sideRequest.current) return;
+        const question = rawContent.slice(4).trim();
+        const en = localeRef.current === 'en';
+        if (!question || question.length > 4000) {
+          setSideQuestion({ sessionId: activeSessionId, question: '', error: en ? 'Enter a question of 1–4000 characters.' : '请在 /btw 后输入 1–4000 字的问题。' });
+          return;
+        }
+        const controller = new AbortController();
+        sideRequest.current = controller;
+        const current = { sessionId: activeSessionId, question };
+        setSideQuestion(current);
+        if (!explicitText) setComposerText('');
+        try {
+          const result = await api.askSideQuestion(activeSessionId, rawContent, localeRef.current, controller.signal);
+          if (controller.signal.aborted || activeSessionRef.current !== activeSessionId) return;
+          setSideQuestion({ ...current, answer: result.sideAnswer });
+          callbacksRef.current.onSetBudget(result.budget);
+        } catch (err) {
+          if (!controller.signal.aborted && activeSessionRef.current === activeSessionId) {
+            setSideQuestion({ ...current, error: err instanceof Error ? err.message : String(err) });
+          }
+        } finally {
+          if (sideRequest.current === controller) sideRequest.current = null;
+        }
+        return;
+      }
+      const isSkill = /^\/skill:/i.test(rawContent);
+      if (isSkill && isRunning) {
+        setSkillError(localeRef.current === 'en' ? 'Wait for this turn to finish before invoking a skill.' : '请在本轮结束后调用技能，输入已保留。');
+        return;
+      }
+      const outgoingAttachments = !explicitText ? [...composerAttachments] : [];
       if (rawContent && activeSessionId) {
         const mentionMatches = Array.from(rawContent.matchAll(/(?:^|\s)@([a-zA-Z0-9_./-]{2,})/g))
           .map((m) => m[1])
@@ -966,10 +1134,11 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       const content = rawContent || (outgoingAttachments.length > 0 ? fallbackAttachPrompt : '');
       if (!content || !activeSessionId) return;
 
-      if (!explicitText) {
+      // Keep a skill draft and its attachments until the daemon has checked trust.
+      if (!explicitText && !isSkill) {
         setComposerText('');
         void setCachedDraft(activeSessionId, '');
-        if (mode === 'normal' && composerAttachments.length > 0) {
+        if (composerAttachments.length > 0) {
           setComposerAttachments([]);
         }
       }
@@ -1024,8 +1193,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
             sessionId: activeSessionId,
             spaceId: activeSpaceId,
             goal,
-            maxConcurrency: 2,
-            maxTurnsPerAgent: 6,
+            maxConcurrency: callbacksRef.current.settings.conversation?.swarmConcurrency,
+            maxTurnsPerAgent: callbacksRef.current.settings.conversation?.swarmTurns,
           });
           setAutomationRefreshSignal((n) => n + 1);
           await refreshInboxReviews(activeSpaceId);
@@ -1047,22 +1216,45 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           content,
           mode,
           modelOverride: activeSession?.model_id || undefined,
-          piiRedaction: settings.piiRedaction,
+          memoryDisabled: memoryDisabledForTurn,
           locale: localeRef.current,
           attachments: lightweightAttachments.length > 0 ? lightweightAttachments : undefined,
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
         });
+        if (res.command === 'honest' && typeof res.strictHonesty === 'boolean' && activeSessionRef.current === activeSessionId) {
+          callbacksRef.current.onSavedHonesty(res.strictHonesty);
+        }
+        if (res.accepted && !res.command && activeSessionRef.current === activeSessionId) setMemoryDisabledForTurn(false);
+        if (isSkill && !explicitText && activeSessionRef.current === activeSessionId && latestText.current === composerText) {
+          if (!res.accepted) {
+            setSkillError(res.error ?? 'Skill unavailable');
+            return;
+          }
+          setSkillError('');
+          setComposerText('');
+          void setCachedDraft(activeSessionId, '');
+          setComposerAttachments((current) => current.filter((a) => !composerAttachments.includes(a)));
+        }
         if (!res.accepted && res.error) {
           setLastRetryPayload({ kind: 'chat', text: content });
           onSetError(res.error);
         }
         if (res.command === 'fork' || res.command === 'clear') {
+          dismissSideQuestion();
           await onRefreshBootstrap();
         }
         if (mode === 'normal') {
           await loadSessionDetails(activeSessionId);
         }
       } catch (err) {
+        if (isSkill && !explicitText) {
+          if (activeSessionRef.current === activeSessionId && latestText.current === composerText) {
+            const detail = err instanceof Error ? err.message : String(err);
+            setSkillError(localeRef.current === 'en' ? detail : '技能未加载，已保留输入。' + detail);
+            void refreshWave3Data(activeSessionId, activeSpaceId);
+          }
+          return;
+        }
         setLastRetryPayload({ kind: 'chat', text: content });
         onSetError(err instanceof Error ? err.message : String(err));
       }
@@ -1070,11 +1262,13 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     [
       composerText,
       composerAttachments,
+      dismissSideQuestion,
+      isRunning,
       activeSessionId,
       activeSpaceId,
       activeSession?.model_id,
       activeSession?.title,
-      settings.piiRedaction,
+      memoryDisabledForTurn,
       loadSessionDetails,
       refreshWave3Data,
       refreshInboxReviews,
@@ -1329,9 +1523,9 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
   );
 
   const handleTrustSkill = useCallback(
-    async (skillKey: string) => {
+    async (skillKey: string, expectedHash: string) => {
       try {
-        await api.trustSkill(skillKey, { spaceId: activeSpaceId, sessionId: activeSessionId });
+        await api.trustSkill(skillKey, { spaceId: activeSpaceId, sessionId: activeSessionId, expectedHash });
         await refreshWave3Data(activeSessionId, activeSpaceId);
       } catch (err) {
         onSetError(err instanceof Error ? err.message : String(err));
@@ -1400,6 +1594,10 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
     arenaLiveCandidates,
     setArenaLiveCandidates,
     composerText,
+    commandNotice,
+    skillError,
+    sideQuestion: sideQuestion?.sessionId === activeSessionId ? sideQuestion : null,
+    dismissSideQuestion,
     composerAttachments,
     setComposerAttachments,
     automationRefreshSignal,

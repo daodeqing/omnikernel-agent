@@ -17,9 +17,30 @@ import {
   X,
 } from 'lucide-react';
 import type { InboxReviewItem, MessageRecord, SessionInboxItem, SpaceRecord } from '../../../src/types';
+import { api } from '../lib/api';
+import { Archive, Folder, FolderPlus, Pin, PinOff, Settings, SquarePen, MessageCircleDashed } from 'lucide-react';
+import { useKeyPasteGuard } from '../hooks/useKeyPasteGuard';
 import { localizeDefaultName, useI18n, type AppLocale } from '../lib/i18n';
 
+export interface ProjectNavigation {
+  spaces: SpaceRecord[];
+  newProject: () => void;
+  saveInstructions: (spaceId: string, value: string) => Promise<boolean>;
+  blockKeyPaste?: boolean;
+  newChat: (spaceId: string) => void;
+  newIndependent: () => void;
+  temporary: () => void;
+  selectProject: (spaceId: string) => void;
+  changeChat: (id: string, patch: { pinned?: boolean; archived?: boolean }) => void;
+  settings: () => void;
+  name?: string;
+  previews?: boolean;
+  searchSignal: number;
+}
+
 export interface InboxTreeSidebarProps {
+  projects: ProjectNavigation;
+  newChatShortcut: string;
   activeSpace?: SpaceRecord;
   sessions: SessionInboxItem[];
   activeSessionId: string;
@@ -90,7 +111,7 @@ function formatTreeNodeLabel(node: MessageRecord, locale: AppLocale, planPrefix:
     .replace(/\s+/g, ' ')
     .trim();
   if (clean) return clean.slice(0, 64);
-  if (node.branch_label) {
+  if (node.branch_label && !node.branch_label.startsWith('skill:')) {
     return node.branch_label;
   }
   return locale === 'en' ? 'Message' : '消息';
@@ -160,7 +181,7 @@ function buildFlattenedTree(
       badgeText: node.role === 'user' ? (locale === 'en' ? 'You' : '我') : node.role === 'plan' ? planPrefix : undefined,
       depth,
       hasChildren: children.length > 0,
-      isBranchStart: siblingCount > 1 || Boolean(node.branch_label),
+      isBranchStart: siblingCount > 1 || Boolean(node.branch_label && !node.branch_label.startsWith('skill:')),
     });
     for (const child of children) {
       visit(child, children.length > 1 ? depth + 1 : depth, children.length);
@@ -189,8 +210,9 @@ function statusDotClass(status: SessionInboxItem['status']): string {
 }
 
 export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
+  projects, newChatShortcut,
   activeSpace,
-  sessions,
+  sessions: allChats,
   activeSessionId,
   nodes,
   activeLeafId,
@@ -210,11 +232,16 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   onExpandRail,
 }) => {
   const { locale, t } = useI18n();
+  const en = locale === 'en';
+  const paste = useKeyPasteGuard(!!projects.blockKeyPaste);
+  const sessions = useMemo(() => allChats.filter(chat => !chat.archived_at), [allChats]);
   const [inboxOpen, setInboxOpen] = useState(true);
   const [inboxMode, setInboxMode] = useState<'all' | 'reviews'>('all');
   const [treeOpen, setTreeOpen] = useState(true);
+  const [instructions, setInstructions] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
+  const [memoryError, setMemoryError] = useState('');
   const [savingMemory, setSavingMemory] = useState(false);
   const [sessionFilter, setSessionFilter] = useState('');
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -241,15 +268,50 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   );
   const memoryText = memoryDraft ?? activeSpace?.memory_bank_md ?? '';
 
-  const filteredSessions = useMemo(() => {
-    const q = sessionFilter.trim().toLowerCase();
-    if (!q) return sessions;
-    return sessions.filter((s) => {
-      const displayTitle = localizeDefaultName(s.title, locale).toLowerCase();
-      const preview = localizePreview(s.last_message_preview, locale, t.sidebar.branchLabelPlan);
-      return displayTitle.includes(q) || Boolean(preview && preview.toLowerCase().includes(q));
+  const [closed, setClosed] = useState<Record<string, boolean>>({});
+  const [matches, setMatches] = useState<string[]>([]);
+  const [searchError, setSearchError] = useState(false);
+  const searchRef = React.useRef<HTMLInputElement>(null);
+  React.useEffect(() => {
+    setMemoryDraft(null);
+    setMemoryError('');
+    setInstructions(null);
+    setMemoryOpen(false);
+    if (activeSpace) setClosed(map => ({ ...map, [activeSpace.id]: false }));
+  }, [activeSpace?.id]);
+  React.useEffect(() => {
+    if (!projects.searchSignal || compactRail) return;
+    setInboxOpen(true);
+    setInboxMode('all');
+    const frame = requestAnimationFrame(() => {
+      if (searchRef.current?.offsetWidth) { searchRef.current.focus(); searchRef.current.select(); }
     });
-  }, [sessions, sessionFilter, locale, t.sidebar.branchLabelPlan]);
+    return () => cancelAnimationFrame(frame);
+  }, [projects.searchSignal, compactRail]);
+  React.useEffect(() => {
+    const term = sessionFilter.trim();
+    setMatches([]);
+    setSearchError(false);
+    if (!term) return;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      void api.searchChats(term).then(response => { if (live) setMatches(response.ids); })
+        .catch(() => { if (live) setSearchError(true); });
+    }, 180);
+    return () => { live = false; clearTimeout(timer); };
+  }, [sessionFilter]);
+  const groups = useMemo(() => {
+    const query = sessionFilter.trim().toLowerCase();
+    const found = new Set(matches);
+    return projects.spaces.map(space => {
+      const items = sessions.filter(chat => chat.space_id === space.id &&
+        (!query || found.has(chat.id) || localizeDefaultName(chat.title, locale).toLowerCase().includes(query) ||
+          space.name.toLowerCase().includes(query) || chat.last_message_preview?.toLowerCase().includes(query)))
+        .sort((a,b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0));
+      return { space, items };
+    }).filter(group => !query || group.items.length > 0)
+      .sort((a,b) => Number(b.space.id === activeSpace?.id) - Number(a.space.id === activeSpace?.id));
+  }, [projects.spaces, activeSpace?.id, sessions, sessionFilter, matches, locale]);
 
   const commitRename = async () => {
     if (!editingSessionId || !onRenameSession) {
@@ -267,8 +329,11 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
     if (!activeSpace) return;
     setSavingMemory(true);
     try {
+      setMemoryError('');
       await onSaveMemoryBank(activeSpace.id, memoryText);
       setMemoryDraft(null);
+    } catch (err) {
+      setMemoryError((err as Error).message);
     } finally {
       setSavingMemory(false);
     }
@@ -296,6 +361,8 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           <Command className="w-4 h-4" strokeWidth={1.5} />
         </button>
         <div className="w-6 border-t border-[var(--border-subtle)] my-0.5" />
+        <button type="button" className="rail-project" onClick={projects.newProject} title={en ? 'New project' : '新建项目'}
+          aria-label={en ? 'New project' : '新建项目'}><FolderPlus size={17}/></button>
         <div className="flex-1 w-full overflow-y-auto flex flex-col items-center gap-1.5 px-1">
           {sessions.map((s) => {
             const displayTitle = localizeDefaultName(s.title, locale);
@@ -340,25 +407,26 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   }
 
   return (
-    <aside className="h-full flex flex-col min-w-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] text-[var(--fg-primary)] overflow-hidden">
-      {/* Top actions */}
-      <div className="px-2.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={onCreateSession}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-md)] text-xs font-medium bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--fg-primary)] hover:border-[var(--accent)]/50 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-          <span>{t.sidebar.newChat}</span>
-        </button>
-        <button
-          type="button"
-          onClick={onOpenCommandPalette}
-          title={t.topbar.commandPalette}
-          aria-label={t.topbar.commandPalette}
-          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-[var(--radius-md)] text-[11px] omni-mono border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
-        >
-          <span>Ctrl+K</span>
+    <aside className="chat-sidebar h-full flex flex-col min-w-0 overflow-hidden">
+      <div className="sidebar-actions">
+        <div>
+          <button type="button" className="grow" onClick={onCreateSession} data-testid="new-chat" title={newChatShortcut || undefined}>
+            <SquarePen size={17}/>{en ? 'New Chat' : '新聊天'}
+          </button>
+          <button type="button" onClick={onOpenCommandPalette} title={t.topbar.commandPalette + ' (Ctrl+K)'} aria-label={t.topbar.commandPalette}>
+            <Command size={16}/>
+          </button>
+        </div>
+        <div>
+          <button type="button" className="grow" onClick={projects.newIndependent} data-testid="independent-chat">
+            <MessageCircleDashed size={17}/>{en ? 'New standalone chat' : '新建独立聊天'}
+          </button>
+          <button type="button" onClick={projects.temporary} title={en ? 'Temporary chat' : '临时聊天'}>
+            <CalendarClock size={16}/>
+          </button>
+        </div>
+        <button type="button" data-testid="new-project" onClick={projects.newProject}>
+          <FolderPlus size={17}/>{en ? 'New project' : '新建项目'}
         </button>
       </div>
 
@@ -427,6 +495,8 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                       <span className="inline-flex items-center gap-1 font-medium text-[var(--fg-primary)] truncate">
                         {item.kind === 'swarm_patch' ? (
                           <Layers className="w-3 h-3 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+                        ) : item.kind === 'im_draft' ? (
+                          <FileText className="w-3 h-3 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
                         ) : (
                           <CalendarClock className="w-3 h-3 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
                         )}
@@ -466,13 +536,13 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           )}
           {inboxOpen && inboxMode === 'all' && (
             <div className="mt-1.5 space-y-0.5">
-              {sessions.length > 1 && (
+              {
                 <div className="relative mb-2">
                   <Search
                     className="w-3 h-3 text-[var(--fg-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
                     strokeWidth={1.5}
                   />
-                  <input
+                  <input ref={searchRef} maxLength={200}
                     type="text"
                     value={sessionFilter}
                     onChange={(e) => setSessionFilter(e.target.value)}
@@ -491,14 +561,36 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                     </button>
                   )}
                 </div>
-              )}
-
-              {filteredSessions.length === 0 ? (
-                <div className="px-2 py-3 text-[11px] text-[var(--fg-muted)] text-center">
-                  {t.sidebar.noMatches}
+                }
+                {searchError && <small role="alert">{en ? 'Message search unavailable' : '暂时只能搜索标题和预览'}</small>}
+                <div className="project-heading">
+                  <span>{en ? 'Projects' : '项目'}</span>
+                  <button type="button" onClick={projects.newProject} title={en ? 'New project' : '新建项目'}>
+                    <Plus size={16} />
+                  </button>
                 </div>
-              ) : (
-                filteredSessions.map((s) => {
+                {!groups.length && <small>{t.sidebar.noMatches}</small>}
+                {groups.map(({ space, items }) => (
+                  <section key={space.id} data-project-id={space.id} className="project-group">
+                    <div className="project-line">
+                      <button type="button" aria-expanded={!closed[space.id]} disabled={Boolean(sessionFilter)}
+                        aria-label={(en ? 'Toggle ' : '展开或折叠 ') + space.name}
+                        onClick={() => setClosed(map => ({ ...map, [space.id]: !map[space.id] }))}>
+                        {closed[space.id] ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                      </button>
+                      <button type="button" title={space.workspace_path} onClick={() => {
+                        setClosed(map => ({ ...map, [space.id]: false }));
+                        projects.selectProject(space.id);
+                      }}>
+                        {space.id.startsWith('loose-') ? <MessageCircleDashed size={16}/> : <Folder size={16} />}
+                          <span>{space.id.startsWith('loose-') ? (en ? 'Chats · ' : '项目外 · ') : ''}{localizeDefaultName(space.name, locale)}</span>
+                      </button>
+                      <button type="button" data-new-in-project={space.id} title={en ? 'New chat in this project' : '在此项目中新建聊天'}
+                        onClick={() => { setClosed(map => ({ ...map, [space.id]: false })); setSessionFilter(''); projects.newChat(space.id); }}>
+                        <Plus size={14}/><span>{t.sidebar.newChat}</span>
+                      </button>
+                    </div>
+                    {(!closed[space.id] || sessionFilter) && items.map((s) => {
                   const active = s.id === activeSessionId;
                   const isEditing = editingSessionId === s.id;
                   const displayTitle = localizeDefaultName(s.title, locale);
@@ -510,8 +602,8 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
 
                   return (
                     <div
-                      key={s.id}
-                      className={`group rounded-[var(--radius-md)] transition-colors ${
+                      key={s.id} data-chat-id={s.id} aria-current={active || undefined}
+                      className={`chat-entry group rounded-[var(--radius-md)] transition-colors ${
                         active ? 'bg-[var(--bg-elevated)]' : 'hover:bg-[var(--bg-hover)]'
                       }`}
                     >
@@ -561,6 +653,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                           >
                             <div className="flex items-center justify-between gap-1.5">
                               <div className="flex items-center gap-2 min-w-0">
+                                {s.pinned_at && <Pin size={12} />}
                                 <span
                                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass(s.status)}`}
                                 />
@@ -585,7 +678,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                                 </span>
                               </div>
                             </div>
-                            {cleanPreview && (
+                            {projects.previews !== false && cleanPreview && (
                               <div
                                 data-testid="session-preview"
                                 className="mt-0.5 text-[11px] text-[var(--fg-muted)] truncate pl-3.5"
@@ -596,7 +689,17 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                           </button>
 
                           {(onRenameSession || onDeleteSession) && (
-                            <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                            <div className="chat-actions opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                              <button type="button" data-testid="pin-chat" aria-pressed={Boolean(s.pinned_at)}
+                                title={s.pinned_at ? (en ? 'Unpin' : '取消置顶') : (en ? 'Pin chat' : '置顶聊天')}
+                                onClick={() => projects.changeChat(s.id, { pinned: !s.pinned_at })}>
+                                {s.pinned_at ? <PinOff size={13}/> : <Pin size={13}/>}
+                              </button>
+                              <button type="button" data-testid="archive-chat" title={en ? 'Archive' : '归档'}
+                                disabled={s.status === 'running' || s.status === 'awaiting_approval' || Boolean(s.pending_approvals)}
+                                onClick={() => projects.changeChat(s.id, { archived: true })}>
+                                <Archive size={13}/>
+                              </button>
                               {onRenameSession && (
                                 <button
                                   type="button"
@@ -632,8 +735,9 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                       )}
                     </div>
                   );
-                })
-              )}
+                    })}
+                  </section>
+                ))}
             </div>
           )}
         </section>
@@ -700,7 +804,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                           </span>
                         )}
                         <span className="truncate">{label}</span>
-                        {isBranchStart && node.branch_label && (
+                        {isBranchStart && node.branch_label && !node.branch_label.startsWith('skill:') && (
                           <span className="px-1 py-0.2 rounded-[4px] text-[10px] bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[var(--status-info)] shrink-0">
                             {node.branch_label}
                           </span>
@@ -754,10 +858,25 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           </button>
           {memoryOpen && (
             <div className="mt-2 space-y-2 px-0.5">
+              {memoryError && <small role="alert">{memoryError}</small>}
+            {paste.notice && <small role="alert">{paste.notice}</small>}
+            <label className="block text-xs">{en ? 'Project instructions' : '项目指令'}
+                <textarea rows={3} maxLength={1500} value={instructions ?? activeSpace?.project_instructions ?? ''}
+                  onPaste={paste.prevent} onChange={event => { paste.clear(); setInstructions(event.target.value); }}
+                  className="w-full p-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]" />
+              </label>
+              <button type="button" className="desk-button" disabled={!activeSpace || instructions === null || savingMemory}
+                onClick={async () => {
+                  if (!activeSpace || instructions === null) return;
+                  setSavingMemory(true);
+                  try { if (await projects.saveInstructions(activeSpace.id, instructions)) setInstructions(null); }
+                  finally { setSavingMemory(false); }
+                }}>{en ? 'Save instructions' : '保存项目指令'}</button>
+              <p className="text-xs">{en ? 'On-demand notes' : '按需读取的项目记忆'}</p>
               <textarea
                 rows={4}
                 value={memoryText}
-                onChange={(e) => setMemoryDraft(e.target.value)}
+                onPaste={paste.prevent} onChange={(e) => { paste.clear(); setMemoryDraft(e.target.value); }}
                 placeholder={t.sidebar.memoryPlaceholder}
                 className="w-full p-2 text-xs rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)] resize-y"
               />
@@ -776,6 +895,11 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           )}
         </section>
       </div>
+      <button type="button" className="profile-row" onClick={projects.settings} data-testid="profile-settings">
+        <span>{Array.from(projects.name || (en ? 'L' : '本'))[0]}</span>
+        <span>{projects.name || (en ? 'Local' : '本机')}<small>{en ? 'Settings' : '设置'}</small></span>
+        <Settings size={16}/>
+      </button>
     </aside>
   );
 };

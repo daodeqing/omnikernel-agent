@@ -81,6 +81,9 @@ async function run() {
 
   const relExe = path.join(RELEASE_DIR, exeName);
   const relSidecar = path.join(RELEASE_DIR, sidecarName);
+  const helperName = 'omnikernel-pty-helper' + (isWin ? '.exe' : '');
+  const relHelper = path.join(RELEASE_DIR, helperName);
+  assert.ok(fs.statSync(relHelper).size > 0, 'Missing PTY helper');
   const relDaemon = path.join(RELEASE_DIR, 'daemon.mjs');
   const relWebDist = path.join(RELEASE_DIR, 'web-dist');
 
@@ -103,8 +106,10 @@ async function run() {
   // ---------------------------------------------------------------------------
   const debContents = execFileSync('dpkg-deb', ['-c', debPath], { encoding: 'utf8' });
   assert.match(debContents, /omnikernel-agent/, '.deb missing omnikernel-agent binary');
+  assert.match(debContents, /omnikernel-pty-helper/, '.deb missing PTY helper');
   assert.match(debContents, /omnikernel-node/, '.deb missing bundled omnikernel-node sidecar');
   assert.match(debContents, /daemon\.mjs/, '.deb missing bundled daemon.mjs');
+  assert.match(debContents, /browser-runtime\/index\.js/, '.deb missing controlled browser driver');
   assert.match(debContents, /web-dist\/index\.html/, '.deb missing bundled web-dist/index.html');
 
   const debDepends = execFileSync('dpkg-deb', ['-f', debPath, 'Depends'], {
@@ -138,8 +143,10 @@ async function run() {
 
   fs.copyFileSync(relExe, isoExe);
   fs.copyFileSync(relSidecar, isoSidecar);
+  fs.copyFileSync(relHelper, path.join(isolatedAppDir, helperName));
   fs.copyFileSync(relDaemon, isoDaemon);
   fs.cpSync(relWebDist, isoWebDist, { recursive: true });
+  fs.cpSync(path.join(RELEASE_DIR, 'browser-runtime'), path.join(isolatedAppDir, 'browser-runtime'), { recursive: true });
   if (!isWin) {
     fs.chmodSync(isoExe, 0o755);
     fs.chmodSync(isoSidecar, 0o755);
@@ -239,6 +246,10 @@ async function run() {
     });
     assert.equal(authRes.status, 200, 'Authenticated /api/bootstrap must return 200');
     const boot = await authRes.json();
+    const pty = await fetch(`${BASE_URL}/api/pty/capabilities`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal((await pty.json()).preferredBackend, 'rust_portable_pty');
 
     assert.ok(
       boot.coldStart?.totalTokens > 0 && boot.coldStart.totalTokens < 1400,

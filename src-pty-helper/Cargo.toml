@@ -1,0 +1,25 @@
+[package]
+name = "omnikernel-pty-helper"
+version = "0.3.3"
+edition = "2021"
+description = "OmniKernel Rust PTY and selected-window helper"
+
+[dependencies]
+base64 = "0.22"
+portable-pty = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_Com", "Win32_System_StationsAndDesktops",
+  "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging"
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Controls", "Win32_Graphics_Gdi"
+] }

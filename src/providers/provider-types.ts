@@ -1,4 +1,4 @@
-import type { AppLocale, ToolCall } from '../types.js';
+import type { AppLocale, ReasoningEffort, ToolCall } from '../types.js';
 
 export type ChatContentPart =
   | { type: 'text'; text: string }
@@ -22,7 +22,17 @@ export interface CompleteChatRequest {
   stream?: boolean;
   temperature?: number;
   maxTokens?: number;
+  reasoningEffort?: ReasoningEffort;
+  serviceTier?: 'fast' | 'default';
+  reasoningSummary?: 'off' | 'auto';
+  /** Kept in memory only for a single reasoning/tool loop. Never serialized to other providers. */
+  responseContext?: Map<string, unknown[]>;
+  persistent?: import('./persistent-turn.js').PersistentTurn;
   gatewayId?: string;
+  /** A manually selected endpoint can rotate its own keys, but cannot change destinations. */
+  pinGateway?: boolean;
+  /** One explicitly requested connectivity check. No secondary keys or retries. */
+  singleAttempt?: boolean;
   locale?: AppLocale;
   onDelta?: (d: { text?: string; reasoning?: string }) => void;
   signal?: AbortSignal;

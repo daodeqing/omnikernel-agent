@@ -17,7 +17,7 @@ import { applyThemeState } from '../lib/ws-client';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   locale: 'zh-CN',
-  themeMode: 'omarchy',
+  themeMode: 'dark',
   uiMode: 'control',
   defaultPermissionMode: 'workspace',
   dailyBudgetUsd: 10,
@@ -29,7 +29,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
       id: 'default-8317',
       name: 'Local Gateway',
       baseUrl: 'http://127.0.0.1:8317/v1',
-      apiKeys: ['sk-local-gateway'],
+      apiKeys: [],
       enabled: true,
     },
   ],
@@ -58,9 +58,13 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   const [spaces, setSpaces] = useState<SpaceRecord[]>([]);
   const [activeSpaceId, setActiveSpaceId] = useState<string>('default-space');
   const [sessions, setSessions] = useState<SessionInboxItem[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string>('default-session');
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => {
+    try { return localStorage.getItem('omnikernel.lastChat') || 'default-session'; }
+    catch { return 'default-session'; }
+  });
   const [genes, setGenes] = useState<GeneDefinition[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [terminalFamily, setTerminalFamily] = useState<BootstrapPayload['terminalFamily']>();
   const [omarchyPalette, setOmarchyPalette] = useState<OmarchyPalette | null>(null);
   const [budget, setBudget] = useState<BootstrapPayload['budget']>({
     dailyBudgetUsd: 10,
@@ -73,7 +77,13 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
     cacheHitRate: 0,
   });
   const [coldStart, setColdStart] = useState<ColdStartBreakdown>(DEFAULT_COLD_START);
-  const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const [approvals, replaceApprovals] = useState<ApprovalRecord[]>([]);
+  const approvalRevision = useRef(0);
+  const bootstrapGeneration = useRef(0);
+  const setApprovals = useCallback((next: React.SetStateAction<ApprovalRecord[]>) => {
+    approvalRevision.current++;
+    replaceApprovals(next);
+  }, []);
   const [probedModels, setProbedModels] = useState<string[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [bootstrapReady, setBootstrapReady] = useState(false);
@@ -84,7 +94,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   const autoDiscoveryRef = useRef(false);
 
   const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0],
+    () => sessions.find((s) => s.id === activeSessionId && !s.archived_at) ?? sessions.find(s => !s.archived_at),
     [sessions, activeSessionId],
   );
 
@@ -96,7 +106,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   const availableModels = useMemo(() => {
     const list = [
       ...probedModels,
-      ...settings.gateways.flatMap((g) => g.models ?? []),
+      ...settings.gateways.filter((g) => g.enabled).flatMap((g) => g.models ?? []),
       ...Object.values(settings.modelRouting).map((r) => r?.modelId),
       activeSession?.model_id,
     ].filter((m): m is string => Boolean(m && m.trim()));
@@ -104,27 +114,26 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   }, [probedModels, settings, activeSession?.model_id]);
 
   const applyBootstrapData = useCallback(
-    (data: BootstrapPayload) => {
+    (data: BootstrapPayload, authoritative = false) => {
       setSpaces(data.spaces);
       setSessions(data.sessions);
       setGenes(data.genes);
       setSettings(data.settings);
+      setTerminalFamily(data.terminalFamily);
       setOmarchyPalette(data.omarchyPalette);
       setBudget(data.budget);
       setColdStart(data.coldStart);
-      setApprovals(data.approvals);
+      if (authoritative) replaceApprovals(data.approvals);
 
       applyThemeState(data.settings.themeMode, data.omarchyPalette);
       onSetThemeMode?.(data.settings.themeMode);
 
-      const discovered = data.settings.gateways.flatMap((g) => g.models ?? []);
-      if (discovered.length > 0) {
-        setProbedModels((prev) => Array.from(new Set([...prev, ...discovered])));
-      }
+      const discovered = data.settings.gateways.filter((g) => g.enabled).flatMap((g) => g.models ?? []);
+      setProbedModels(Array.from(new Set(discovered)));
 
       setActiveSessionId((prev) => {
-        if (prev && data.sessions.some((s) => s.id === prev)) return prev;
-        return data.sessions[0]?.id ?? 'default-session';
+        if (prev && data.sessions.some((s) => s.id === prev && !s.archived_at)) return prev;
+        return data.sessions.find(s => !s.archived_at)?.id ?? 'default-session';
       });
 
       setActiveSpaceId((prev) => {
@@ -135,10 +144,19 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
     [onSetThemeMode],
   );
 
-  const refreshBootstrap = useCallback(async () => {
+  const refreshBootstrap = useCallback(async (): Promise<void> => {
+    const generation = ++bootstrapGeneration.current;
     try {
-      const boot = await api.getBootstrap();
-      applyBootstrapData(boot);
+      // A tool can request approval again before the previous HTTP refresh
+      // returns. Only apply a snapshot that also covers the latest WS event.
+      let revision: number;
+      let boot: BootstrapPayload;
+      do {
+        revision = approvalRevision.current;
+        boot = await api.getBootstrap();
+        if (generation !== bootstrapGeneration.current) return;
+      } while (revision !== approvalRevision.current);
+      applyBootstrapData(boot, true);
       void setCachedBootstrap(boot);
       setAuthModalOpen(false);
       setBootstrapReady(true);
@@ -153,9 +171,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
             const disc = await api.discoverGateways(true);
             if (disc.models.length > 0) {
               setProbedModels((prev) => Array.from(new Set([...prev, ...disc.models])));
-              const refreshed = await api.getBootstrap();
-              applyBootstrapData(refreshed);
-              void setCachedBootstrap(refreshed);
+              await refreshBootstrap();
             }
           } catch {
             // Silent auto-probe failure on clean first launch
@@ -163,6 +179,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
         })();
       }
     } catch (err) {
+      if (generation !== bootstrapGeneration.current) return;
       if (err instanceof ApiAuthError) {
         setAuthModalOpen(true);
       } else {
@@ -172,16 +189,17 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   }, [applyBootstrapData]);
 
   const handleCreateSession = useCallback(
-    async (uiMode: UiMode, locale: AppLocale, onCreated?: (id: string) => void) => {
+    async (uiMode: UiMode, locale: AppLocale, onCreated?: (id: string) => void, spaceId?: string) => {
       try {
         const titlePrefix = locale === 'en' ? 'Chat' : '对话';
         const created = await api.createSession({
-          spaceId: activeSpace?.id ?? activeSpaceId,
-          title: `${titlePrefix} ${sessions.length + 1}`,
+          spaceId: spaceId ?? activeSpace?.id ?? activeSpaceId,
+          title: `${titlePrefix} ${sessions.length + 1}`, autoTitle: true,
           uiMode,
           permissionMode: settings.defaultPermissionMode,
         });
         await refreshBootstrap();
+        setActiveSpaceId(created.space_id);
         setActiveSessionId(created.id);
         onCreated?.(created.id);
       } catch (err) {
@@ -291,6 +309,7 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
     settings,
     setSettings,
     omarchyPalette,
+    terminalFamily,
     setOmarchyPalette,
     budget,
     setBudget,

@@ -1,3 +1,4 @@
+import { containsCredential } from './credential-guard';
 import type { BootstrapPayload, CheckpointRecord, MessageRecord } from '../../../src/types';
 
 export interface CachedTreeEntry {
@@ -15,7 +16,7 @@ export interface CachedDraftEntry {
 }
 
 const DB_NAME = 'omnikernel-cache-v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_BOOTSTRAP = 'bootstrap';
 const STORE_TREES = 'trees';
 const STORE_DRAFTS = 'drafts';
@@ -39,6 +40,8 @@ function openCacheDb(): Promise<IDBDatabase | null> {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
+        // The original startup snapshot contained gateway credentials. Preserve trees and drafts.
+        if (db.objectStoreNames.contains(STORE_BOOTSTRAP)) db.deleteObjectStore(STORE_BOOTSTRAP);
         if (!db.objectStoreNames.contains(STORE_BOOTSTRAP)) {
           db.createObjectStore(STORE_BOOTSTRAP, { keyPath: 'id' });
         }
@@ -100,8 +103,18 @@ export async function getCachedBootstrap(): Promise<BootstrapPayload | null> {
 }
 
 export async function setCachedBootstrap(payload: BootstrapPayload): Promise<void> {
-  memoryFallback.bootstrap = payload;
-  await idbPut(STORE_BOOTSTRAP, { id: 'latest', data: payload, updatedAt: Date.now() });
+  const data = {
+    ...payload,
+    spaces: payload.spaces.map(space => ({ ...space, memory_bank_md: '', project_instructions: '' })),
+    approvals: [], // Pending actions are live state, never restore stale authorization buttons.
+    settings: {
+      ...payload.settings, conversation: undefined,
+      desktop: payload.settings.desktop && { ...payload.settings.desktop, independentFolder: '', localName: '' },
+      gateways: payload.settings.gateways.map((ep) => ({ ...ep, apiKeys: [], lastError: undefined })),
+    },
+  };
+  memoryFallback.bootstrap = data;
+  await idbPut(STORE_BOOTSTRAP, { id: 'latest', data, updatedAt: Date.now() });
 }
 
 export async function getCachedTree(sessionId: string): Promise<CachedTreeEntry | null> {
@@ -125,6 +138,10 @@ export async function getCachedDraft(sessionId: string): Promise<string> {
   const mem = memoryFallback.drafts.get(sessionId);
   if (mem) return mem.content;
   const row = await idbGet<CachedDraftEntry>(STORE_DRAFTS, sessionId);
+  if (row && containsCredential(row.content)) {
+    await setCachedDraft(sessionId, '');
+    return '';
+  }
   if (row) {
     memoryFallback.drafts.set(sessionId, row);
     return row.content;
@@ -133,7 +150,7 @@ export async function getCachedDraft(sessionId: string): Promise<string> {
 }
 
 export async function setCachedDraft(sessionId: string, content: string): Promise<void> {
-  const entry: CachedDraftEntry = { sessionId, content, updatedAt: Date.now() };
+  const entry: CachedDraftEntry = { sessionId, content: containsCredential(content) ? '' : content, updatedAt: Date.now() };
   memoryFallback.drafts.set(sessionId, entry);
   await idbPut(STORE_DRAFTS, entry);
 }

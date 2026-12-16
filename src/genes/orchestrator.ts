@@ -40,13 +40,13 @@ const ALL_MODEL_ROLES: ModelRole[] = [
 function createDefaultRouting(): ModelRoutingConfig {
   return {
     chat: { gatewayId: 'default-8317', modelId: '' },
-    planner: { gatewayId: 'default-8317', modelId: '' },
-    executor: { gatewayId: 'default-8317', modelId: '' },
-    reviewer: { gatewayId: 'default-8317', modelId: '' },
-    visionHelper: { gatewayId: 'default-8317', modelId: '' },
-    reasoningHelper: { gatewayId: 'default-8317', modelId: '' },
-    judge: { gatewayId: 'default-8317', modelId: '' },
-    fastDecision: { gatewayId: 'default-8317', modelId: '' },
+    planner: { modelId: '' },
+    executor: { modelId: '' },
+    reviewer: { modelId: '' },
+    visionHelper: { modelId: '' },
+    reasoningHelper: { modelId: '' },
+    judge: { modelId: '' },
+    fastDecision: { modelId: '' },
   };
 }
 
@@ -200,7 +200,8 @@ export class Orchestrator {
       const target = stored[role];
       if (target && typeof target === 'object') {
         merged[role] = {
-          ...(target.gatewayId ? { gatewayId: target.gatewayId } : { gatewayId: 'default-8317' }),
+          ...(typeof target.gatewayId === 'string' && target.gatewayId.trim()
+            ? { gatewayId: target.gatewayId.trim() } : {}),
           modelId: typeof target.modelId === 'string' ? target.modelId : '',
         };
       }
@@ -213,14 +214,11 @@ export class Orchestrator {
     const next = { ...current };
     for (const role of ALL_MODEL_ROLES) {
       const patch = routing[role];
-      const existing = current[role] ?? { gatewayId: 'default-8317', modelId: '' };
+      const existing = current[role] ?? { modelId: '' };
       if (patch && typeof patch === 'object') {
+        const gatewayId = typeof patch.gatewayId === 'string' ? patch.gatewayId.trim() : existing.gatewayId;
         next[role] = {
-          ...(patch.gatewayId !== undefined
-            ? { gatewayId: patch.gatewayId }
-            : existing.gatewayId
-              ? { gatewayId: existing.gatewayId }
-              : {}),
+          ...(gatewayId ? { gatewayId } : {}),
           modelId:
             typeof patch.modelId === 'string'
               ? patch.modelId.trim()

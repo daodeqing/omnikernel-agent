@@ -409,7 +409,9 @@ fn locate_daemon_mjs(app: &AppHandle) -> Option<PathBuf> {
         if let Some(exe_dir) = exe.parent() {
             candidates.push(exe_dir.join("daemon.mjs"));
             candidates.push(exe_dir.join("resources").join("daemon.mjs"));
+            #[cfg(debug_assertions)]
             let mut ancestor = Some(exe_dir);
+            #[cfg(debug_assertions)]
             for _ in 0..5 {
                 if let Some(dir) = ancestor {
                     candidates.push(dir.join("dist").join("daemon.mjs"));
@@ -419,6 +421,7 @@ fn locate_daemon_mjs(app: &AppHandle) -> Option<PathBuf> {
         }
     }
 
+    #[cfg(debug_assertions)]
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("dist").join("daemon.mjs"));
         candidates.push(cwd.join("..").join("dist").join("daemon.mjs"));
@@ -456,7 +459,9 @@ fn locate_web_dist_dir(app: &AppHandle) -> Option<PathBuf> {
         if let Some(exe_dir) = exe.parent() {
             candidates.push(exe_dir.join("web-dist"));
             candidates.push(exe_dir.join("resources").join("web-dist"));
+            #[cfg(debug_assertions)]
             let mut ancestor = Some(exe_dir);
+            #[cfg(debug_assertions)]
             for _ in 0..5 {
                 if let Some(dir) = ancestor {
                     candidates.push(dir.join("web").join("dist"));
@@ -466,6 +471,7 @@ fn locate_web_dist_dir(app: &AppHandle) -> Option<PathBuf> {
         }
     }
 
+    #[cfg(debug_assertions)]
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("web").join("dist"));
         candidates.push(cwd.join("..").join("web").join("dist"));
@@ -534,11 +540,15 @@ fn locate_node_binary(app: &AppHandle) -> Option<PathBuf> {
         }
     }
 
-    // 1. Prioritize bundled zero-dependency sidecar binary shipped alongside executable/resources
-    #[cfg(windows)]
-    let sidecar_name = "omnikernel-node.exe";
-    #[cfg(not(windows))]
-    let sidecar_name = "omnikernel-node";
+    if let Some(found) = locate_bundled_binary(app, "omnikernel-node") {
+        return Some(found);
+    }
+    locate_system_node(app)
+}
+
+fn locate_bundled_binary(app: &AppHandle, name: &str) -> Option<PathBuf> {
+    let filename = format!("{}{}", name, std::env::consts::EXE_SUFFIX);
+    let sidecar_name = filename.as_str();
 
     let mut sidecar_candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -553,16 +563,13 @@ fn locate_node_binary(app: &AppHandle) -> Option<PathBuf> {
     }
     #[cfg(unix)]
     {
-        sidecar_candidates.push(PathBuf::from("/usr/lib/omnikernel-agent/omnikernel-node"));
+        sidecar_candidates.push(PathBuf::from("/usr/lib/omnikernel-agent").join(sidecar_name));
     }
 
-    if let Some(found) = sidecar_candidates
-        .into_iter()
-        .find(|p| is_executable_file(p))
-    {
-        return Some(found);
-    }
+    sidecar_candidates.into_iter().find(|p| is_executable_file(p))
+}
 
+fn locate_system_node(_app: &AppHandle) -> Option<PathBuf> {
     // 2. Fallback to host system Node >= 24 (dev builds / legacy installs)
     #[cfg(windows)]
     let bin_name = "node.exe";
@@ -583,7 +590,7 @@ fn locate_node_binary(app: &AppHandle) -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
         fallbacks.push(PathBuf::from("/opt/nvm/current/bin/node"));
-        if let Ok(home) = app.path().home_dir() {
+        if let Ok(home) = _app.path().home_dir() {
             fallbacks.push(home.join(".nvm").join("current").join("bin").join("node"));
         }
         fallbacks.push(PathBuf::from("/usr/local/bin/node"));
@@ -647,20 +654,26 @@ fn ensure_or_spawn_daemon(app: &AppHandle) -> Result<(DaemonInfo, Option<Child>)
     })?;
 
     let mut cmd = Command::new(&node_bin);
-    cmd.arg(&daemon_entry)
-        .current_dir(&workspace_dir)
+    // Tauri can return a verbatim Windows path even for a short drive path.
+    // Node 24's entry resolver treats the drive in that form as a filename.
+    // Only simplify when Windows will resolve both forms to the same path.
+    cmd.arg(dunce::simplified(&daemon_entry))
+        .current_dir(dunce::simplified(&workspace_dir))
         .env("OMNIKERNEL_HOST", DEFAULT_HOST)
         .env("OMNIKERNEL_PORT", port.to_string())
-        .env("OMNIKERNEL_DATA_DIR", &data_dir)
-        .env("OMNIKERNEL_WORKSPACE_DIR", &workspace_dir)
+        .env("OMNIKERNEL_DATA_DIR", dunce::simplified(&data_dir))
+        .env("OMNIKERNEL_WORKSPACE_DIR", dunce::simplified(&workspace_dir))
         .env("OMNIKERNEL_DAEMON_TOKEN", &token)
         .env("OMNIKERNEL_DAEMON_LOG_MANAGED", "1")
         .stdin(Stdio::null())
         .stdout(daemon_log_stdio(&data_dir))
         .stderr(daemon_log_stdio(&data_dir));
 
+    if let Some(helper) = locate_bundled_binary(app, "omnikernel-pty-helper") {
+        cmd.env("OMNIKERNEL_PTY_HELPER_BIN", dunce::simplified(&helper));
+    }
     if let Some(web_dist) = locate_web_dist_dir(app) {
-        cmd.env("OMNIKERNEL_WEB_DIST_DIR", &web_dist);
+        cmd.env("OMNIKERNEL_WEB_DIST_DIR", dunce::simplified(&web_dist));
     }
 
     #[cfg(windows)]
@@ -782,6 +795,12 @@ fn terminate_daemon_state(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .setup(|app| {
             let (daemon_info, child) = ensure_or_spawn_daemon(app.handle())
                 .map_err(|e| Box::<dyn std::error::Error>::from(e))?;

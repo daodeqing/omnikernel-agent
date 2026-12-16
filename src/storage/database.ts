@@ -26,6 +26,7 @@ import type {
   DurableStepStatus,
   GrillSessionRecord,
   GrillSessionStatus,
+  LivePilotAuditRecord,
   MemoryRecord,
   MemoryScope,
   MemorySourceType,
@@ -33,6 +34,11 @@ import type {
   MessageAttachmentRecord,
   ModelRole,
   PermissionMode,
+  PtyBackendKind,
+  PtyChunkDirection,
+  PtyChunkRecord,
+  PtySessionRecord,
+  PtySessionStatus,
   ResearchRunRecord,
   ResearchRunStatus,
   ScheduleExecutionRecord,
@@ -217,6 +223,7 @@ function mapSpaceRow(row: SqlRow): SpaceRecord {
     name: asString(row.name),
     workspace_path: asString(row.workspace_path),
     memory_bank_md: asString(row.memory_bank_md, ''),
+    project_instructions: asString(row.project_instructions, ''),
     created_at: asNumber(row.created_at),
     updated_at: asNumber(row.updated_at),
   };
@@ -233,6 +240,9 @@ function mapSessionRow(row: SqlRow): SessionRecord {
     permission_mode: asString(row.permission_mode, 'workspace') as PermissionMode,
     model_id: asNullableString(row.model_id),
     worktree_id: asNullableString(row.worktree_id),
+    reasoning_effort: asNullableString(row.reasoning_effort) as SessionRecord['reasoning_effort'],
+    pinned_at: row.pinned_at == null ? null : asNumber(row.pinned_at),
+    archived_at: row.archived_at == null ? null : asNumber(row.archived_at),
     worktree_path: asNullableString(row.worktree_path),
     created_at: asNumber(row.created_at),
     updated_at: asNumber(row.updated_at),
@@ -1026,6 +1036,173 @@ export class OmniDatabase {
         CREATE INDEX IF NOT EXISTS idx_browser_evidence_sess ON browser_evidence(browser_session_id, created_at DESC);
       `);
     });
+
+    // Migration 6 (Wave 5): Reconnectable PTY sessions/chunks & LivePilot redacted audit log
+    runMigration(6, 'wave5_pty_livepilot_voice', () => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS pty_sessions (
+          pty_id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          actor_id TEXT NOT NULL DEFAULT 'local-master',
+          cwd TEXT NOT NULL,
+          shell TEXT NOT NULL,
+          cols INTEGER NOT NULL DEFAULT 80,
+          rows INTEGER NOT NULL DEFAULT 24,
+          backend TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'alive',
+          exit_code INTEGER,
+          daemon_instance_id TEXT NOT NULL,
+          human_takeover INTEGER NOT NULL DEFAULT 0,
+          takeover_reason TEXT,
+          password_prompt_active INTEGER NOT NULL DEFAULT 0,
+          last_seq INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          closed_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_pty_sessions_sess ON pty_sessions(session_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS pty_chunks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          pty_id TEXT NOT NULL REFERENCES pty_sessions(pty_id) ON DELETE CASCADE,
+          seq INTEGER NOT NULL,
+          direction TEXT NOT NULL DEFAULT 'output',
+          text TEXT NOT NULL,
+          redacted INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          UNIQUE(pty_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_pty_chunks_pty_seq ON pty_chunks(pty_id, seq ASC);
+
+        CREATE TABLE IF NOT EXISTS live_pilot_audit (
+          audit_id TEXT PRIMARY KEY,
+          pilot_session_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          action_raw TEXT NOT NULL,
+          safety_class TEXT NOT NULL,
+          status TEXT NOT NULL,
+          approval_id TEXT,
+          desktop_mode TEXT NOT NULL,
+          window_id TEXT,
+          before_summary_redacted TEXT NOT NULL,
+          after_summary_redacted TEXT NOT NULL,
+          pii_redacted_count INTEGER NOT NULL DEFAULT 0,
+          model_role TEXT,
+          model_id TEXT,
+          cost_micro_usd INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_live_pilot_audit_sess ON live_pilot_audit(pilot_session_id, created_at DESC);
+      `);
+    });
+
+    // Migration 7 (Wave 7): IM external task entry & A2A v1.0 remote bridge
+    runMigration(7, 'wave7_im_a2a_mcp_apps', () => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS im_channels (
+          channel_id TEXT PRIMARY KEY,
+          platform TEXT NOT NULL,
+          name TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          config_json TEXT NOT NULL DEFAULT '{}',
+          pairing_code TEXT,
+          pairing_expires_at INTEGER,
+          allowed_senders_json TEXT NOT NULL DEFAULT '[]',
+          status TEXT NOT NULL DEFAULT 'disabled',
+          last_error TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS im_cursors (
+          channel_id TEXT NOT NULL REFERENCES im_channels(channel_id) ON DELETE CASCADE,
+          event_id TEXT NOT NULL,
+          sender_id TEXT NOT NULL,
+          draft_id TEXT,
+          status TEXT NOT NULL DEFAULT 'processed',
+          processed_at INTEGER NOT NULL,
+          PRIMARY KEY (channel_id, event_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_im_cursors_channel ON im_cursors(channel_id, processed_at DESC);
+
+        CREATE TABLE IF NOT EXISTS im_inbox_drafts (
+          draft_id TEXT PRIMARY KEY,
+          channel_id TEXT NOT NULL REFERENCES im_channels(channel_id) ON DELETE CASCADE,
+          event_id TEXT NOT NULL,
+          sender_id TEXT NOT NULL,
+          sender_name TEXT,
+          platform TEXT NOT NULL,
+          session_id TEXT,
+          space_id TEXT NOT NULL DEFAULT 'default-space',
+          title TEXT NOT NULL,
+          content TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending_review',
+          outbound_reply_preview TEXT,
+          outbound_confirmed INTEGER NOT NULL DEFAULT 0,
+          outbound_sent_at INTEGER,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          UNIQUE(channel_id, event_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_im_drafts_status ON im_inbox_drafts(status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_im_drafts_sender ON im_inbox_drafts(channel_id, sender_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS a2a_endpoints (
+          endpoint_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          base_url TEXT NOT NULL,
+          agent_card_url TEXT,
+          auth_header_name TEXT NOT NULL DEFAULT 'Authorization',
+          auth_token TEXT,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS a2a_tasks (
+          task_id TEXT PRIMARY KEY,
+          endpoint_id TEXT NOT NULL REFERENCES a2a_endpoints(endpoint_id) ON DELETE CASCADE,
+          remote_task_id TEXT,
+          context_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          space_id TEXT NOT NULL DEFAULT 'default-space',
+          status TEXT NOT NULL DEFAULT 'submitted',
+          prompt TEXT NOT NULL,
+          input_prompt TEXT,
+          last_message TEXT,
+          error_message TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_a2a_tasks_ctx ON a2a_tasks(context_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_a2a_tasks_sess ON a2a_tasks(session_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS a2a_artifacts (
+          artifact_id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES a2a_tasks(task_id) ON DELETE CASCADE,
+          context_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          mime_type TEXT NOT NULL DEFAULT 'text/plain',
+          content TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_a2a_artifacts_task ON a2a_artifacts(task_id, created_at ASC);
+      `);
+    });
+
+    runMigration(8, 'desktop_chat_preferences', () => {
+      this.addColumnIfMissing('spaces', 'project_instructions', "TEXT NOT NULL DEFAULT ''");
+      this.addColumnIfMissing('sessions', 'reasoning_effort', 'TEXT');
+      this.addColumnIfMissing('sessions', 'pinned_at', 'INTEGER');
+      this.addColumnIfMissing('sessions', 'archived_at', 'INTEGER');
+    this.addColumnIfMissing('sessions', 'auto_title', 'INTEGER NOT NULL DEFAULT 0');
+    });
+  }
+
+  getRawDb(): DatabaseSync {
+    return this.db;
   }
 
   getSchemaVersion(): number {
@@ -1121,7 +1298,7 @@ export class OmniDatabase {
 
   updateSpace(
     id: string,
-    patch: { name?: string; workspacePath?: string; memoryBankMd?: string },
+    patch: { name?: string; workspacePath?: string; memoryBankMd?: string; projectInstructions?: string },
   ): SpaceRecord | undefined {
     const existing = this.getSpace(id);
     if (!existing) {
@@ -1137,10 +1314,10 @@ export class OmniDatabase {
     this.db
       .prepare(
         `UPDATE spaces
-         SET name = ?, workspace_path = ?, memory_bank_md = ?, updated_at = ?
+         SET name = ?, workspace_path = ?, memory_bank_md = ?, project_instructions = ?, updated_at = ?
          WHERE id = ?`,
       )
-      .run(name, workspacePath, memoryBankMd, updatedAt, id);
+      .run(name, workspacePath, memoryBankMd, patch.projectInstructions ?? existing.project_instructions ?? '', updatedAt, id);
 
     return this.getSpace(id);
   }
@@ -1154,8 +1331,19 @@ export class OmniDatabase {
     if (!existing) {
       return { deleted: false, reason: `Space not found: ${id}` };
     }
-    this.db.prepare('DELETE FROM spaces WHERE id = ?').run(id);
-    return { deleted: true };
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM spaces WHERE id = ?').run(id);
+      if (!this.db.prepare('SELECT 1 FROM sessions WHERE archived_at IS NULL LIMIT 1').get()) {
+        const spaceId = this.getSpace('default-space')?.id ?? this.listSpaces()[0].id;
+        this.createSession({ spaceId, title: 'Main Session', autoTitle: true, permissionMode: 'readonly' });
+      }
+      this.db.exec('COMMIT');
+      return { deleted: true };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   // --- Sessions ---
@@ -1196,6 +1384,7 @@ export class OmniDatabase {
     id?: string;
     spaceId: string;
     title: string;
+    autoTitle?: boolean;
     uiMode?: UiMode;
     permissionMode?: PermissionMode;
     modelId?: string | null;
@@ -1213,8 +1402,8 @@ export class OmniDatabase {
     this.db
       .prepare(
         `INSERT INTO sessions (
-           id, space_id, title, status, active_leaf_id, ui_mode, permission_mode, model_id, worktree_id, worktree_path, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           id, space_id, title, status, active_leaf_id, ui_mode, permission_mode, model_id, worktree_id, worktree_path, created_at, updated_at, auto_title
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1229,9 +1418,16 @@ export class OmniDatabase {
         worktreePath,
         now,
         now,
+        input.autoTitle ? 1 : 0,
       );
 
     return this.getSession(id)!;
+  }
+
+  /** Apply the first ordinary prompt once, without any model call. Explicit titles always win. */
+  titleNewChat(id: string, candidate: string | null) {
+    this.db.prepare('UPDATE sessions SET title = COALESCE(?, title), auto_title = 0 WHERE id = ? AND auto_title = 1')
+      .run(candidate, id);
   }
 
   updateSession(
@@ -1245,6 +1441,9 @@ export class OmniDatabase {
         | 'ui_mode'
         | 'permission_mode'
         | 'model_id'
+        | 'reasoning_effort'
+        | 'pinned_at'
+        | 'archived_at'
         | 'worktree_id'
         | 'worktree_path'
       >
@@ -1272,16 +1471,21 @@ export class OmniDatabase {
     this.db
       .prepare(
         `UPDATE sessions
-         SET title = ?, status = ?, active_leaf_id = ?, ui_mode = ?, permission_mode = ?, model_id = ?, worktree_id = ?, worktree_path = ?, updated_at = ?
+         SET title = ?, auto_title = CASE WHEN ? THEN 0 ELSE auto_title END, status = ?, active_leaf_id = ?, ui_mode = ?, permission_mode = ?, model_id = ?,
+             reasoning_effort = ?, pinned_at = ?, archived_at = ?, worktree_id = ?, worktree_path = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
         title,
+        patch.title !== undefined ? 1 : 0,
         status,
         activeLeafId,
         uiMode,
         permissionMode,
         modelId,
+        (patch.reasoning_effort !== undefined ? patch.reasoning_effort : existing.reasoning_effort) ?? null,
+        (patch.pinned_at !== undefined ? patch.pinned_at : existing.pinned_at) ?? null,
+        (patch.archived_at !== undefined ? patch.archived_at : existing.archived_at) ?? null,
         worktreeId,
         worktreePath,
         updatedAt,
@@ -1298,9 +1502,9 @@ export class OmniDatabase {
     }
     this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
     const remaining = this.listSessions();
-    if (remaining.length === 0) {
+    if (!remaining.some((s) => !s.archived_at)) {
       const replacement = this.createSession({
-        spaceId: existing.space_id,
+        spaceId: existing.space_id, autoTitle: true,
         title: 'Main Session',
         uiMode: existing.ui_mode,
         permissionMode: existing.permission_mode,
@@ -4691,6 +4895,265 @@ export class OmniDatabase {
       screenshot_path: asNullableString(row.screenshot_path),
       screenshot_suppressed: asNumber(row.screenshot_suppressed, 0),
       suppression_reason: asNullableString(row.suppression_reason),
+      created_at: asNumber(row.created_at),
+    }));
+  }
+
+  // --- Wave 5: PTY Sessions, Chunks & LivePilot Audit ---
+
+  private mapPtySessionRow(row: SqlRow): PtySessionRecord {
+    return {
+      pty_id: asString(row.pty_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      actor_id: asString(row.actor_id, 'local-master'),
+      cwd: asString(row.cwd),
+      shell: asString(row.shell),
+      cols: asNumber(row.cols, 80),
+      rows: asNumber(row.rows, 24),
+      backend: asString(row.backend, 'python_pty_helper') as PtyBackendKind,
+      status: asString(row.status, 'alive') as PtySessionStatus,
+      exit_code: row.exit_code === null || row.exit_code === undefined ? null : asNumber(row.exit_code),
+      daemon_instance_id: asString(row.daemon_instance_id),
+      human_takeover: asNumber(row.human_takeover, 0),
+      takeover_reason: asNullableString(row.takeover_reason),
+      password_prompt_active: asNumber(row.password_prompt_active, 0),
+      last_seq: asNumber(row.last_seq, 0),
+      created_at: asNumber(row.created_at),
+      updated_at: asNumber(row.updated_at),
+      closed_at: row.closed_at === null || row.closed_at === undefined ? null : asNumber(row.closed_at),
+    };
+  }
+
+  insertPtySession(rec: PtySessionRecord): PtySessionRecord {
+    this.db
+      .prepare(
+        `INSERT INTO pty_sessions (
+           pty_id, session_id, space_id, actor_id, cwd, shell, cols, rows, backend,
+           status, exit_code, daemon_instance_id, human_takeover, takeover_reason,
+           password_prompt_active, last_seq, created_at, updated_at, closed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        rec.pty_id,
+        rec.session_id,
+        rec.space_id,
+        rec.actor_id,
+        rec.cwd,
+        rec.shell,
+        rec.cols,
+        rec.rows,
+        rec.backend,
+        rec.status,
+        rec.exit_code,
+        rec.daemon_instance_id,
+        rec.human_takeover,
+        rec.takeover_reason,
+        rec.password_prompt_active,
+        rec.last_seq,
+        rec.created_at,
+        rec.updated_at,
+        rec.closed_at,
+      );
+    return rec;
+  }
+
+  getPtySession(ptyId: string): PtySessionRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM pty_sessions WHERE pty_id = ?')
+      .get(ptyId) as SqlRow | undefined;
+    return row ? this.mapPtySessionRow(row) : undefined;
+  }
+
+  listPtySessions(filter: { sessionId?: string; spaceId?: string; limit?: number } = {}): PtySessionRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.sessionId) {
+      clauses.push('session_id = ?');
+      params.push(filter.sessionId);
+    }
+    if (filter.spaceId) {
+      clauses.push('space_id = ?');
+      params.push(filter.spaceId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.min(Math.max(Math.floor(filter.limit ?? 50), 1), 200);
+    params.push(limit);
+    const rows = this.db
+      .prepare(`SELECT * FROM pty_sessions ${where} ORDER BY updated_at DESC LIMIT ?`)
+      .all(...params) as SqlRow[];
+    return rows.map((r) => this.mapPtySessionRow(r));
+  }
+
+  updatePtySession(
+    ptyId: string,
+    patch: Partial<
+      Pick<
+        PtySessionRecord,
+        | 'cols'
+        | 'rows'
+        | 'status'
+        | 'exit_code'
+        | 'human_takeover'
+        | 'takeover_reason'
+        | 'password_prompt_active'
+        | 'last_seq'
+        | 'closed_at'
+      >
+    >,
+  ): PtySessionRecord | undefined {
+    const existing = this.getPtySession(ptyId);
+    if (!existing) return undefined;
+    const next: PtySessionRecord = {
+      ...existing,
+      ...patch,
+      updated_at: Date.now(),
+    };
+    this.db
+      .prepare(
+        `UPDATE pty_sessions
+           SET cols = ?, rows = ?, status = ?, exit_code = ?, human_takeover = ?,
+               takeover_reason = ?, password_prompt_active = ?, last_seq = ?,
+               updated_at = ?, closed_at = ?
+         WHERE pty_id = ?`,
+      )
+      .run(
+        next.cols,
+        next.rows,
+        next.status,
+        next.exit_code,
+        next.human_takeover,
+        next.takeover_reason,
+        next.password_prompt_active,
+        next.last_seq,
+        next.updated_at,
+        next.closed_at,
+        ptyId,
+      );
+    return next;
+  }
+
+  markStalePtySessionsHistoryOnly(currentDaemonInstanceId: string): number {
+    const now = Date.now();
+    const res = this.db
+      .prepare(
+        `UPDATE pty_sessions
+           SET status = 'history_only', updated_at = ?, closed_at = COALESCE(closed_at, ?)
+         WHERE status = 'alive' AND daemon_instance_id != ?`,
+      )
+      .run(now, now, currentDaemonInstanceId);
+    return Number(res.changes ?? 0);
+  }
+
+  appendPtyChunk(input: {
+    ptyId: string;
+    direction: PtyChunkDirection;
+    text: string;
+    redacted?: boolean;
+  }): PtyChunkRecord {
+    const now = Date.now();
+    const rec = this.getPtySession(input.ptyId);
+    const nextSeq = (rec?.last_seq ?? 0) + 1;
+    const redacted = input.redacted ? 1 : 0;
+    const info = this.db
+      .prepare(
+        `INSERT INTO pty_chunks (pty_id, seq, direction, text, redacted, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(input.ptyId, nextSeq, input.direction, input.text, redacted, now);
+    this.db
+      .prepare('UPDATE pty_sessions SET last_seq = ?, updated_at = ? WHERE pty_id = ?')
+      .run(nextSeq, now, input.ptyId);
+    return {
+      id: Number(info.lastInsertRowid ?? 0),
+      pty_id: input.ptyId,
+      seq: nextSeq,
+      direction: input.direction,
+      text: input.text,
+      redacted,
+      created_at: now,
+    };
+  }
+
+  listPtyChunks(ptyId: string, afterSeq = 0, limit = 500): PtyChunkRecord[] {
+    const capped = Math.min(Math.max(Math.floor(limit), 1), 2000);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM pty_chunks WHERE pty_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+      )
+      .all(ptyId, Math.max(0, Math.floor(afterSeq)), capped) as SqlRow[];
+    return rows.map((row) => ({
+      id: asNumber(row.id),
+      pty_id: asString(row.pty_id),
+      seq: asNumber(row.seq),
+      direction: asString(row.direction, 'output') as PtyChunkDirection,
+      text: asString(row.text),
+      redacted: asNumber(row.redacted, 0),
+      created_at: asNumber(row.created_at),
+    }));
+  }
+
+  insertLivePilotAudit(input: Omit<LivePilotAuditRecord, 'audit_id' | 'created_at'>): LivePilotAuditRecord {
+    const rec: LivePilotAuditRecord = {
+      audit_id: `lpa_${crypto.randomBytes(6).toString('hex')}`,
+      ...input,
+      created_at: Date.now(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO live_pilot_audit (
+           audit_id, pilot_session_id, session_id, space_id, action_raw, safety_class,
+           status, approval_id, desktop_mode, window_id, before_summary_redacted,
+           after_summary_redacted, pii_redacted_count, model_role, model_id,
+           cost_micro_usd, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        rec.audit_id,
+        rec.pilot_session_id,
+        rec.session_id,
+        rec.space_id,
+        rec.action_raw,
+        rec.safety_class,
+        rec.status,
+        rec.approval_id,
+        rec.desktop_mode,
+        rec.window_id,
+        rec.before_summary_redacted,
+        rec.after_summary_redacted,
+        rec.pii_redacted_count,
+        rec.model_role,
+        rec.model_id,
+        rec.cost_micro_usd,
+        rec.created_at,
+      );
+    return rec;
+  }
+
+  listLivePilotAudit(pilotSessionId: string, limit = 100): LivePilotAuditRecord[] {
+    const capped = Math.min(Math.max(Math.floor(limit), 1), 500);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM live_pilot_audit WHERE pilot_session_id = ? ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(pilotSessionId, capped) as SqlRow[];
+    return rows.map((row) => ({
+      audit_id: asString(row.audit_id),
+      pilot_session_id: asString(row.pilot_session_id),
+      session_id: asString(row.session_id),
+      space_id: asString(row.space_id),
+      action_raw: asString(row.action_raw),
+      safety_class: asString(row.safety_class),
+      status: asString(row.status),
+      approval_id: asNullableString(row.approval_id),
+      desktop_mode: asString(row.desktop_mode),
+      window_id: asNullableString(row.window_id),
+      before_summary_redacted: asString(row.before_summary_redacted),
+      after_summary_redacted: asString(row.after_summary_redacted),
+      pii_redacted_count: asNumber(row.pii_redacted_count, 0),
+      model_role: asNullableString(row.model_role),
+      model_id: asNullableString(row.model_id),
+      cost_micro_usd: asNumber(row.cost_micro_usd, 0),
       created_at: asNumber(row.created_at),
     }));
   }

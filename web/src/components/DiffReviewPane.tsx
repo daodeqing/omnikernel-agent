@@ -517,7 +517,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                                     {hunk.lines.map((line, li) => (
                                       <div
                                         key={li}
-                                        className={`flex items-stretch leading-5 ${
+                                        className={`diff-source-line flex items-stretch leading-5 ${
                                           line.kind === 'add'
                                             ? 'bg-[color-mix(in_srgb,var(--status-ok)_11%,transparent)]'
                                             : line.kind === 'del'
@@ -541,7 +541,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                                           }`}
                                         >
                                           <span
-                                            className={`inline-block w-3.5 select-none font-semibold ${
+                                            className={`diff-marker inline-block w-3.5 select-none font-semibold ${
                                               line.kind === 'add'
                                                 ? 'text-[var(--status-ok)]'
                                                 : line.kind === 'del'
@@ -638,7 +638,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                           {diffLines.map((line, li) => (
                             <div
                               key={li}
-                              className={`flex items-stretch leading-5 ${
+                              className={`diff-source-line flex items-stretch leading-5 ${
                                 line.kind === 'add'
                                   ? 'bg-[color-mix(in_srgb,var(--status-ok)_11%,transparent)]'
                                   : line.kind === 'del'
@@ -662,7 +662,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                                 }`}
                               >
                                 <span
-                                  className={`inline-block w-3.5 select-none font-semibold ${
+                                  className={`diff-marker inline-block w-3.5 select-none font-semibold ${
                                     line.kind === 'add'
                                       ? 'text-[var(--status-ok)]'
                                       : line.kind === 'del'

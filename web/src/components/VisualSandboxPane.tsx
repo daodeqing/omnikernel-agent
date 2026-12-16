@@ -199,8 +199,8 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
   return (
     <div className="h-full flex flex-col min-w-0 bg-[var(--bg-canvas)] text-[var(--fg-primary)] overflow-hidden">
       {/* Single-Row Top Toolbar */}
-      <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-nowrap items-center justify-between gap-2 shrink-0 overflow-x-auto">
-        <div className="inline-flex flex-nowrap items-center p-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] shrink-0">
+      <div data-testid="canvas-toolbar" className="px-2 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+        <div className="inline-flex flex-wrap max-w-full items-center p-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] shrink-0">
           <button
             type="button"
             onClick={() => setViewport('desktop')}
@@ -239,7 +239,7 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-nowrap items-center gap-1.5 text-[11px] shrink-0">
+        <div className="flex flex-wrap items-center max-w-full gap-1.5 text-[11px] shrink-0">
           <button
             type="button"
             data-testid="sandbox-controlled-browser-btn"
@@ -251,7 +251,7 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
             }`}
           >
             <Globe className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-            <span>{locale === 'en' ? 'Browser' : '受控浏览器'}</span>
+            <span>{locale === 'en' ? 'Browser' : '浏览器'}</span>
           </button>
 
           <button
@@ -283,6 +283,7 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
 
       {browserOpen && (
         <ControlledBrowserBar
+          key={sessionId}
           sessionId={sessionId}
           spaceId={spaceId}
           onClose={() => setBrowserOpen(false)}

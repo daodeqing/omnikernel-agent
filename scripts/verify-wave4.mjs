@@ -34,6 +34,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -78,6 +79,8 @@ function findChromeBinary() {
   const candidates = [
     process.env.CHROME_PATH,
     process.env.CHROMIUM_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     '/usr/bin/google-chrome',
     '/usr/bin/google-chrome-stable',
     '/usr/bin/chromium',
@@ -230,7 +233,7 @@ async function runVerification() {
     auditProviderFixedInput,
   } = daemonMod;
 
-  const tempRoot = fs.mkdtempSync('/tmp/omnikernel-w4-');
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'omnikernel-w4-'));
   const dataDir = path.join(tempRoot, 'data');
   const workspaceDir = path.join(tempRoot, 'workspace');
   const recipesDir = path.join(workspaceDir, '.omnikernel', 'recipes');

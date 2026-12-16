@@ -1,3 +1,4 @@
+import { conversationPreferences } from '../conversation-preferences.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,6 +7,7 @@ import type { CoreToolExecutor } from '../harness/core-tools.js';
 import type { RoleRequestService } from '../providers/role-request-service.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type {
+  AppSettings,
   ModelRole,
   StreamEventType,
   SwarmCandidatePatchRecord,
@@ -306,13 +308,16 @@ export class SwarmCoordinator {
       throw new Error('Swarm goal is required');
     }
 
+    // Clamp once, before tasks are created. This applies to panel, /swarm,
+    // tool and API callers and leaves running task contracts unchanged.
+    const caps = conversationPreferences(this.db.getSetting<Partial<AppSettings>>('settings', {}).conversation);
     const maxConcurrency = Math.min(
       Math.max(1, Math.floor(input.maxConcurrency ?? MAX_SWARM_CONCURRENCY)),
-      MAX_SWARM_CONCURRENCY,
+      MAX_SWARM_CONCURRENCY, caps.swarmConcurrency,
     );
     const maxTurnsPerAgent = Math.min(
       Math.max(1, Math.floor(input.maxTurnsPerAgent ?? MAX_SWARM_TURNS_PER_AGENT)),
-      MAX_SWARM_TURNS_PER_AGENT,
+      MAX_SWARM_TURNS_PER_AGENT, caps.swarmTurns,
     );
     const deadlineMs = Math.min(
       Math.max(500, Math.floor(input.deadlineMs ?? DEFAULT_SWARM_DEADLINE_MS)),

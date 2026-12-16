@@ -632,9 +632,14 @@ export function activate(api: any) {
     // [4/7] Claude Code 3-Layer Deterministic Hooks (PreToolUse / PostToolUse / TurnEnd)
     // -------------------------------------------------------------------------
     logStep(4, '3-Layer Deterministic Hooks (PreToolUse block, PostToolUse & TurnEnd)');
-    const preHookScript =
+    // Windows PowerShell does not reliably forward its redirected stdin to
+    // a native child. Pipe the entire fixture JSON explicitly in that shell.
+    const hookProgram =
       'node -e "let d=\'\';process.stdin.on(\'data\',c=>d+=c);process.stdin.on(\'end\',()=>{const j=JSON.parse(d||\'{}\');if(String(j.toolArgs?.path||\'\').includes(\'hook-blocked.txt\')){console.log(JSON.stringify({allow:false,reason:\'Blocked by PreToolUse shell hook\'}));process.exit(1);}console.log(JSON.stringify({allow:true}));})"';
 
+    const preHookScript = process.platform === 'win32'
+      ? `[Console]::In.ReadToEnd() | ${hookProgram}; exit $LASTEXITCODE`
+      : hookProgram;
     const saveHooksRes = await apiJson(baseUrl, '/api/hooks', {
       token,
       method: 'PUT',
@@ -903,6 +908,10 @@ steps:
     logPass('web/dist/index.html built and AutomationDrawer + all UI components are 100% CSS-var bound');
 
     console.log('\nALL 7 PHASE 2 VERIFICATION GATES PASSED!');
+  } catch (err) {
+    // A Windows lock during teardown must not mask the failing gate.
+    console.error('Phase 2 failed before teardown:', err);
+    throw err;
   } finally {
     if (savedTokenEnv === undefined) {
       delete process.env.OMNIKERNEL_DAEMON_TOKEN;
@@ -914,12 +923,7 @@ steps:
     }
     await hookReceiver.close().catch(() => {});
     await mockGateway.close().catch(() => {});
-    try {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-    } catch {
-      await sleep(150);
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-    }
+    await fs.promises.rm(tempRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
   }
 }
 

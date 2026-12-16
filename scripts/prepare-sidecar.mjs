@@ -7,10 +7,11 @@
  * a zero-dependency runtime alongside the native desktop executable.
  *
  * Note: `src-tauri/binaries/` is gitignored (~120 MB platform binary) and populated
- * cleanly before `tauri build` or `cargo build`.
+ * cleanly before a native build. The locked Rust PTY helper is staged alongside it.
  */
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +62,7 @@ function resolveTargetTriple() {
   try {
     const rustcInfo = execFileSync('rustc', ['-vV'], {
       encoding: 'utf8',
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     const hostMatch = rustcInfo.match(/^host:\s*(\S+)/m);
@@ -90,6 +92,7 @@ function verifyNode24WithSqlite(nodePath) {
       ['-e', "import('node:sqlite').then(() => console.log(process.versions.node))"],
       {
         encoding: 'utf8',
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     ).trim();
@@ -107,53 +110,62 @@ function verifyNode24WithSqlite(nodePath) {
   return version;
 }
 
-function readNodeVersionTag(binPath) {
-  try {
-    return execFileSync(binPath, ['-v'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-  } catch {
-    return '';
+function checksum(filename) {
+  return createHash('sha256').update(fs.readFileSync(filename)).digest('hex');
+}
+
+function stage(source, destPath) {
+  const hash = checksum(source);
+  const current = fs.existsSync(destPath) && checksum(destPath) === hash;
+  if (!current) fs.copyFileSync(source, destPath);
+  if (process.platform !== 'win32') fs.chmodSync(destPath, 0o755);
+  if (checksum(destPath) !== hash) throw new Error('Sidecar copy mismatch: ' + destPath);
+  console.log('[prepare-sidecar]', current ? 'Up-to-date' : 'Staged', path.basename(destPath), hash);
+}
+
+// Ship only Playwright's Chromium driver, its runtime data and legal notices.
+// Keep browsers, credentials, profiles, installer scripts and developer UIs out.
+function stageBrowserRuntime() {
+  const src = path.join(REPO_ROOT, 'node_modules', 'playwright-core');
+  const out = path.join(REPO_ROOT, 'dist', 'browser-runtime');
+  const read = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
+  const version = read(path.join(src, 'package.json')).version;
+  if (version !== read(path.join(REPO_ROOT, 'package-lock.json')).packages['node_modules/playwright-core'].version) {
+    throw new Error('Install the locked playwright-core version before staging.');
   }
+  const files = ['index.js', 'package.json', 'browsers.json', 'LICENSE', 'NOTICE', 'ThirdPartyNotices.txt',
+    ...fs.readdirSync(path.join(src, 'lib'), { withFileTypes: true })
+      .filter(f => f.isFile() && /\.(js|LICENSE|wasm)$/.test(f.name)).map(f => 'lib/' + f.name)];
+  fs.rmSync(out, { recursive: true, force: true });
+  fs.mkdirSync(path.join(out, 'lib'), { recursive: true });
+  for (const file of files) fs.copyFileSync(path.join(src, file), path.join(out, file));
+  console.log('[prepare-sidecar] Chromium driver', version, files.length, 'files');
 }
 
 function main() {
-  const targetTriple = resolveTargetTriple();
+  const target = resolveTargetTriple();
+  if (!/^[a-zA-Z0-9_.-]+$/.test(target) || target.includes('..')) throw new Error('Invalid target triple');
+  const host = detectHostTripleFallback();
+  if (target !== host && (!process.env.OMNIKERNEL_NODE_BINARY || !process.env.OMNIKERNEL_PTY_HELPER_BIN)) {
+    throw new Error('For a non-host target, supply both target-specific binaries explicitly.');
+  }
   const srcNode = resolveSourceNodeBinary();
-  const nodeVersion = verifyNode24WithSqlite(srcNode);
-  const ext = targetTriple.includes('windows') ? '.exe' : '';
-  const destPath = path.join(BINARIES_DIR, `omnikernel-node-${targetTriple}${ext}`);
-
-  const srcStat = fs.statSync(srcNode);
-  if (fs.existsSync(destPath)) {
-    const destStat = fs.statSync(destPath);
-    if (destStat.size === srcStat.size) {
-      const srcVerTag = readNodeVersionTag(srcNode);
-      const dstVerTag = readNodeVersionTag(destPath);
-      if (srcVerTag && dstVerTag && srcVerTag === dstVerTag) {
-        if (process.platform !== 'win32') {
-          fs.chmodSync(destPath, 0o755);
-        }
-        const sizeMb = (destStat.size / (1024 * 1024)).toFixed(1);
-        console.log(
-          `[prepare-sidecar] Up-to-date: v${nodeVersion} (${targetTriple}) -> ${path.relative(REPO_ROOT, destPath)} (${sizeMb} MB)`,
-        );
-        return;
-      }
-    }
+  stageBrowserRuntime();
+  console.log('[prepare-sidecar] Node', verifyNode24WithSqlite(srcNode), 'with native SQLite');
+  const ext = target.includes('windows') ? '.exe' : '';
+  const manifest = path.join(REPO_ROOT, 'src-pty-helper', 'Cargo.toml');
+  const targetDir = path.join(REPO_ROOT, 'src-pty-helper', 'target');
+  let helper = process.env.OMNIKERNEL_PTY_HELPER_BIN?.trim();
+  if (!helper) {
+    execFileSync('cargo', ['build', '--release', '--locked', '--manifest-path', manifest, '--target-dir', targetDir], {
+      cwd: REPO_ROOT, stdio: 'inherit', windowsHide: true,
+    });
+    helper = path.join(targetDir, process.env.CARGO_BUILD_TARGET ? target : '', 'release', 'omnikernel-pty-helper' + ext);
   }
-
+  if (!path.isAbsolute(helper) || !fs.statSync(helper).isFile()) throw new Error('Invalid PTY helper path');
   fs.mkdirSync(BINARIES_DIR, { recursive: true });
-  fs.copyFileSync(srcNode, destPath);
-  if (process.platform !== 'win32') {
-    fs.chmodSync(destPath, 0o755);
-  }
-
-  const sizeMb = (fs.statSync(destPath).size / (1024 * 1024)).toFixed(1);
-  console.log(
-    `[prepare-sidecar] Staged Node v${nodeVersion} (${targetTriple}) -> ${path.relative(REPO_ROOT, destPath)} (${sizeMb} MB)`,
-  );
+  stage(srcNode, path.join(BINARIES_DIR, 'omnikernel-node-' + target + ext));
+  stage(helper, path.join(BINARIES_DIR, 'omnikernel-pty-helper-' + target + ext));
 }
 
 main();

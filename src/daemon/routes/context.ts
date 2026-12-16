@@ -1,12 +1,15 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AppConfig } from '../../config.js';
+import type { A2aBridgeManager } from '../../ecosystem/a2a-bridge.js';
 import type { AcpManager } from '../../ecosystem/acp-adapter.js';
 import type { ControlledBrowserManager } from '../../ecosystem/browser-controller.js';
 import type { DocumentService } from '../../ecosystem/document-parser.js';
+import type { ImBridgeManager } from '../../ecosystem/im-bridge.js';
 import type { LocalRagEngine } from '../../ecosystem/local-rag.js';
 import type { LspManager } from '../../ecosystem/lsp-manager.js';
 import type { McpClientManager } from '../../ecosystem/mcp-client.js';
+import type { RepoMapService } from '../../ecosystem/repo-map.js';
 import type { WebResearchClient } from '../../ecosystem/web-research-client.js';
 import type { ExtensionManager } from '../../extensions/extension-manager.js';
 import type { GeneCatalog } from '../../genes/gene-catalog.js';
@@ -18,14 +21,18 @@ import type { CoreToolExecutor } from '../../harness/core-tools.js';
 import type { HandoffManager } from '../../harness/handoff.js';
 import type { ToolRegistry } from '../../harness/tool-registry.js';
 import type { GatewayPool } from '../../providers/gateway-pool.js';
+import type { LocalModelLifecycleManager } from '../../providers/local-model-lifecycle.js';
 import type { RoleRequestService } from '../../providers/role-request-service.js';
 import type { RecipeEngine } from '../../recipes/recipe-engine.js';
 import type { LocalScheduler } from '../../recipes/scheduler.js';
 import type { HookManager } from '../../runtime/hook-manager.js';
+import type { LivePilotBridge } from '../../runtime/live-pilot-bridge.js';
 import type { OmarchyThemeWatcher } from '../../runtime/omarchy-theme.js';
 import type { PiiRedactor } from '../../runtime/pii-redactor.js';
+import type { PtyManager } from '../../runtime/pty-manager.js';
 import type { SafetyGuard } from '../../runtime/safety-guard.js';
 import type { ScriptSandbox } from '../../runtime/script-sandbox.js';
+import type { VoiceInputAdapter } from '../../runtime/voice-adapter.js';
 import type { WorktreeManager } from '../../runtime/worktree-manager.js';
 import type { GrillManager } from '../../skills/grill-manager.js';
 import type { SkillRegistry } from '../../skills/skill-registry.js';
@@ -43,6 +50,7 @@ import type {
   ThemeMode,
   UiMode,
 } from '../../types.js';
+import type { McpAppSandboxManager } from './sandbox.js';
 
 export const MAX_JSON_BODY_BYTES = 10 * 1024 * 1024;
 export const PAIRING_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -76,6 +84,17 @@ export function getRequestPrincipal(req: IncomingMessage): CallerPrincipal {
       tokenId: 'master',
     }
   );
+}
+
+/**
+ * External IM principals can ONLY check status or submit inbound IM events.
+ * They can NEVER approve SafetyGuard actions or access local admin APIs.
+ */
+export function isImChannelRouteAllowed(method: string, pathname: string): boolean {
+  const m = method.toUpperCase();
+  if (m === 'GET' && pathname === '/api/im/status') return true;
+  if (m === 'POST' && /^\/api\/im\/channels\/[^/]+\/events$/.test(pathname)) return true;
+  return false;
 }
 
 export function isMobileRouteAllowed(method: string, pathname: string): boolean {
@@ -138,7 +157,7 @@ export function assertMasterPrincipal(req: IncomingMessage, actionLabel: string)
   if (principal.role !== 'master') {
     throw new HttpRequestError(
       403,
-      `Forbidden: mobile pairing credential (${principal.actorId}) cannot perform ${actionLabel}`,
+      `Forbidden: ${principal.role} credential (${principal.actorId}) cannot perform ${actionLabel}`,
     );
   }
   return principal;
@@ -198,9 +217,17 @@ export interface DaemonRouteContext {
   localScheduler: LocalScheduler;
   swarmCoordinator: SwarmCoordinator;
   browserManager: ControlledBrowserManager;
+  ptyManager: PtyManager;
+  livePilotBridge: LivePilotBridge;
+  voiceAdapter: VoiceInputAdapter;
+  repoMapService: RepoMapService;
+  localModelLifecycle: LocalModelLifecycleManager;
+  imBridge: ImBridgeManager;
+  a2aBridge: A2aBridgeManager;
+  mcpAppSandbox: McpAppSandboxManager;
   emitEvent: (sessionId: string, type: StreamEventType, payload: Record<string, unknown>) => void;
   resolveWorkspaceDir: (sessionId?: string) => string;
-  getAppSettings: () => AppSettings;
+  getAppSettings: (includePersonal?: boolean) => AppSettings;
   saveAppSettings: (patch: Record<string, unknown>) => AppSettings;
   detectLanIpv4Host: () => string;
   issuePairingToken: () => string;
@@ -255,7 +282,7 @@ export function decodeSegment(raw: string): string {
 }
 
 export function isValidThemeMode(v: unknown): v is ThemeMode {
-  return v === 'omarchy' || v === 'dark' || v === 'light';
+  return v === 'omarchy' || v === 'system' || v === 'dark' || v === 'light';
 }
 
 export function isValidUiMode(v: unknown): v is UiMode {

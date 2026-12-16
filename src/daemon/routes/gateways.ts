@@ -1,3 +1,7 @@
+import { RoleRequestError } from '../../providers/role-request-service.js';
+import { temporaryChat } from './temporary-chat.js';
+import { chatCandidate } from '../../model-selection.js';
+import { parseCustomPricing } from '../../model-pricing.js';
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -6,15 +10,19 @@ import {
   PLAYGROUND_BASE_URL,
   PLAYGROUND_MODELS,
   PRICING_VERSION,
+  publicGateways,
 } from '../../providers/gateway-pool.js';
 import type { GatewayEndpoint, ModelRole, ModelRoutingConfig } from '../../types.js';
 import {
   assertMasterPrincipal,
+  getRequestPrincipal,
   type DaemonRouteContext,
   HttpRequestError,
   readJsonBody,
   sendJson,
 } from './context.js';
+
+const checking = new WeakSet<DaemonRouteContext>();
 
 export async function handleGatewayRoutes(
   ctx: DaemonRouteContext,
@@ -25,9 +33,14 @@ export async function handleGatewayRoutes(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<boolean> {
+  if (method === 'POST' && pathname === '/api/temporary-chat') {
+    await temporaryChat(ctx, req, res);
+    return true;
+  }
+
   // GET /api/gateways
   if (method === 'GET' && pathname === '/api/gateways') {
-    sendJson(res, 200, { gateways: ctx.gatewayPool.getGateways() });
+    sendJson(res, 200, { gateways: publicGateways(ctx.gatewayPool.getGateways()) });
     return true;
   }
 
@@ -43,21 +56,88 @@ export async function handleGatewayRoutes(
     if (!list) {
       throw new HttpRequestError(400, 'gateways array is required');
     }
-    const saved = ctx.gatewayPool.saveGateways(list as GatewayEndpoint[]);
+    const saved = ctx.gatewayPool.saveGateways(ctx.gatewayPool.resolveDrafts(list as GatewayEndpoint[]));
     ctx.safetyGuard.bumpPolicyVersion();
-    sendJson(res, 200, { gateways: saved });
+    sendJson(res, 200, { gateways: publicGateways(saved) });
     return true;
   }
 
-  // GET /api/gateways/models
-  if (method === 'GET' && pathname === '/api/gateways/models') {
-    const probed = await ctx.gatewayPool.probeModels();
+  // POST tests unsaved inputs and never persists credentials, catalogs or routing.
+  if ((method === 'GET' || method === 'POST') && pathname === '/api/gateways/models') {
+    assertMasterPrincipal(req, 'Probe gateways');
+    let drafts: GatewayEndpoint[] | undefined;
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!Array.isArray(body.gateways)) throw new HttpRequestError(400, 'gateways array is required');
+      drafts = ctx.gatewayPool.resolveDrafts(body.gateways as GatewayEndpoint[]);
+    }
+    const probed = await ctx.gatewayPool.probeModels(drafts);
     const modelNames = Array.from(new Set(probed.models.map((m) => m.id)));
     sendJson(res, 200, {
-      endpoints: probed.endpoints,
+      endpoints: publicGateways(probed.endpoints),
       models: modelNames,
       probedModels: probed.models,
     });
+    return true;
+  }
+
+  // One user-triggered, billed request on the saved route only. Never accept
+  // arbitrary prompts, endpoints or credentials here, or return upstream bodies.
+  if (method === 'POST' && pathname === '/api/gateways/check-chat') {
+    assertMasterPrincipal(req, 'Check chat model');
+    const body = await readJsonBody(req);
+    const settings = ctx.getAppSettings();
+    const chat = settings.modelRouting.chat;
+    const en = settings.locale === 'en';
+    const title = (zh: string, english: string) => en ? english : zh;
+    const target = settings.gateways.find((g) => g.id === chat.gatewayId && g.enabled);
+    if (!target || !chat.modelId || target.baseUrl === PLAYGROUND_BASE_URL ||
+        body.gatewayId !== target.id || body.modelId !== chat.modelId || body.baseUrl !== target.baseUrl) {
+      throw new HttpRequestError(409, title('请先保存明确的网关和对话模型，再重新打开设置。', 'Save a specific gateway and chat model, then reopen settings.'));
+    }
+    if (checking.has(ctx)) throw new HttpRequestError(409, title('正在试发。', 'A check is in progress.'));
+    checking.add(ctx);
+    const started = Date.now();
+    try {
+      const locked = ctx.roleRequestService.resolveLockedTarget({ role: 'chat', allowPlayground: false });
+      if (locked.gatewayId !== target.id || locked.modelId !== chat.modelId) {
+        throw new HttpRequestError(409, title('请核对所选网关和模型 ID。', 'Check the gateway and model ID.'));
+      }
+      const result = await ctx.roleRequestService.executeRoleRequest({
+        role: 'chat', stepId: 'desktop_check', gatewayId: target.id, modelId: chat.modelId,
+        messages: [{ role: 'user', content: 'Reply with only OK.' }], stream: false, maxTokens: 128,
+        locale: settings.locale, singleAttempt: true, allowPlayground: false, signal: AbortSignal.timeout(30_000),
+      });
+      const { content, toolCalls, promptTokens, completionTokens, finishReason } = result.response;
+      if (finishReason === 'length' || toolCalls.length || !content.trim()) {
+        throw new HttpRequestError(422, finishReason === 'length'
+          ? title('已连接，但在试发上限内没有完整回答。', 'Connected, but the test reply was truncated.')
+          : title('网关没有返回可用的文本回答。', 'No usable text from the model.'));
+      }
+      sendJson(res, 200, {
+        ok: true, latencyMs: Math.max(1, Date.now() - started),
+        promptTokens, completionTokens,
+        estimatedUsd: promptTokens + completionTokens > 0 ? result.estimatedUsd : null,
+        budget: ctx.roleRequestService.getBudgetStatus(),
+      });
+    } catch (err) {
+      if (err instanceof HttpRequestError) throw err;
+      const code = err instanceof RoleRequestError ? err.code : '';
+      const status = err instanceof Error && err.message.match(/#key1 HTTP (\d{3})\b/)?.[1];
+      const reason =
+        code === 'DAILY_BUDGET_EXCEEDED' ? title('试发将超过今日预算，未发送。', 'Daily budget would be exceeded. Nothing sent.') :
+        code === 'PRICING_UNKNOWN' ? title('严格预算要求先填写模型价格，未发送。', 'Strict budget requires a price. Nothing sent.') :
+        code === 'MODEL_UNCONFIGURED' ? title('请选择支持对话的模型。', 'Select a chat model.') :
+        status === '401' ? title('请检查第一把密钥。', 'Check the first key.') :
+        status === '403' ? title('服务拒绝访问，请检查模型权限。', 'Access denied. Check model permissions.') :
+        status === '404' ? title('请检查接口地址和模型 ID。', 'Check the endpoint and model ID.') :
+        status === '429' ? title('限流或可用额度不足。', 'Rate limit or insufficient quota.') :
+        title('未收到有效回答，请检查连接和协议。', 'No valid answer. Check the connection and protocol.');
+      throw new HttpRequestError(code === 'DAILY_BUDGET_EXCEEDED' || code === 'PRICING_UNKNOWN' ? 402 : 422,
+        (status ? 'HTTP ' + status + ' · ' : '') + reason);
+    } finally {
+      checking.delete(ctx);
+    }
     return true;
   }
 
@@ -70,22 +150,19 @@ export async function handleGatewayRoutes(
     const modelNames = Array.from(new Set(discovered.models.map((m) => m.id)));
 
     let routing = ctx.orchestrator.getModelRouting();
-    if (autoAssign && discovered.models.length > 0) {
-      const first = discovered.models[0];
-      const second = discovered.models[1] ?? first;
-      const patch: Partial<ModelRoutingConfig> = {};
-      if (!routing.chat.modelId) patch.chat = { gatewayId: first.gatewayId, modelId: first.id };
-      if (!routing.planner.modelId) patch.planner = { gatewayId: first.gatewayId, modelId: first.id };
-      if (!routing.executor.modelId) patch.executor = { gatewayId: first.gatewayId, modelId: first.id };
-      if (!routing.reviewer.modelId) patch.reviewer = { gatewayId: second.gatewayId, modelId: second.id };
-      if (!routing.judge.modelId) patch.judge = { gatewayId: second.gatewayId, modelId: second.id };
-      if (Object.keys(patch).length > 0) {
-        routing = ctx.orchestrator.saveModelRouting(patch);
-      }
+    // Do not silently select a second model for judging, or replace an
+    // explicitly configured endpoint while the user is entering its model ID.
+    const candidates = discovered.models.filter((m) => chatCandidate(m.id));
+    const first = candidates.find((m) => m.gatewayId === routing.chat.gatewayId) ??
+      (!routing.chat.gatewayId || routing.chat.gatewayId === 'default-8317' &&
+        discovered.endpoints.some((ep) => ep.id === 'default-8317' && ep.enabled &&
+          ep.baseUrl === 'http://127.0.0.1:8317/v1') ? candidates[0] : undefined);
+    if (autoAssign && first && !routing.chat.modelId) {
+      routing = ctx.orchestrator.saveModelRouting({ chat: { gatewayId: first.gatewayId, modelId: first.id } });
     }
 
     sendJson(res, 200, {
-      endpoints: discovered.endpoints,
+      endpoints: publicGateways(discovered.endpoints),
       models: modelNames,
       probedModels: discovered.models,
       discoveredProviders: discovered.discoveredProviders,
@@ -158,7 +235,7 @@ export async function handleGatewayRoutes(
         'judge',
       ] as ModelRole[]) {
         if (routing[role]?.gatewayId === 'local-playground') {
-          patch[role] = { gatewayId: 'default-8317', modelId: '' };
+          patch[role] = { gatewayId: '', modelId: '' };
         }
       }
       if (Object.keys(patch).length > 0) {
@@ -169,7 +246,7 @@ export async function handleGatewayRoutes(
     const savedSettings = ctx.saveAppSettings({ localPlaygroundEnabled: enabled });
     sendJson(res, 200, {
       enabled,
-      gateways: savedGateways,
+      gateways: publicGateways(savedGateways),
       settings: savedSettings,
     });
     return true;
@@ -188,38 +265,13 @@ export async function handleGatewayRoutes(
   if (method === 'PUT' && pathname === '/api/pricing') {
     assertMasterPrincipal(req, 'PUT /api/pricing');
     const body = await readJsonBody(req);
-    const rawMap =
-      body.customPricing && typeof body.customPricing === 'object' && !Array.isArray(body.customPricing)
-        ? (body.customPricing as Record<string, unknown>)
-        : body;
-    const sanitized: CustomPricingMap = {};
-    for (const [k, v] of Object.entries(rawMap)) {
-      if (v && typeof v === 'object' && !Array.isArray(v)) {
-        const rec = v as Record<string, unknown>;
-        const inputUsdPerMillion = Number(rec.inputUsdPerMillion ?? rec.input);
-        const outputUsdPerMillion = Number(rec.outputUsdPerMillion ?? rec.output);
-        const cachedRaw = rec.cachedInputUsdPerMillion ?? rec.cachedInput;
-        const cachedInputUsdPerMillion =
-          cachedRaw !== undefined ? Number(cachedRaw) : undefined;
-        if (
-          Number.isFinite(inputUsdPerMillion) &&
-          inputUsdPerMillion >= 0 &&
-          Number.isFinite(outputUsdPerMillion) &&
-          outputUsdPerMillion >= 0
-        ) {
-          sanitized[k] = {
-            inputUsdPerMillion,
-            outputUsdPerMillion,
-            ...(cachedInputUsdPerMillion !== undefined &&
-            Number.isFinite(cachedInputUsdPerMillion) &&
-            cachedInputUsdPerMillion >= 0
-              ? { cachedInputUsdPerMillion }
-              : {}),
-          };
-        }
-      }
+    let sanitized: CustomPricingMap;
+    try {
+      sanitized = parseCustomPricing(Object.hasOwn(body, 'customPricing') ? body.customPricing : body);
+    } catch (error) {
+      throw new HttpRequestError(400, (error as Error).message);
     }
-    ctx.db.setSetting('model_pricing', sanitized);
+    ctx.roleRequestService.setCustomPricing(sanitized);
     sendJson(res, 200, { pricingVersion: PRICING_VERSION, customPricing: sanitized });
     return true;
   }
@@ -265,7 +317,7 @@ export async function handleGatewayRoutes(
 
   // GET /api/settings
   if (method === 'GET' && pathname === '/api/settings') {
-    sendJson(res, 200, ctx.getAppSettings());
+    sendJson(res, 200, ctx.getAppSettings(getRequestPrincipal(req).role === 'master'));
     return true;
   }
 
@@ -278,6 +330,9 @@ export async function handleGatewayRoutes(
         ? (body.settings as Record<string, unknown>)
         : body;
     const saved = ctx.saveAppSettings(patch);
+    // Screen sharing removes the control strip. Revoke access and pending
+    // proposals in the daemon as well, including after leaving streamer mode.
+    if (saved.desktop?.broadcast) ctx.livePilotBridge.stopAll();
     sendJson(res, 200, saved);
     return true;
   }
@@ -302,6 +357,8 @@ export async function handleGatewayRoutes(
         throw new HttpRequestError(400, `Capability ${geneId} is a locked security invariant`);
       }
       gene = ctx.geneCatalog.setGeneEnabled(geneId, body.enabled) ?? gene;
+      if (geneId === 'ts_extensions' && !body.enabled) ctx.extensionManager.unload();
+      if (geneId === 'live_pilot' && !body.enabled) ctx.livePilotBridge.stopAll();
       if (geneId === 'omarchy_theme_sync') {
         if (body.enabled) {
           ctx.omarchyWatcher.start();

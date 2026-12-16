@@ -1,3 +1,4 @@
+import type { RoleRequestService } from '../providers/role-request-service.js';
 import type { GatewayPool } from '../providers/gateway-pool.js';
 import type { OmniDatabase } from '../storage/database.js';
 import type { SessionTree } from '../storage/session-tree.js';
@@ -12,15 +13,18 @@ export class HandoffManager {
   private readonly db: OmniDatabase;
   private readonly sessionTree: SessionTree;
   private readonly gatewayPool: GatewayPool;
+  private readonly roleRequestService: RoleRequestService;
 
   constructor(deps: {
     db: OmniDatabase;
     sessionTree: SessionTree;
     gatewayPool: GatewayPool;
+    roleRequestService: RoleRequestService;
   }) {
     this.db = deps.db;
     this.sessionTree = deps.sessionTree;
     this.gatewayPool = deps.gatewayPool;
+    this.roleRequestService = deps.roleRequestService;
   }
 
   async draftHandoff(
@@ -92,7 +96,10 @@ export class HandoffManager {
     }
 
     const constraints: string[] = [];
-    if (space?.memory_bank_md) {
+    const memoryEnabled = this.db.getSetting<{ conversation?: { memoryTools?: boolean } }>(
+      'settings', {},
+    ).conversation?.memoryTools !== false;
+    if (memoryEnabled && space?.memory_bank_md) {
       const lines = space.memory_bank_md
         .split(/\r?\n/)
         .map((l) => l.replace(/^[-*#>\s]+/, '').trim())
@@ -167,12 +174,12 @@ export class HandoffManager {
       .getGateways()
       .find((g) => g.enabled && !g.lastError && Array.isArray(g.models) && g.models.length > 0);
 
-    if (enabledProbed && chain.length > 0) {
+    const chosen = suggestedTargetModelId || session.model_id ||
+      this.db.getSetting<{ chat?: { modelId?: string } }>('model_routing', {}).chat?.modelId;
+    if (enabledProbed && chosen && chain.length > 0) {
       try {
-        const targetModel = suggestedTargetModelId || session.model_id || enabledProbed.models![0];
-        const refined = await this.gatewayPool.completeChat({
-          gatewayId: enabledProbed.id,
-          model: targetModel,
+        const { response: refined } = await this.roleRequestService.executeRoleRequest({
+          role: 'chat', sessionId, modelId: chosen, sessionModelId: session.model_id, maxTokens: 1024,
           stream: true,
           temperature: 0.2,
           signal: AbortSignal.timeout(2500),

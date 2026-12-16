@@ -8,6 +8,8 @@ import {
   getWorkspaceGitDiff,
   revertWorkspaceGitFile,
 } from '../../runtime/git-diff.js';
+import { chatPatch } from './desktop.js';
+import { answerSideQuestion } from './side-question.js';
 import { captureScreenshot } from '../../runtime/screenshot.js';
 import type {
   AppLocale,
@@ -63,11 +65,13 @@ export async function handleSessionRoutes(
   // GET /api/bootstrap
   if (method === 'GET' && pathname === '/api/bootstrap') {
     sendJson(res, 200, {
-      spaces: ctx.db.listSpaces(),
+      spaces: ctx.db.listSpaces().map(s => getRequestPrincipal(req).role === 'master' ? s
+        : { ...s, memory_bank_md: '', project_instructions: '' }),
       sessions: ctx.db.listSessions(),
       genes: ctx.geneCatalog.listGenes(),
-      settings: ctx.getAppSettings(),
+      settings: ctx.getAppSettings(getRequestPrincipal(req).role === 'master'),
       omarchyPalette: ctx.omarchyWatcher.getCurrentPalette(),
+      terminalFamily: process.platform === 'win32' ? 'windows' : 'posix',
       budget: ctx.agentLoop.getBudgetStatus(),
       coldStart: ctx.toolRegistry.getColdStartBreakdown(),
       approvals: ctx.safetyGuard.listPending(),
@@ -97,7 +101,13 @@ export async function handleSessionRoutes(
   if (method === 'PATCH' && segments.length === 3 && segments[1] === 'spaces') {
     const spaceId = segments[2];
     const body = await readJsonBody(req);
+    assertMasterPrincipal(req, 'PATCH /api/spaces/:id');
+    if (body.projectInstructions !== undefined &&
+        (typeof body.projectInstructions !== 'string' || body.projectInstructions.length > 1500)) {
+      throw new HttpRequestError(400, 'Invalid project instructions.');
+    }
     const updated = ctx.db.updateSpace(spaceId, {
+      ...(typeof body.projectInstructions === 'string' ? { projectInstructions: body.projectInstructions.trim() } : {}),
       ...(typeof body.name === 'string' ? { name: body.name.trim() } : {}),
       ...(typeof body.workspacePath === 'string'
         ? { workspacePath: body.workspacePath.trim() }
@@ -114,6 +124,7 @@ export async function handleSessionRoutes(
   // DELETE /api/spaces/:id
   if (method === 'DELETE' && segments.length === 3 && segments[1] === 'spaces') {
     const spaceId = segments[2];
+    assertMasterPrincipal(req, 'DELETE /api/spaces/:id');
     const result = ctx.db.deleteSpace(spaceId);
     if (!result.deleted) {
       throw new HttpRequestError(400, result.reason || `Unable to delete space: ${spaceId}`);
@@ -193,7 +204,7 @@ export async function handleSessionRoutes(
       typeof body.title === 'string' && body.title.trim() ? body.title.trim() : defaultTitle;
     const session = ctx.db.createSession({
       spaceId: requestedSpaceId,
-      title,
+      title, autoTitle: body.autoTitle === true,
       uiMode: isValidUiMode(body.uiMode) ? body.uiMode : settings.uiMode,
       permissionMode: isValidPermissionMode(body.permissionMode)
         ? body.permissionMode
@@ -205,6 +216,11 @@ export async function handleSessionRoutes(
             ? body.modelId.trim()
             : null,
     });
+    if (settings.defaultStrictHonesty === true || body.strictHonesty === true) {
+      const honestMap = ctx.db.getSetting<Record<string, boolean>>('session_honest_modes', {});
+      honestMap[session.id] = true;
+      ctx.db.setSetting('session_honest_modes', honestMap);
+    }
     sendJson(res, 201, session);
     return true;
   }
@@ -232,6 +248,7 @@ export async function handleSessionRoutes(
       assertMasterPrincipal(req, 'PATCH /api/sessions/:id');
       const body = await readJsonBody(req);
       const updated = ctx.db.updateSession(sessionId, {
+        ...chatPatch(ctx, sessionId, body),
         ...(typeof body.title === 'string' ? { title: body.title } : {}),
         ...(typeof body.status === 'string'
           ? { status: body.status as 'idle' | 'running' | 'awaiting_approval' | 'completed' | 'error' }
@@ -626,6 +643,7 @@ export async function handleSessionRoutes(
 
     // POST /api/sessions/:id/send
     if (method === 'POST' && segments.length === 4 && segments[3] === 'send') {
+      if (ctx.db.getSession(sessionId)?.archived_at) throw new HttpRequestError(409, 'Restore this chat before sending.');
       const body = await readJsonBody(req);
       const content = typeof body.content === 'string' ? body.content : '';
       const attachments = Array.isArray(body.attachments)
@@ -659,12 +677,22 @@ export async function handleSessionRoutes(
         ? body.locale
         : (settings.locale ?? 'zh-CN');
 
+      const sideQuestion = /^\/btw(?:\s+([\s\S]*))?$/i.exec(content.trim());
+      if (sideQuestion) {
+        assertMasterPrincipal(req, '/btw');
+        if (attachments?.length || attachmentIds.length) {
+          throw new HttpRequestError(400, activeLocale === 'en' ? '/btw accepts text only.' : '临时侧问只接受文字。');
+        }
+        await answerSideQuestion(ctx, res, sessionId, sideQuestion[1]?.trim() ?? '', activeLocale);
+        return true;
+      }
+
       const attachedLabels =
         attachments && attachments.length > 0
           ? attachments.map((a) => a.name)
           : attachmentIds.map((docId) => ctx.db.getDocument(docId)?.display_name || docId);
 
-      const effectiveContent = content.trim()
+      let effectiveContent = content.trim()
         ? content
         : activeLocale === 'en'
           ? `Please analyze the attached file(s): ${attachedLabels.join(', ')}`
@@ -672,6 +700,7 @@ export async function handleSessionRoutes(
       const trimmedContent = effectiveContent.trim();
 
       if (trimmedContent === '/reload' || trimmedContent.startsWith('/reload ')) {
+        if (!ctx.geneCatalog.isEnabled('ts_extensions')) throw new HttpRequestError(403, 'Capability disabled: ts_extensions');
         const sess = ctx.db.getSession(sessionId);
         if (!sess) {
           throw new HttpRequestError(404, `Session not found: ${sessionId}`);
@@ -711,7 +740,32 @@ export async function handleSessionRoutes(
         return true;
       }
 
-      if (trimmedContent.startsWith('/')) {
+      let singleTurnStrictHonesty: boolean | undefined;
+
+      const skillCommand = /^\/skill:([^\s]*)/i.exec(trimmedContent);
+      let explicitSkill: { key: string; hash: string; body: string } | undefined;
+      if (skillCommand) {
+        assertMasterPrincipal(req, '/skill');
+        if (!ctx.geneCatalog.isEnabled('skills_registry')) {
+          throw new HttpRequestError(403, activeLocale === 'en' ? 'Capability disabled: skills_registry' : '声明式技能已关闭，请先在能力面板启用。');
+        }
+        const session = ctx.db.getSession(sessionId);
+        if (!session) throw new HttpRequestError(404, 'Session not found');
+        if (!skillCommand[1] || skillCommand[1].length > 128) {
+          throw new HttpRequestError(400, activeLocale === 'en' ? 'Use /skill:name [request]' : '用法为 /skill:名称 [请求]');
+        }
+        if (ctx.agentLoop.isRunning(sessionId)) {
+          throw new HttpRequestError(409, activeLocale === 'en' ? 'Wait for the current turn before invoking a skill.' : '请在本轮结束后调用技能。');
+        }
+        try {
+          const { skill, body: instructions } = ctx.skillRegistry.readSkillBody(skillCommand[1], {
+            spaceId: session.space_id, workspaceDir: ctx.resolveWorkspaceDir(sessionId), locale: activeLocale,
+          });
+          explicitSkill = { key: skill.skillKey, hash: skill.contentHash, body: instructions };
+        } catch (error) {
+          throw new HttpRequestError(403, error instanceof Error ? error.message : 'Skill unavailable');
+        }
+      } else if (trimmedContent.startsWith('/')) {
         const spaceIdx = trimmedContent.indexOf(' ');
         const cmdName = (spaceIdx === -1 ? trimmedContent : trimmedContent.slice(0, spaceIdx))
           .slice(1)
@@ -722,11 +776,73 @@ export async function handleSessionRoutes(
           throw new HttpRequestError(404, `Session not found: ${sessionId}`);
         }
 
+        if (cmdName === 'honest' || cmdName === 'strict') {
+          const honestMap = ctx.db.getSetting<Record<string, boolean>>('session_honest_modes', {});
+          const lowerArg = argsText.toLowerCase();
+          if (!lowerArg || lowerArg === 'status') {
+            const current = Boolean(honestMap[sessionId]);
+            const msgText =
+              activeLocale === 'en'
+                ? `Strict honesty mode (/honest): ${current ? 'ON' : 'OFF'} for this session.`
+                : `当前会话严格求真模式（/honest）：${current ? '已开启' : '已关闭'}。`;
+            const noteMsg = ctx.sessionTree.appendMessage({
+              sessionId,
+              role: 'system_note',
+              branchLabel: 'honest',
+              content: msgText,
+            });
+            ctx.emitEvent(sessionId, 'run.finished', { sessionId, status: 'idle', strictHonesty: current });
+            sendJson(res, 200, {
+              accepted: true,
+              mode: 'normal',
+              command: 'honest',
+              strictHonesty: current,
+              message: noteMsg,
+            });
+            return true;
+          }
+          if (lowerArg === 'on' || lowerArg === 'off') {
+            const nextVal = lowerArg === 'on';
+            honestMap[sessionId] = nextVal;
+            ctx.db.setSetting('session_honest_modes', honestMap);
+            const msgText =
+              activeLocale === 'en'
+                ? nextVal
+                  ? 'Strict honesty mode (/honest) enabled for this session. Blockers and empty lookups will be surfaced at the top without fabrication.'
+                  : 'Strict honesty mode (/honest) disabled for this session.'
+                : nextVal
+                  ? '已为当前会话开启严格求真模式（/honest）：遇做不到、检索为空或工具报错将在顶部明确告知阻塞点与缺失信息，不编造事实。'
+                  : '已为当前会话关闭严格求真模式（/honest）。';
+            const noteMsg = ctx.sessionTree.appendMessage({
+              sessionId,
+              role: 'system_note',
+              branchLabel: 'honest',
+              content: msgText,
+            });
+            ctx.emitEvent(sessionId, 'run.finished', { sessionId, status: 'idle', strictHonesty: nextVal });
+            sendJson(res, 200, {
+              accepted: true,
+              mode: 'normal',
+              command: 'honest',
+              strictHonesty: nextVal,
+              message: noteMsg,
+            });
+            return true;
+          }
+          // Single-turn `/honest <question>`: enable strictHonesty for THIS turn only without mutating session default
+          singleTurnStrictHonesty = true;
+          effectiveContent = argsText;
+        }
+
         if (cmdName === 'help') {
           const helpMarkdown =
             activeLocale === 'en'
               ? [
                   '### Available Commands',
+                  '- Desktop settings · `/settings`, `/desktop`, `/model`, `/permissions`, `/effort [none|minimal|low|medium|high|xhigh|max|default]`',
+                  '- `/btw <question>` — Billed side question, no tools or history write. Recent branch text is shared by default.',
+                  '- `/skill:name [request]` — Use a trusted skill for this turn only',
+                  '- `/honest [on|off|status|<question>]` — Strict honesty mode (alias `/strict`): surface blockers/missing facts upfront without fabrication',
                   '- `/plan <goal>` — Generate a reviewable step-by-step plan',
                   '- `/fork [name]` — Create an isolated branch from the current turn',
                   '- `/review` — Audit recent code changes and report findings',
@@ -736,6 +852,10 @@ export async function handleSessionRoutes(
                 ].join('\n')
               : [
                   '### 可用快捷命令',
+                  '- 桌面设置可用 `/settings`、`/desktop`、`/model`、`/permissions`、`/effort [none|minimal|low|medium|high|xhigh|max|default]`',
+                  '- `/btw <问题>` — 临时侧问，默认引用当前分支近期文字，可在设置中关闭。正常计费，不用工具，不写入对话',
+                  '- `/skill:名称 [请求]` — 仅本轮使用已信任的技能',
+                  '- `/honest [on|off|status|<问题>]` — 严格求真模式（别名 `/strict`）：遇做不到或查不到立即在顶部反馈阻塞与缺失项',
                   '- `/plan <目标>` — 生成可批注的分步实施计划',
                   '- `/fork [分支名]` — 从当前对话节点新建独立分支',
                   '- `/review` — 审查当前工作区代码变更并给出检查结论',
@@ -754,9 +874,13 @@ export async function handleSessionRoutes(
         }
 
         if (cmdName === 'compact') {
+          if (ctx.agentLoop.isRunning(sessionId)) {
+            throw new HttpRequestError(409, activeLocale === 'en' ? 'Wait for the current turn before compacting.' : '请在本轮结束后压缩上下文。');
+          }
           const summaryRes = ctx.agentLoop.compactSessionContext(sessionId);
-          const noteText =
-            activeLocale === 'en'
+          const noteText = !summaryRes.compacted
+            ? (activeLocale === 'en' ? 'No earlier messages to compact. History unchanged.' : '当前没有可压缩的早期消息，已保留原记录。')
+            : activeLocale === 'en'
               ? `Context compacted: ${summaryRes.beforeTokens} -> ${summaryRes.afterTokens} tokens (folded ${summaryRes.foldedToolCount} tool outputs, summarized ${summaryRes.droppedTurnsCount} earlier messages).`
               : `已完成上下文压缩：${summaryRes.beforeTokens} -> ${summaryRes.afterTokens} tokens（折叠 ${summaryRes.foldedToolCount} 条工具输出，合并摘要 ${summaryRes.droppedTurnsCount} 条早期消息）。`;
           const compactMsg = ctx.sessionTree.appendMessage({
@@ -768,12 +892,13 @@ export async function handleSessionRoutes(
           ctx.emitEvent(sessionId, 'run.finished', {
             sessionId,
             status: 'idle',
-            compacted: true,
+            compacted: summaryRes.compacted,
           });
           sendJson(res, 200, {
             accepted: true,
             mode: 'normal',
             command: 'compact',
+            compacted: summaryRes.compacted,
             beforeTokens: summaryRes.beforeTokens,
             afterTokens: summaryRes.afterTokens,
             foldedToolCount: summaryRes.foldedToolCount,
@@ -852,33 +977,35 @@ export async function handleSessionRoutes(
           return true;
         }
 
-        const workspaceDir = ctx.resolveWorkspaceDir(sessionId);
-        const cmdRes = await ctx.extensionManager.runCommand(cmdName, argsText, {
-          sessionId,
-          workspaceDir,
-        });
-        if (cmdRes.found) {
-          const outText = cmdRes.error
-            ? `/${cmdName} error: ${cmdRes.error}`
-            : cmdRes.output || `Command /${cmdName} completed`;
-          const noteMsg = ctx.sessionTree.appendMessage({
+        if (cmdName !== 'honest' && cmdName !== 'strict') {
+          const workspaceDir = ctx.resolveWorkspaceDir(sessionId);
+          const cmdRes = await ctx.extensionManager.runCommand(cmdName, argsText, {
             sessionId,
-            role: 'system_note',
-            branchLabel: cmdName,
-            content: outText,
+            workspaceDir,
           });
-          ctx.emitEvent(sessionId, 'run.finished', {
-            sessionId,
-            status: sess.status === 'running' ? 'running' : 'idle',
-          });
-          sendJson(res, 200, {
-            accepted: true,
-            mode: 'normal',
-            command: cmdName,
-            output: outText,
-            message: noteMsg,
-          });
-          return true;
+          if (cmdRes.found) {
+            const outText = cmdRes.error
+              ? `/${cmdName} error: ${cmdRes.error}`
+              : cmdRes.output || `Command /${cmdName} completed`;
+            const noteMsg = ctx.sessionTree.appendMessage({
+              sessionId,
+              role: 'system_note',
+              branchLabel: cmdName,
+              content: outText,
+            });
+            ctx.emitEvent(sessionId, 'run.finished', {
+              sessionId,
+              status: sess.status === 'running' ? 'running' : 'idle',
+            });
+            sendJson(res, 200, {
+              accepted: true,
+              mode: 'normal',
+              command: cmdName,
+              output: outText,
+              message: noteMsg,
+            });
+            return true;
+          }
         }
       }
 
@@ -892,15 +1019,24 @@ export async function handleSessionRoutes(
         typeof body.modelOverride === 'string' ? body.modelOverride : undefined;
       const piiRedaction =
         typeof body.piiRedaction === 'boolean' ? body.piiRedaction : undefined;
+      const strictHonestyOverride =
+        singleTurnStrictHonesty !== undefined
+          ? singleTurnStrictHonesty
+          : typeof body.strictHonesty === 'boolean'
+            ? body.strictHonesty
+            : undefined;
 
       const principal = getRequestPrincipal(req);
       const result = await ctx.agentLoop.sendMessage({
         sessionId,
         content: effectiveContent,
+        explicitSkill,
+        memoryDisabled: body.memoryDisabled === true,
         mode,
         roleOverride,
         modelOverride,
-        piiRedaction,
+        piiRedaction: principal.role === 'master' ? piiRedaction : undefined,
+        ...(strictHonestyOverride !== undefined ? { strictHonesty: strictHonestyOverride } : {}),
         actorId: principal.actorId,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
@@ -920,6 +1056,31 @@ export async function handleSessionRoutes(
       }
 
       sendJson(res, 200, result);
+      return true;
+    }
+
+    // GET /api/sessions/:id/honest
+    if (method === 'GET' && segments.length === 4 && segments[3] === 'honest') {
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const honestMap = ctx.db.getSetting<Record<string, boolean>>('session_honest_modes', {});
+      sendJson(res, 200, { sessionId, strictHonesty: Boolean(honestMap[sessionId]) });
+      return true;
+    }
+
+    // PUT /api/sessions/:id/honest
+    if (method === 'PUT' && segments.length === 4 && segments[3] === 'honest') {
+      assertMasterPrincipal(req, 'PUT /api/sessions/:id/honest');
+      if (!ctx.db.getSession(sessionId)) {
+        throw new HttpRequestError(404, `Session not found: ${sessionId}`);
+      }
+      const body = await readJsonBody(req);
+      const enabled = body.enabled === true || body.strictHonesty === true;
+      const honestMap = ctx.db.getSetting<Record<string, boolean>>('session_honest_modes', {});
+      honestMap[sessionId] = enabled;
+      ctx.db.setSetting('session_honest_modes', honestMap);
+      sendJson(res, 200, { sessionId, strictHonesty: enabled });
       return true;
     }
 

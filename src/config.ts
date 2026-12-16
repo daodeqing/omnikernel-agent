@@ -211,7 +211,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 
   const defaultApiKey =
     overrides.defaultApiKey ??
-    (mergedEnv.OMNIKERNEL_DEFAULT_API_KEY?.trim() || 'sk-local-gateway');
+    (mergedEnv.OMNIKERNEL_DEFAULT_API_KEY?.trim() || '');
 
   const fallbackGatewayUrls =
     overrides.fallbackGatewayUrls ??

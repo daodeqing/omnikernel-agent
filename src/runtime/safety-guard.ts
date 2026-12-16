@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ApprovalRecord, McpServerRecord, PermissionMode } from '../types.js';
+import type { AppSettings, ApprovalRecord, McpServerRecord, PermissionMode } from '../types.js';
 import type { OmniDatabase } from '../storage/database.js';
 import { probeProcessIsolationCapabilities } from './process-isolation.js';
 
@@ -72,7 +72,7 @@ function canonicalizeValue(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => canonicalizeValue(item));
   }
-  const sorted: Record<string, unknown> = {};
+  const sorted: Record<string, unknown> = Object.create(null);
   for (const key of Object.keys(value as Record<string, unknown>).sort()) {
     sorted[key] = canonicalizeValue((value as Record<string, unknown>)[key]);
   }
@@ -664,6 +664,13 @@ const KNOWN_SAFE_BUILTIN_LAZY_TOOLS = new Set([
   'browser_inspect',
   'browser_action',
   'browser_stream_dsl',
+  // Reads require an owner-shared window. The DSL creates a local, single-use
+  // proposal only. There is no model tool for accepting or attaching a window.
+  'live_pilot_probe',
+  'live_pilot_start',
+  'live_pilot_inspect',
+  'live_pilot_stream_dsl',
+  'live_pilot_stop',
 ]);
 
 const MUTATING_MCP_TOOL_RE =
@@ -998,6 +1005,22 @@ export class SafetyGuard {
     workspaceDir: string,
     options?: SafetyEvaluateOptions,
   ): SafetyEvaluation {
+    const decision = this.evaluatePolicy(toolName, args, permissionMode, workspaceDir, options);
+    // Only tighten an existing allowance. Keep the original target, risk reason and denials.
+    if (decision.allowed && ['write_file', 'edit_file', 'run_shell', 'run_program'].includes(toolName) &&
+        this.db.getSetting<Partial<AppSettings>>('settings', {}).conversation?.reviewAgentChanges) {
+      return {
+        ...decision, allowed: false, requiresApproval: !options?.unattended,
+        riskReason: '逐次审核 · Manual review required for ' + toolName,
+      };
+    }
+    return decision;
+  }
+
+  private evaluatePolicy(
+    toolName: string, args: Record<string, unknown>, permissionMode: PermissionMode,
+    workspaceDir: string, options?: SafetyEvaluateOptions,
+  ): SafetyEvaluation {
     if (toolName === 'read_file') {
       const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
       if (!rawPath) {
@@ -1274,6 +1297,14 @@ export class SafetyGuard {
       };
     }
 
+    if (toolName.startsWith('live_pilot_') && (options?.unattended ||
+        (permissionMode === 'readonly' && toolName === 'live_pilot_stream_dsl'))) {
+      return {
+        allowed: false, requiresApproval: false, action: toolName, riskLevel: 'high',
+        riskReason: 'Computer use requires an interactive session and read-only mode cannot propose input.',
+      };
+    }
+
     if (toolName === 'schedule_unattended_run') {
       return {
         allowed: false,
@@ -1370,6 +1401,42 @@ export class SafetyGuard {
     };
   }
 
+  /** This decision only permits a retry. The tool must still pass its own policy. */
+  async confirmRepeatedCall(input: {
+    sessionId: string;
+    spaceId: string;
+    actorId: string;
+    runId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    count: number;
+    signal: AbortSignal;
+    locale: 'en' | 'zh-CN';
+  }): Promise<boolean> {
+    const { sessionId, spaceId, actorId, runId, toolName, args, count, signal } = input;
+    if (signal.aborted) return false;
+    const binding = { actorId, spaceId, runId, action: 'repeat_tool', target: toolName };
+    const reason = input.locale === 'en'
+      ? `Identical call #${count} to ${toolName}. Allow this retry once? Reject to stop this turn. Other safety checks still apply.`
+      : `${toolName} 已连续第 ${count} 次请求相同参数。是否再试一次？拒绝将停止本轮，批准后仍须通过原有安全检查。`;
+    const { approval, decisionPromise } = this.requestApproval(sessionId, toolName, args, reason, binding);
+    const cancel = () => {
+      if (this.pendingDecisions.has(approval.id)) this.decideApproval(approval.id, 'rejected', 'Retry cancelled or expired');
+    };
+    const timer = setTimeout(cancel, Math.max(1, (approval.expires_at ?? Date.now()) - Date.now()));
+    timer.unref();
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      if (signal.aborted) cancel();
+      const decision = await decisionPromise;
+      return decision.approved && !signal.aborted &&
+        this.verifyAndConsumeApproval(approval.id, { ...binding, sessionId, args }).valid;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
   requestApproval(
     sessionId: string,
     toolName: string,
@@ -1447,6 +1514,14 @@ export class SafetyGuard {
 
   listPending(sessionId?: string): ApprovalRecord[] {
     return this.db.listApprovals(sessionId, 'pending');
+  }
+
+  rejectPendingRun(sessionId: string, runId: string): void {
+    for (const { approval } of this.pendingDecisions.values()) {
+      if (approval.session_id === sessionId && approval.run_id === runId) {
+        this.decideApproval(approval.id, 'rejected', 'Run cancelled');
+      }
+    }
   }
 
   rejectAllPending(reason?: string): void {

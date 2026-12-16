@@ -1,4 +1,7 @@
 import type {
+  A2aArtifactRecord,
+  A2aEndpointRecord,
+  A2aTaskRecord,
   AcpWorkerInfo,
   AppLocale,
   AppSettings,
@@ -35,11 +38,22 @@ import type {
   GrillSessionState,
   HandoffDraft,
   HookDefinition,
+  ImChannelRecord,
+  ImInboxDraftRecord,
+  ImPlatform,
   InboxReviewItem,
+  LivePilotAuditRecord,
+  LivePilotCapabilities,
+  DesktopWindow,
+  DesktopSnapshot,
+  LivePilotSessionView,
+  LocalModelLifecycleStatus,
   LspDiagnostic,
   LspStatus,
+  McpAppInstanceView,
   McpServerRecord,
   McpTransport,
+  McpUiResource,
   MemoryRecord,
   MemoryScope,
   MemorySourceType,
@@ -51,12 +65,17 @@ import type {
   PermissionMode,
   PlanProposal,
   PlanStep,
+  PtyBackendKind,
+  PtyReconnectResult,
+  PtySessionView,
   QueuedMessage,
   RagChunk,
   RagQueryResult,
   RagStatus,
   RecipeRunResult,
   RecipeSummary,
+  RepoMapResult,
+  RepoSymbolEntry,
   ResearchRunView,
   ResolvedCitationView,
   ScheduleExecutionRecord,
@@ -77,6 +96,9 @@ import type {
   SwarmRunView,
   UiMode,
   UploadSessionRecord,
+  VoiceInputConfig,
+  VoiceInputStatus,
+  VoiceProviderMode,
   WebFetchOutcome,
   WebSearchConfig,
   WebSearchResultItem,
@@ -247,10 +269,22 @@ export function buildAuthorizedUrl(path: string): string {
   return `${resolved}${sep}token=${encodeURIComponent(token)}`;
 }
 
+export interface SideAnswer {
+  includedMessages?: number;
+  truncated?: boolean;
+  text: string;
+  model: string;
+  gatewayId: string;
+  promptTokens: number;
+  completionTokens: number;
+  estimatedUsd: number;
+}
+
 async function requestJson<T>(
   path: string,
   options: RequestInit = {},
   requireAuth = true,
+  handledCodes: readonly string[] = [],
 ): Promise<T> {
   const token = getAuthToken();
   const headers = new Headers(options.headers);
@@ -286,6 +320,7 @@ async function requestJson<T>(
       (typeof data === 'string' && data) ||
       `HTTP ${res.status}`;
     const code = typeof errObj.code === 'string' ? errObj.code : undefined;
+    if (code && errObj.ok === false && handledCodes.includes(code)) return data as T;
     throw new ApiError(res.status, msg, code);
   }
 
@@ -308,6 +343,33 @@ export const api = {
     return requestJson<BootstrapPayload>('/api/bootstrap');
   },
 
+  createProject(input: { name: string; workspacePath?: string; instructions?: string; uiMode: UiMode }) {
+    return requestJson<{ space: SpaceRecord; session: SessionRecord }>('/api/desktop/projects', { method: 'POST', body: JSON.stringify(input) });
+  },
+  newIndependentChat(uiMode: UiMode) {
+    return requestJson<SessionRecord>('/api/desktop/chat', { method: 'POST', body: JSON.stringify({ uiMode }) });
+  },
+  searchChats(query: string) {
+    return requestJson<{ ids: string[] }>('/api/desktop/search', { method: 'POST', body: JSON.stringify({ query }) });
+  },
+  autoArchive(activeId: string) {
+    return requestJson<{ archived: number }>('/api/desktop/auto-archive', { method: 'POST', body: JSON.stringify({ activeId }) });
+  },
+  folders(path: string) {
+    return requestJson<{ folder: string; parent: string; children: { name: string; path: string }[] }>(
+      '/api/desktop/folders', { method: 'POST', body: JSON.stringify({ path }) });
+  },
+  checkWorkspaceTools() {
+    return requestJson<{ node: string; sqlite: string; arch: string; platform: string;
+      terminal: { preferredBackend: string; rustPortablePtyAvailable: boolean; pythonPtyHelperAvailable: boolean } }>('/api/desktop/tools');
+  },
+  desktopStorage() {
+    return requestJson<{ messages: number; chats: number; databaseBytes: number; documents: number; platform: string; defaultFolder: string }>('/api/desktop/storage');
+  },
+  importChat(input: { spaceId: string; title: string; confirmed: true; messages: { role: string; content: string }[] }) {
+    return requestJson<SessionRecord>('/api/desktop/import', { method: 'POST', body: JSON.stringify(input) });
+  },
+
   async createSpace(input: {
     name: string;
     workspacePath: string;
@@ -322,7 +384,7 @@ export const api = {
 
   async updateSpace(
     id: string,
-    patch: { name?: string; workspacePath?: string; memoryBankMd?: string },
+    patch: { name?: string; workspacePath?: string; memoryBankMd?: string; projectInstructions?: string },
   ): Promise<SpaceRecord> {
     const res = await requestJson<SpaceRecord | { space: SpaceRecord }>(
       `/api/spaces/${encodeURIComponent(id)}`,
@@ -365,6 +427,7 @@ export const api = {
   async createSession(input: {
     spaceId?: string;
     title: string;
+    autoTitle?: boolean;
     uiMode?: UiMode;
     permissionMode?: PermissionMode;
     modelId?: string | null;
@@ -381,9 +444,9 @@ export const api = {
     patch: Partial<
       Pick<
         SessionRecord,
-        'title' | 'status' | 'active_leaf_id' | 'ui_mode' | 'permission_mode' | 'model_id'
+        'title' | 'status' | 'active_leaf_id' | 'ui_mode' | 'permission_mode' | 'model_id' | 'reasoning_effort'
       >
-    >,
+    > & { pinned?: boolean; archived?: boolean },
   ): Promise<SessionRecord> {
     const res = await requestJson<SessionRecord | { session: SessionRecord }>(
       `/api/sessions/${encodeURIComponent(id)}`,
@@ -506,6 +569,20 @@ export const api = {
     });
   },
 
+  temporaryChat(input: {
+    gatewayId: string; modelId: string; baseUrl: string;
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  }, signal: AbortSignal): Promise<{ text: string; truncated: boolean; model: string; estimatedUsd: number; budget: BootstrapPayload['budget'] }> {
+    return requestJson('/api/temporary-chat', { method: 'POST', signal, cache: 'no-store', body: JSON.stringify(input) });
+  },
+
+  askSideQuestion(sessionId: string, content: string, locale: AppLocale, signal: AbortSignal):
+    Promise<{ sideAnswer: SideAnswer; budget: BootstrapPayload['budget'] }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/send`, {
+      method: 'POST', signal, body: JSON.stringify({ content, locale }),
+    });
+  },
+
   sendMessage(
     sessionId: string,
     input: {
@@ -514,6 +591,7 @@ export const api = {
       roleOverride?: ModelRole;
       modelOverride?: string;
       piiRedaction?: boolean;
+      memoryDisabled?: boolean;
       attachments?: AttachmentInput[];
       attachmentIds?: string[];
       locale?: AppLocale;
@@ -525,6 +603,7 @@ export const api = {
     message?: MessageRecord;
     queued?: QueuedMessage;
     command?: string;
+    strictHonesty?: boolean;
     plan?: PlanProposal;
     review?: CrossReviewResult;
     error?: string;
@@ -749,8 +828,15 @@ export const api = {
     return unwrapField<GatewayEndpoint[]>(res, 'gateways');
   },
 
-  probeGatewayModels(): Promise<{ endpoints: GatewayEndpoint[]; models: string[] }> {
-    return requestJson('/api/gateways/models');
+  probeGatewayModels(gateways: GatewayEndpoint[]): Promise<{ endpoints: GatewayEndpoint[]; models: string[] }> {
+    return requestJson('/api/gateways/models', { method: 'POST', body: JSON.stringify({ gateways }) });
+  },
+
+  checkChat(target: { gatewayId: string; baseUrl: string; modelId: string }): Promise<{
+    ok: true; latencyMs: number; promptTokens: number; completionTokens: number;
+    estimatedUsd: number | null; budget: BootstrapPayload['budget'];
+  }> {
+    return requestJson('/api/gateways/check-chat', { method: 'POST', body: JSON.stringify(target) });
   },
 
   discoverGateways(autoAssign = true): Promise<{
@@ -803,7 +889,10 @@ export const api = {
     return unwrapField<AppSettings>(res, 'settings');
   },
 
-  async saveSettings(settings: Partial<AppSettings>): Promise<AppSettings> {
+  async saveSettings(settings: Omit<Partial<AppSettings>, 'conversation' | 'desktop'> & {
+    desktop?: Partial<AppSettings['desktop']>;
+    conversation?: Partial<AppSettings['conversation']>;
+  }): Promise<AppSettings> {
     const res = await requestJson<AppSettings | { settings: AppSettings }>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(settings),
@@ -1470,7 +1559,22 @@ export const api = {
     return requestJson(`/api/skills${q ? `?${q}` : ''}`);
   },
 
-  addSkillRoot(input: { scope: 'project' | 'user'; path: string; spaceId?: string }): Promise<{
+  skillDirectories(sessionId: string): Promise<{
+    roots: (SkillRootConfig & { exists: boolean })[];
+    choices: Array<Pick<SkillRootConfig, 'scope' | 'path'> & { label: string }>;
+  }> {
+    return requestJson('/api/skills/directories?sessionId=' + encodeURIComponent(sessionId));
+  },
+
+  removeSkillRoot(id: string): Promise<{ removed: boolean }> {
+    return requestJson('/api/skills/roots/' + encodeURIComponent(id), { method: 'DELETE' });
+  },
+
+  previewSkill(key: string, sessionId: string): Promise<{ body: string; contentHash: string }> {
+    return requestJson('/api/skills/' + encodeURIComponent(key) + '/preview?sessionId=' + encodeURIComponent(sessionId));
+  },
+
+  addSkillRoot(input: { checkDirectory?: boolean; scope: 'project' | 'user'; path: string; spaceId?: string }): Promise<{
     root: SkillRootConfig;
     roots: SkillRootConfig[];
   }> {
@@ -1482,7 +1586,7 @@ export const api = {
 
   trustSkill(
     skillKey: string,
-    opts: { spaceId?: string; sessionId?: string } = {},
+    opts: { spaceId?: string; sessionId?: string; expectedHash?: string } = {},
   ): Promise<{ skill: SkillIndexEntry }> {
     return requestJson(`/api/skills/${encodeURIComponent(skillKey)}/trust`, {
       method: 'POST',
@@ -1919,6 +2023,8 @@ export const api = {
     enabled: boolean;
     available: boolean;
     adapterMode: BrowserAdapterMode;
+    driverAvailable?: boolean;
+    restrictedToLocalTestOrigins?: boolean;
     executablePath?: string | null;
     reason?: string;
   }> {
@@ -1977,7 +2083,7 @@ export const api = {
     return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/pick`, {
       method: 'POST',
       body: JSON.stringify(query),
-    });
+    }, true, ['AMBIGUOUS_ELEMENT_REF', 'ELEMENT_NOT_FOUND']);
   },
 
   executeBrowserAction(
@@ -2005,7 +2111,7 @@ export const api = {
     return requestJson(`/api/browser/sessions/${encodeURIComponent(browserSessionId)}/action`, {
       method: 'POST',
       body: JSON.stringify(input),
-    });
+    }, true, ['STALE_ELEMENT_REF', 'ELEMENT_NOT_FOUND']);
   },
 
   streamBrowserDsl(
@@ -2093,4 +2199,420 @@ export const api = {
       method: 'DELETE',
     });
   },
+
+  // --- Wave 5: Interactive PTY, LivePilot Sidecar & Voice Input ---
+
+  getPtyCapabilities(): Promise<{
+    enabled: boolean;
+    preferredBackend: PtyBackendKind;
+    rustPortablePtyAvailable: boolean;
+    pythonPtyHelperAvailable: boolean;
+    nodeNativeAddonsUsed: false;
+  }> {
+    return requestJson('/api/pty/capabilities');
+  },
+
+  listPtySessions(sessionId?: string): Promise<{ enabled: boolean; sessions: PtySessionView[] }> {
+    const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    return requestJson(`/api/pty/sessions${q}`);
+  },
+
+  createPtySession(input: {
+    sessionId: string;
+    cwd?: string;
+    shell?: string;
+    cols?: number;
+    rows?: number;
+  }): Promise<{ pty: PtySessionView }> {
+    return requestJson('/api/pty/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  reconnectPtySession(ptyId: string, afterSeq = 0): Promise<PtyReconnectResult> {
+    return requestJson(
+      `/api/pty/sessions/${encodeURIComponent(ptyId)}/reconnect?afterSeq=${Math.max(0, afterSeq)}`,
+    );
+  },
+
+  sendPtyInput(
+    ptyId: string,
+    input: { data: string; source?: 'human' | 'agent'; sensitive?: boolean },
+  ): Promise<{ ok: boolean; seq?: number; redacted?: boolean; blocked?: boolean; reason?: string }> {
+    return requestJson(`/api/pty/sessions/${encodeURIComponent(ptyId)}/input`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  resizePtySession(ptyId: string, cols: number, rows: number): Promise<{ pty: PtySessionView }> {
+    return requestJson(`/api/pty/sessions/${encodeURIComponent(ptyId)}/resize`, {
+      method: 'POST',
+      body: JSON.stringify({ cols, rows }),
+    });
+  },
+
+  sendPtySignal(
+    ptyId: string,
+    signal: 'SIGINT' | 'SIGTERM' = 'SIGINT',
+  ): Promise<{ pty: PtySessionView; signal: string }> {
+    return requestJson(`/api/pty/sessions/${encodeURIComponent(ptyId)}/signal`, {
+      method: 'POST',
+      body: JSON.stringify({ signal }),
+    });
+  },
+
+  setPtyTakeover(
+    ptyId: string,
+    active: boolean,
+    reason?: string,
+  ): Promise<{ session: PtySessionView; clearedAgentQueueCount: number }> {
+    return requestJson(`/api/pty/sessions/${encodeURIComponent(ptyId)}/takeover`, {
+      method: 'POST',
+      body: JSON.stringify({ active, reason }),
+    });
+  },
+
+  closePtySession(ptyId: string): Promise<{ pty: PtySessionView }> {
+    return requestJson(`/api/pty/sessions/${encodeURIComponent(ptyId)}/close`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  getLivePilotCapabilities(): Promise<{ enabled: boolean; capabilities: LivePilotCapabilities }> {
+    return requestJson('/api/live-pilot/capabilities');
+  },
+
+  listLivePilotSessions(
+    sessionId?: string,
+  ): Promise<{ enabled: boolean; sessions: LivePilotSessionView[] }> {
+    const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    return requestJson(`/api/live-pilot/sessions${q}`);
+  },
+
+  desktopWindows(): Promise<{ windows: DesktopWindow[] }> {
+    return requestJson('/api/live-pilot/windows');
+  },
+
+  desktopSnapshot(id: string, op: 'snapshot' | 'inspect' | 'propose', values?: { controlId: string; text?: string }): Promise<DesktopSnapshot> {
+    return requestJson('/api/live-pilot/sessions/' + encodeURIComponent(id) + '/' + op, {
+      method: 'POST', body: JSON.stringify(values ?? {}),
+    });
+  },
+
+  decideWindowAction(pilotId: string, id: string, accept: boolean): Promise<{ snapshot: DesktopSnapshot; status: string }> {
+    return requestJson('/api/live-pilot/sessions/' + encodeURIComponent(pilotId) + '/decide', {
+      method: 'POST', body: JSON.stringify({ id, accept }),
+    });
+  },
+
+  startLivePilotSession(input: {
+    ownerSelected?: boolean;
+    shareWithAgent?: boolean;
+    sessionId: string;
+    lockedWindowId?: string;
+    lockedWindowTitle?: string;
+    desktopTarget?: 'native' | 'isolated_virtual_desktop';
+  }): Promise<{ pilot: LivePilotSessionView }> {
+    return requestJson('/api/live-pilot/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  emergencyStopLivePilot(
+    pilotSessionId: string,
+    reason?: string,
+  ): Promise<{ session: LivePilotSessionView; clearedQueueCount: number }> {
+    return requestJson(
+      `/api/live-pilot/sessions/${encodeURIComponent(pilotSessionId)}/emergency-stop`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+    );
+  },
+
+  stopLivePilotSession(pilotSessionId: string): Promise<{ pilot: LivePilotSessionView }> {
+    return requestJson(`/api/live-pilot/sessions/${encodeURIComponent(pilotSessionId)}/stop`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  getLivePilotAudit(
+    pilotSessionId: string,
+    limit = 50,
+  ): Promise<{ audit: LivePilotAuditRecord[] }> {
+    return requestJson(
+      `/api/live-pilot/sessions/${encodeURIComponent(pilotSessionId)}/audit?limit=${limit}`,
+    );
+  },
+
+  getVoiceStatus(): Promise<VoiceInputStatus> {
+    return requestJson('/api/voice/status');
+  },
+
+  saveVoiceConfig(patch: Partial<VoiceInputConfig>): Promise<{
+    config: VoiceInputConfig;
+    status: VoiceInputStatus;
+  }> {
+    return requestJson('/api/voice/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  transcribeVoice(input: {
+    sessionId?: string;
+    configVersion?: string;
+    audioBase64?: string;
+    mimeType?: string;
+    language?: string;
+    provider?: VoiceProviderMode;
+    browserTranscript?: string;
+  }, signal?: AbortSignal): Promise<{
+    text: string;
+    draftOnly: true;
+    autoSend: false;
+    deviceReleased: true;
+    audioRetained: false;
+    residualAudioFiles: number;
+  }> {
+    return requestJson('/api/voice/transcribe', {
+      method: 'POST',
+      signal,
+      body: JSON.stringify(input),
+    });
+  },
+
+  stopVoice(): Promise<{ released: true; activeSessions: number; residualAudioFiles: number }> {
+    return requestJson('/api/voice/stop', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  // --- Wave 6: /honest Mode, Repo Symbol Map, Local Model Residency & Idle TTL ---
+
+  getSessionHonest(sessionId: string): Promise<{ sessionId: string; strictHonesty: boolean }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/honest`);
+  },
+
+  setSessionHonest(
+    sessionId: string,
+    enabled: boolean,
+  ): Promise<{ sessionId: string; strictHonesty: boolean }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/honest`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  getRepoMap(params: {
+    sessionId?: string;
+    query?: string;
+    tokenBudget?: number;
+    maxSymbols?: number;
+    forceFallback?: boolean;
+  } = {}): Promise<RepoMapResult> {
+    const qs = new URLSearchParams();
+    if (params.sessionId) qs.set('sessionId', params.sessionId);
+    if (params.query) qs.set('query', params.query);
+    if (params.tokenBudget) qs.set('tokenBudget', String(params.tokenBudget));
+    if (params.maxSymbols) qs.set('maxSymbols', String(params.maxSymbols));
+    if (params.forceFallback) qs.set('forceFallback', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/repo-map${suffix}`);
+  },
+
+  queryRepoMap(input: {
+    sessionId?: string;
+    workspaceDir?: string;
+    query?: string;
+    focusFiles?: string[];
+    tokenBudget?: number;
+    maxSymbols?: number;
+    unsavedOverlays?: Record<string, string>;
+    forceFallback?: boolean;
+  }): Promise<RepoMapResult> {
+    return requestJson('/api/repo-map/query', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getLocalModelsStatus(): Promise<LocalModelLifecycleStatus> {
+    return requestJson('/api/gateways/local-models/status');
+  },
+
+  loadLocalModel(input: {
+    gatewayId: string;
+    modelId: string;
+    ttlSeconds?: number;
+  }): Promise<{
+    instance: LocalModelLifecycleStatus['supportedGateways'][number]['instances'][number];
+    reused: boolean;
+    loadedFresh: boolean;
+  }> {
+    return requestJson('/api/gateways/local-models/load', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  setLocalModelTtl(input: {
+    gatewayId: string;
+    modelId?: string;
+    ttlSeconds: number;
+  }): Promise<{ updated: number; ttlSeconds: number }> {
+    return requestJson('/api/gateways/local-models/ttl', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  evictLocalModel(input: {
+    gatewayId: string;
+    modelId: string;
+  }): Promise<{ evicted: boolean; modelId: string }> {
+    return requestJson('/api/gateways/local-models/evict', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  sweepLocalModels(nowMs?: number): Promise<{ evictedKeys: string[]; skippedExternalCount: number }> {
+    return requestJson('/api/gateways/local-models/sweep', {
+      method: 'POST',
+      body: JSON.stringify(nowMs !== undefined ? { nowMs } : {}),
+    });
+  },
+
+  // --- Wave 7: IM External Task Entry, A2A v1.0 Bridge, MCP Apps ---
+
+  getImStatus(): Promise<{
+    enabled: boolean;
+    channelsCount: number;
+    pendingDraftsCount: number;
+    pollingActive: boolean;
+  }> {
+    return requestJson('/api/im/status');
+  },
+
+  listImChannels(): Promise<{ enabled: boolean; channels: ImChannelRecord[] }> {
+    return requestJson('/api/im/channels');
+  },
+
+  createImChannel(input: {
+    name: string;
+    platform: ImPlatform;
+    enabled?: boolean;
+    config?: Record<string, unknown>;
+  }): Promise<{ channel: ImChannelRecord }> {
+    return requestJson('/api/im/channels', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteImChannel(channelId: string): Promise<{ deleted: boolean }> {
+    return requestJson(`/api/im/channels/${encodeURIComponent(channelId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listImDrafts(status?: string): Promise<{ enabled: boolean; drafts: ImInboxDraftRecord[] }> {
+    const q = status ? `?status=${encodeURIComponent(status)}` : '';
+    return requestJson(`/api/im/drafts${q}`);
+  },
+
+  previewImReply(draftId: string, replyText: string): Promise<{ draft: ImInboxDraftRecord }> {
+    return requestJson(`/api/im/drafts/${encodeURIComponent(draftId)}/preview-reply`, {
+      method: 'POST',
+      body: JSON.stringify({ replyText }),
+    });
+  },
+
+  sendImReply(
+    draftId: string,
+    confirmed: boolean,
+  ): Promise<{ draft: ImInboxDraftRecord; delivered: boolean; destination: string }> {
+    return requestJson(`/api/im/drafts/${encodeURIComponent(draftId)}/send-reply`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmed }),
+    });
+  },
+
+  getA2aStatus(): Promise<{
+    enabled: boolean;
+    endpointsCount: number;
+    tasksCount: number;
+    needsReconcileCount: number;
+  }> {
+    return requestJson('/api/a2a/status');
+  },
+
+  listA2aEndpoints(): Promise<{ enabled: boolean; endpoints: A2aEndpointRecord[] }> {
+    return requestJson('/api/a2a/endpoints');
+  },
+
+  upsertA2aEndpoint(input: {
+    endpointId?: string;
+    name: string;
+    baseUrl: string;
+    agentCardUrl?: string;
+    authHeaderName?: string;
+    authToken?: string;
+    enabled?: boolean;
+  }): Promise<{ endpoint: A2aEndpointRecord }> {
+    return requestJson('/api/a2a/endpoints', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteA2aEndpoint(endpointId: string): Promise<{ deleted: boolean }> {
+    return requestJson(`/api/a2a/endpoints/${encodeURIComponent(endpointId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listA2aTasks(sessionId?: string): Promise<{ enabled: boolean; tasks: A2aTaskRecord[] }> {
+    const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    return requestJson(`/api/a2a/tasks${q}`);
+  },
+
+  dispatchA2aTask(input: {
+    endpointId: string;
+    sessionId: string;
+    contextId?: string;
+    prompt: string;
+  }): Promise<{ task: A2aTaskRecord; artifacts: A2aArtifactRecord[] }> {
+    return requestJson('/api/a2a/tasks', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  listMcpAppResources(
+    serverId?: string,
+  ): Promise<{ enabled: boolean; resources: McpUiResource[]; instances: McpAppInstanceView[] }> {
+    const q = serverId ? `?serverId=${encodeURIComponent(serverId)}` : '';
+    return requestJson(`/api/mcp-apps/resources${q}`);
+  },
+
+  renderMcpApp(input: {
+    serverId: string;
+    resourceUri: string;
+    sessionId?: string;
+    clientSupportsIsolation?: boolean;
+    isolationAvailable?: boolean;
+  }): Promise<{ instance: McpAppInstanceView }> {
+    return requestJson('/api/mcp-apps/render', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
 };
+
+export type { RepoSymbolEntry };

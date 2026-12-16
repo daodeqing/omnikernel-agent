@@ -13,6 +13,7 @@ jobs:
   build-desktop:
     name: Tauri v2 Desktop (${{ matrix.platform }})
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -25,60 +26,56 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Verify Tauri v2 project exists
-        id: check_tauri
-        shell: bash
-        run: |
-          if [ -f src-tauri/tauri.conf.json ] && [ -f package.json ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "src-tauri/tauri.conf.json not yet scaffolded. Skipping native binary compile cleanly."
-          fi
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 24
-        if: steps.check_tauri.outputs.ready == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
+      - name: Setup Python for release validation
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Setup Rust stable toolchain
-        if: steps.check_tauri.outputs.ready == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Rust cache
-        if: steps.check_tauri.outputs.ready == 'true'
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: |
+            ./src-tauri -> target
+            ./src-pty-helper -> target
 
       - name: Install Linux/Wayland WebKitGTK dependencies
-        if: steps.check_tauri.outputs.ready == 'true' && matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-22.04'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev
+          # Only Ubuntu packages are needed. Unrelated runner feeds can fail independently.
+          source_list=/etc/apt/sources.list.d/ubuntu.sources
+          if [[ ! -s "$source_list" ]]; then source_list=/etc/apt/sources.list; fi
+          test -s "$source_list"
+          apt_options=(-o "Dir::Etc::sourcelist=$source_list" -o "Dir::Etc::sourceparts=-" -o Acquire::Retries=3)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y fonts-noto-cjk libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev xvfb xauth
 
-      - name: Install JS dependencies & build web/daemon bundles
-        if: steps.check_tauri.outputs.ready == 'true'
+      - name: Install locked dependencies
         shell: bash
         run: |
-          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-          if [ -f web/package.json ]; then
-            npm --prefix web ci --no-audit --no-fund || npm --prefix web install --no-audit --no-fund
-          fi
-          npm run build
-          node scripts/prepare-sidecar.mjs
+          npm ci --no-audit --no-fund
+          npm --prefix web ci --no-audit --no-fund
 
-      - name: Build Tauri v2 Native Installers (workflow_dispatch / dry build)
-        if: steps.check_tauri.outputs.ready == 'true' && !startsWith(github.ref, 'refs/tags/v')
+      # Tauri beforeBuildCommand builds the web UI, daemon, Node and PTY sidecars.
+      - name: Build Tauri v2 Native Installers (workflow_dispatch)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: npx @tauri-apps/cli build
+        run: npm run tauri -- build
 
       - name: Build & Publish Tauri v2 Release Assets (tag v*)
-        if: steps.check_tauri.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -87,59 +84,109 @@ jobs:
           projectPath: .
           tagName: ${{ github.ref_name }}
           releaseName: 'OmniKernel Agent ${{ github.ref_name }}'
-          releaseBody: 'Zero-dependency standalone desktop installers & portable archives (Windows .exe/.msi/.zip and Linux/Omarchy .AppImage/.deb/.tar.gz).'
+          releaseBody: 'Zero-dependency standalone desktop installers & portable archives (Windows .exe/.msi/.zip and Linux/Omarchy .AppImage/.deb/.pkg.tar.zst/.tar.gz).'
           releaseDraft: true
           prerelease: false
 
-      - name: Package Zero-Install Portable Archive (Windows zip)
-        if: steps.check_tauri.outputs.ready == 'true' && matrix.platform == 'windows-latest'
-        shell: pwsh
-        run: |
-          $stage = Join-Path $env:RUNNER_TEMP "OmniKernel-Agent-windows-x64"
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "src-tauri/target/release/omnikernel-agent.exe" $stage
-          Copy-Item "src-tauri/target/release/omnikernel-node.exe" $stage
-          Copy-Item "dist/daemon.mjs" $stage
-          Copy-Item -Recurse "web/dist" (Join-Path $stage "web-dist")
-          New-Item -ItemType Directory -Force -Path "src-tauri/target/release/bundle" | Out-Null
-          Compress-Archive -Path "$stage/*" -DestinationPath "src-tauri/target/release/bundle/OmniKernel-Agent-windows-x64-portable.zip" -Force
-
-      - name: Package Zero-Install Portable Archive (Linux/Omarchy tar.gz)
-        if: steps.check_tauri.outputs.ready == 'true' && matrix.platform == 'ubuntu-22.04'
+      - name: Install locked Chromium for the packaged driver smoke test
         shell: bash
         run: |
-          STAGE="${RUNNER_TEMP}/omnikernel-portable"
-          APP_DIR="${STAGE}/OmniKernel-Agent-linux-x64"
-          rm -rf "${STAGE}"
-          mkdir -p "${APP_DIR}" "src-tauri/target/release/bundle"
-          cp "src-tauri/target/release/omnikernel-agent" "${APP_DIR}/"
-          cp "src-tauri/target/release/omnikernel-node" "${APP_DIR}/"
-          cp "dist/daemon.mjs" "${APP_DIR}/"
-          cp -a "web/dist" "${APP_DIR}/web-dist"
-          cat > "${APP_DIR}/OmniKernel.sh" <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-          exec "${DIR}/omnikernel-agent" "$@"
-          EOF
-          chmod +x "${APP_DIR}/omnikernel-agent" "${APP_DIR}/omnikernel-node" "${APP_DIR}/OmniKernel.sh"
-          tar -czf "src-tauri/target/release/bundle/OmniKernel-Agent-linux-x64-portable.tar.gz" -C "${STAGE}" "OmniKernel-Agent-linux-x64"
+          node node_modules/playwright-core/cli.js install chromium --no-shell
+          node --input-type=module -e "import { chromium } from 'playwright-core'; import fs from 'node:fs'; fs.appendFileSync(process.env.GITHUB_ENV, 'CHROME_PATH=' + chromium.executablePath() + '\n')"
+
+      - name: Verify isolated runtime, Chromium actions and every bundled asset
+        shell: bash
+        run: node scripts/verify-sidecars.mjs --release
+
+      - name: Verify upgrade, adapters and conversation controls against the release daemon
+        shell: bash
+        run: |
+          node scripts/verify-settings-upgrade.mjs
+          node scripts/verify-wave9.mjs --service-only
+          node scripts/verify-wave10.mjs
+          node scripts/verify-wave11.mjs
+
+      - name: Verify selected-window actions with the bundled Windows helper
+        if: runner.os == 'Windows'
+        run: node scripts/verify-desktop-window.mjs --release
+
+      - name: Verify standalone Linux app and Debian package
+        if: runner.os == 'Linux'
+        run: npm run verify:standalone
+
+      - name: Build Arch package for Omarchy from the same binaries
+        if: runner.os == 'Linux'
+        run: bash scripts/package-omarchy.sh
+
+      - name: Package portable archive, check installers and generate SHA-256 manifest
+        shell: bash
+        run: |
+          python scripts/package-desktop.py
+          cd src-tauri/target/release/bundle
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Ensure WebView2 is available on the Windows test runner
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          function Get-WebViewRuntimeVersion {
+            $appId = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            foreach ($key in @("HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$appId",
+                               "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$appId")) {
+              $version = Get-ItemPropertyValue -LiteralPath $key -Name pv -ErrorAction SilentlyContinue
+              if ($version -and $version -ne '0.0.0.0') { return $version }
+            }
+          }
+          $version = Get-WebViewRuntimeVersion
+          if (-not $version) {
+            choco install webview2-runtime --yes --no-progress --require-checksums
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to provision WebView2 on the release runner' }
+            $version = Get-WebViewRuntimeVersion
+          }
+          if (-not $version) { throw 'WebView2 runtime not registered' }
+          Write-Host "Microsoft WebView2 runtime $version"
+
+      - name: Open the extracted portable ZIP in Windows WebView2 and exercise the UI
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          # WebView2 150+ ignores environment switch overrides on elevated hosts.
+          # Only the disposable hosted VM and the extracted app get the test port.
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a GitHub-hosted VM' }
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          try { $port = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
+          $app = 'omnikernel-agent.exe'
+          $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey(
+            'SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments')
+          try {
+            if ($null -ne $key.GetValue($app)) { throw 'Refusing to replace an existing policy' }
+            $key.SetValue($app, "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$port")
+            try {
+              node scripts/verify-windows-desktop.mjs $port
+              if ($LASTEXITCODE -ne 0) { throw "Desktop smoke test exited with $LASTEXITCODE" }
+            } finally {
+              $key.DeleteValue($app)
+            }
+          } finally {
+            $key.Dispose()
+          }
 
       - name: Attach Portable Archive to GitHub Release (tag v*)
-        if: steps.check_tauri.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           shopt -s nullglob
-          FILES=(src-tauri/target/release/bundle/*portable*)
+          FILES=(src-tauri/target/release/bundle/*portable* src-tauri/target/release/bundle/*.pkg.tar.zst)
           if [ ${#FILES[@]} -gt 0 ]; then
-            gh release upload "${{ github.ref_name }}" "${FILES[@]}" --clobber
+            gh release upload "$GITHUB_REF_NAME" "${FILES[@]}" --clobber
           fi
 
       - name: Upload compiled desktop artifacts
-        if: steps.check_tauri.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: omnikernel-${{ matrix.target_label }}
@@ -149,4 +196,7 @@ jobs:
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/*portable*
-          if-no-files-found: warn
+            src-tauri/target/release/bundle/*.pkg.tar.zst
+            src-tauri/target/release/bundle/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0

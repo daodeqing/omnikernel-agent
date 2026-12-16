@@ -6,11 +6,26 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      openai_check:
+        description: Optional fixed OpenAI check (probe is unauthenticated, single can incur a charge)
+        type: choice
+        options:
+          - 'off'
+          - probe
+          - single
+        default: 'off'
+
+permissions:
+  contents: read
 
 jobs:
   verify:
     name: Build & Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      OMNIKERNEL_EXPECT_RUST_PTY: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +34,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Keep Windows fixtures under the runner's long path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
 
       - name: Check blueprint integrity
         shell: bash
@@ -36,13 +60,47 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Setup Python for tooling and fallback checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust for the PTY helper
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Install root & web dependencies
         shell: bash
         run: |
-          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-          if [ -f web/package.json ]; then
-            npm --prefix web ci --no-audit --no-fund || npm --prefix web install --no-audit --no-fund
-          fi
+          npm ci --no-audit --no-fund
+          npm --prefix web ci --no-audit --no-fund
+
+      - name: Install Chinese fonts for Linux screenshots
+        if: runner.os == 'Linux'
+        run: |
+          # Only Ubuntu packages are needed. Unrelated runner feeds can fail independently.
+          source_list=/etc/apt/sources.list.d/ubuntu.sources
+          if [[ ! -s "$source_list" ]]; then source_list=/etc/apt/sources.list; fi
+          test -s "$source_list"
+          apt_options=(-o "Dir::Etc::sourcelist=$source_list" -o "Dir::Etc::sourceparts=-" -o Acquire::Retries=3)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y fonts-noto-cjk
+
+      - name: Install pinned Chromium for browser regressions
+        shell: bash
+        run: |
+          node node_modules/playwright-core/cli.js install chromium --no-shell
+          node --input-type=module -e "import { chromium } from 'playwright-core'; import fs from 'node:fs'; fs.appendFileSync(process.env.GITHUB_ENV, 'CHROME_PATH=' + chromium.executablePath() + '\n')"
+
+      - name: Select the system Chrome for sandboxed desktop actions
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # Ubuntu's Chrome profile applies to the system installation. Keep
+          # CHROME_PATH on the pinned Playwright build for the UI test runner.
+          chrome=/opt/google/chrome/chrome
+          test -x "$chrome"
+          "$chrome" --version
+          echo "OMNIKERNEL_CHROME_PATH=$chrome" >> "$GITHUB_ENV"
 
       - name: Validate shell & launcher scripts
         shell: bash
@@ -50,9 +108,15 @@ jobs:
           bash -n scripts/install-omarchy.sh
           bash -n packaging/omarchy/omnikernel-wayland.sh
           bash -n packaging/arch/PKGBUILD
+          bash -n scripts/package-omarchy.sh
+          python -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/package-desktop.py').read_text(encoding='utf-8'))"
           node --check scripts/launcher.mjs
           node --check scripts/prepare-sidecar.mjs
           node --check scripts/verify-standalone-app.mjs
+          node --check scripts/verify-windows-desktop.mjs
+          node --check scripts/verify-desktop-window.mjs
+          node --check scripts/verify-wave10.mjs
+          node --check scripts/verify-wave11.mjs
 
       - name: Typecheck
         shell: bash
@@ -61,6 +125,19 @@ jobs:
       - name: Build Daemon & Web UI
         shell: bash
         run: npm run build
+
+      - name: Inspect settings across a daemon restart
+        run: node scripts/verify-settings-upgrade.mjs
+
+      - name: Verify official OpenAI rejection handling without credentials
+        if: github.event_name == 'workflow_dispatch' && inputs.openai_check == 'probe' && runner.os == 'Linux'
+        run: node scripts/verify-openai-live.mjs probe
+
+      - name: Boot isolated Node, Rust helper and Chromium driver and exercise the packaged browser
+        shell: bash
+        run: |
+          npm run prepare:sidecar
+          node scripts/verify-sidecars.mjs
 
       - name: Run Phase 1 Automated Verification Suite
         shell: bash
@@ -73,3 +150,80 @@ jobs:
       - name: Run Phase 3 Automated Verification Suite
         shell: bash
         run: node scripts/verify-phase3.mjs
+
+      - name: Run Wave 1–11 end-to-end regressions
+        env:
+          OMNIKERNEL_WAVE11_SCREENSHOT_DIR: ${{ runner.temp }}/wave11-ui
+          OMNIKERNEL_WAVE10_SCREENSHOT_DIR: ${{ runner.temp }}/wave10-ui
+          OMNIKERNEL_WAVE9_SCREENSHOT_DIR: ${{ runner.temp }}/wave9-ui
+          OMNIKERNEL_WAVE8_SCREENSHOT_DIR: ${{ runner.temp }}/wave8-ui
+        run: ${{ matrix.os == 'windows-latest' && 'npm.cmd' || 'npm' }} run verify:waves
+
+      - name: Read back reviewed actions in an isolated Win32 window
+        if: runner.os == 'Windows'
+        run: node scripts/verify-desktop-window.mjs
+
+      - name: Verify real Chromium UI
+        shell: bash
+        run: npm run verify:ui
+
+      - name: Upload Wave 11 project and settings fixture screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wave11-ui-${{ matrix.os }}
+          path: ${{ runner.temp }}/wave11-ui/*.png
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Wave 10 desktop fixture screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wave10-ui-${{ matrix.os }}
+          path: ${{ runner.temp }}/wave10-ui/*.png
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload desktop settings screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wave9-ui-${{ matrix.os }}
+          path: ${{ runner.temp }}/wave9-ui/*.png
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Wave 8 fixture screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wave8-ui-${{ matrix.os }}
+          path: ${{ runner.temp }}/wave8-ui/*.png
+          if-no-files-found: warn
+          retention-days: 14
+
+  openai-single:
+    name: One capped OpenAI request (manual only)
+    if: github.event_name == 'workflow_dispatch' && inputs.openai_check == 'single' && github.actor == github.repository_owner && github.run_attempt == 1
+    needs: verify
+    environment: omnikernel-openai-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build without credentials
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run build:daemon
+      - name: Test only the fixed official endpoint, no retries or artifact uploads
+        env:
+          OMNIKERNEL_OPENAI_TEST_KEY: ${{ secrets.OMNIKERNEL_OPENAI_TEST_KEY }}
+        run: node scripts/verify-openai-live.mjs single
