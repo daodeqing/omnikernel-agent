@@ -58,15 +58,17 @@ export function compactChatMessages(
     if (msg.role !== 'tool') continue;
     const text = typeof msg.content === 'string' ? msg.content : extractMessageText(msg.content);
     if (text.length > toolOutputFoldChars) {
+      const shorter = foldLongToolText(text);
+      if (shorter.length >= text.length) continue;
       working[i] = {
         ...msg,
-        content: foldLongToolText(text),
+        content: shorter,
       };
       foldedToolCount += 1;
     }
   }
 
-  let afterStage1 = estimateMessagesTokens(working);
+  const afterStage1 = estimateMessagesTokens(working);
   if (afterStage1 <= budgetTokens || working.length <= keepRecent + 2) {
     return {
       messages: working,
@@ -130,11 +132,6 @@ export function compactChatMessages(
     }
   }
 
-  if (chosenCut === -1 && safeUserIndices.length > 0) {
-    // Take the latest safe user index that still leaves tail messages
-    chosenCut = safeUserIndices[safeUserIndices.length - 1];
-  }
-
   if (chosenCut <= startPreserveIdx) {
     return {
       messages: working,
@@ -188,6 +185,12 @@ export function compactChatMessages(
   ];
 
   const afterTokens = estimateMessagesTokens(finalMessages);
+  if (afterTokens >= afterStage1) {
+    return {
+      messages: working, compacted: foldedToolCount > 0, foldedToolCount,
+      droppedTurnsCount: 0, beforeTokens, afterTokens: afterStage1,
+    };
+  }
   return {
     messages: finalMessages,
     compacted: foldedToolCount > 0 || droppedTurnsCount > 0,

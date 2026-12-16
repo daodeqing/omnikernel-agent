@@ -289,7 +289,28 @@ async function actions(defaultPrefs) {
   await idle(compact);
   assert.doesNotMatch(JSON.stringify(last()), /PREFERENCE-SAMPLE|Compacted Context Summary/);
   assert.equal(last().messages.length, 18);
-  console.log('PASS 9.5  changing context threshold folds earlier messages on the wire without deleting history');
+  const original = daemon.sessionTree.getAncestryChain(compact);
+  const boundary = await send('/compact', compact);
+  assert.equal(boundary.compacted, true);
+  assert.ok(boundary.afterTokens < boundary.beforeTokens);
+  await send('after manual fold', compact);
+  await idle(compact);
+  assert.equal(last().messages.at(-1).content, 'after manual fold');
+  assert.ok(last().messages.length < 18);
+  assert.match(JSON.stringify(last().messages), /Compacted Context Summary/);
+  assert.doesNotMatch(JSON.stringify(last().messages), /已完成上下文压缩|Context compacted/);
+  assert.deepEqual(daemon.sessionTree.getAncestryChain(compact).slice(0, original.length), original);
+  daemon.db.updateSession(compact, { active_leaf_id: original.at(-1).id });
+  await send('alternate branch', compact);
+  await idle(compact);
+  assert.doesNotMatch(JSON.stringify(last()), /Compacted Context Summary|after manual fold/);
+  assert.equal(last().messages.length, 20);
+  const empty = await newChat();
+  assert.equal((await send('/compact', empty)).compacted, false);
+  await send('short history', empty);
+  await idle(empty);
+  assert.equal(last().messages.length, 2);
+  console.log('PASS 9.5  automatic and manual compaction on wire, no-op, original history and sibling branches preserved');
 
   const mem = await newChat();
   const space = daemon.db.getSession(mem).space_id;
@@ -313,6 +334,8 @@ async function actions(defaultPrefs) {
     }
     assert.ok(!JSON.parse(seq[1].messages.at(-1).content).activated.some((t) => names.includes(t.name)));
     assert.match(seq[2].messages.at(-1).content, /Memory tools disabled/);
+    assert.match(daemon.sessionTree.getAncestryChain(mem).filter((m) => m.role === 'tool').at(-1).content,
+      /Memory tools disabled/, 'actual memory call refused before masking the history');
   };
   await hidden({ memoryDisabled: true });
   await send('memory back', mem);

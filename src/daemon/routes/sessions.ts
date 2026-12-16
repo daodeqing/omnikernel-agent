@@ -859,9 +859,13 @@ export async function handleSessionRoutes(
         }
 
         if (cmdName === 'compact') {
+          if (ctx.agentLoop.isRunning(sessionId)) {
+            throw new HttpRequestError(409, activeLocale === 'en' ? 'Wait for the current turn before compacting.' : '请在本轮结束后压缩上下文。');
+          }
           const summaryRes = ctx.agentLoop.compactSessionContext(sessionId);
-          const noteText =
-            activeLocale === 'en'
+          const noteText = !summaryRes.compacted
+            ? (activeLocale === 'en' ? 'No earlier messages to compact. History unchanged.' : '当前没有可压缩的早期消息，已保留原记录。')
+            : activeLocale === 'en'
               ? `Context compacted: ${summaryRes.beforeTokens} -> ${summaryRes.afterTokens} tokens (folded ${summaryRes.foldedToolCount} tool outputs, summarized ${summaryRes.droppedTurnsCount} earlier messages).`
               : `已完成上下文压缩：${summaryRes.beforeTokens} -> ${summaryRes.afterTokens} tokens（折叠 ${summaryRes.foldedToolCount} 条工具输出，合并摘要 ${summaryRes.droppedTurnsCount} 条早期消息）。`;
           const compactMsg = ctx.sessionTree.appendMessage({
@@ -873,12 +877,13 @@ export async function handleSessionRoutes(
           ctx.emitEvent(sessionId, 'run.finished', {
             sessionId,
             status: 'idle',
-            compacted: true,
+            compacted: summaryRes.compacted,
           });
           sendJson(res, 200, {
             accepted: true,
             mode: 'normal',
             command: 'compact',
+            compacted: summaryRes.compacted,
             beforeTokens: summaryRes.beforeTokens,
             afterTokens: summaryRes.afterTokens,
             foldedToolCount: summaryRes.foldedToolCount,

@@ -164,6 +164,7 @@ const VALID_ARTIFACT_CATEGORIES = new Set<ArtifactCategory>([
   'blueprint',
 ]);
 
+export const MEMORY_DISABLED_REASON = 'Memory tools disabled for this turn';
 export const MEMORY_TOOL_NAMES = new Set(['memory_search', 'memory_propose', 'read_space_memory']);
 
 export class ToolRegistry {
@@ -2693,7 +2694,7 @@ export class ToolRegistry {
     ctx: CoreExecutionContext,
   ): Promise<ToolResult> {
     if (this.memoryBlocked(call.name, ctx.memoryDisabled)) {
-      return { toolCallId: call.id, name: call.name, ok: false, blocked: true, output: '', error: 'Memory tools disabled for this turn' };
+      return { toolCallId: call.id, name: call.name, ok: false, blocked: true, output: '', error: MEMORY_DISABLED_REASON };
     }
     if (call.name === 'tool_search') {
       const query = typeof call.arguments?.query === 'string' ? call.arguments.query : '';

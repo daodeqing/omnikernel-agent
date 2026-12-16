@@ -1,5 +1,4 @@
 import { conversationGuidance, conversationPreferences } from '../conversation-preferences.js';
-import { MEMORY_TOOL_NAMES } from './tool-registry.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { AppConfig } from '../config.js';
@@ -42,7 +41,7 @@ import {
 } from './context-compactor.js';
 import { CORE_TOOL_DEFINITIONS } from './core-tools.js';
 import { auditTurnContextBreakdown } from './prompt-budget.js';
-import { TOOL_SEARCH_DEFINITION, type ToolRegistry } from './tool-registry.js';
+import { MEMORY_DISABLED_REASON, MEMORY_TOOL_NAMES, TOOL_SEARCH_DEFINITION, type ToolRegistry } from './tool-registry.js';
 
 export interface AgentHookManager {
   runHooks(layer: HookLayer, ctx: HookContext): Promise<HookDecision>;
@@ -505,7 +504,7 @@ export class AgentLoop {
     memoryDisabled = false,
   ): ChatMessagePayload[] {
     const chain = this.sessionTree.getAncestryChain(sessionId);
-    const messages: ChatMessagePayload[] = [
+    let messages: ChatMessagePayload[] = [
       {
         role: 'system',
         content: shouldRedact ? this.piiRedactor.redact(systemPrompt).redacted : systemPrompt,
@@ -514,8 +513,17 @@ export class AgentLoop {
 
     const hiddenOutputs = new Set<string>();
     for (const msg of chain) {
+      // Replay the boundary only on this branch. Rebuild from today's redacted
+      // messages instead of persisting another copy of potentially private text.
+      if (msg.role === 'system_note' && msg.branch_label === 'compact') {
+        if (/^(Context compacted: |已完成上下文压缩：)/.test(msg.content)) {
+          messages = this.foldHistory(messages).messages;
+          continue;
+        }
+        if (/^(No earlier messages to compact|当前没有可压缩的早期消息)/.test(msg.content)) continue;
+      }
       if (memoryDisabled && msg.role === 'tool' && hiddenOutputs.has(msg.tool_call_id ?? '')) {
-        messages.push({ role: 'tool', tool_call_id: msg.tool_call_id!, content: '[Memory unavailable this turn]' });
+        messages.push({ role: 'tool', tool_call_id: msg.tool_call_id!, content: MEMORY_DISABLED_REASON });
         continue;
       }
       const text = skillContext && msg.id === skillContext.messageId
@@ -1300,7 +1308,12 @@ export class AgentLoop {
     const space = this.db.getSpace(session.space_id);
     const systemPrompt = this.toolRegistry.buildSystemPrompt(sessionId, space?.memory_bank_md);
     const shouldRedact = this.resolvePiiRedaction();
-    const messages = this.buildChatHistory(sessionId, systemPrompt, shouldRedact);
+    const settings = this.db.getSetting<Partial<AppSettings>>('settings', {});
+    const memoryDisabled = !conversationPreferences(settings.conversation).memoryTools;
+    return this.foldHistory(this.buildChatHistory(sessionId, systemPrompt, shouldRedact, undefined, memoryDisabled));
+  }
+
+  private foldHistory(messages: ChatMessagePayload[]): CompactionResult {
     const rawTokens = estimateMessagesTokens(messages);
     return compactChatMessages(messages, {
       maxContextTokens: Math.min(96_000, Math.max(1200, Math.floor(rawTokens * 0.5))),
