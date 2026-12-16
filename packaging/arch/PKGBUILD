@@ -1,6 +1,6 @@
 # Maintainer: OmniKernel Agent Contributors
 pkgname=omnikernel-agent
-pkgver=0.3.2
+pkgver=0.3.3
 pkgrel=1
 pkgdesc="Zero-bloat, local-first, dual-mode Microkernel AI Agent Client for Omarchy, Hyprland, and Desktop"
 arch=('x86_64' 'aarch64')

@@ -23,6 +23,8 @@ const native = ['omnikernel-node', 'omnikernel-pty-helper'];
 try {
   const manifest = JSON.parse(fs.readFileSync(path.join(repo, 'src-tauri/tauri.conf.json'), 'utf8'));
   assert.deepEqual(manifest.bundle.externalBin, native.map((n) => 'binaries/' + n));
+  const archPackage = fs.readFileSync(path.join(repo, 'packaging/arch/PKGBUILD'), 'utf8');
+  assert.equal(archPackage.match(/^pkgver=([^\s]+)$/m)?.[1], manifest.version, 'Set the Omarchy package to the desktop version');
   for (const name of ['package.json', 'web/package.json', 'package-lock.json', 'web/package-lock.json']) {
     assert.equal(JSON.parse(fs.readFileSync(path.join(repo, name), 'utf8')).version, manifest.version);
   }

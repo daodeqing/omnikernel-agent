@@ -14,6 +14,7 @@ import { chromium } from 'playwright-core';
 
 assert.equal(process.platform, 'win32');
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Run in the Windows release job');
+assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted', 'Use a disposable Windows runner');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omnikernel-webview-'));
 const app = path.join(root, 'Portable Agent');
 const data = path.join(root, 'data');
@@ -95,6 +96,9 @@ try {
       OMNIKERNEL_DATA_DIR: path.toNamespacedPath(data),
       OMNIKERNEL_DEFAULT_GATEWAY_URL: 'http://' + loopback + ':' + provider.address().port + '/v1',
       OMNIKERNEL_DEFAULT_API_KEY: randomUUID(),
+      // Scope Playwright to this disposable child. Non-elevated WebView2 hosts may
+      // read the per-process option instead of the runner's per-executable policy.
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-address=127.0.0.1 --remote-debugging-port=' + debug,
       WEBVIEW2_USER_DATA_FOLDER: path.join(root, 'webview'),
     },
   });
