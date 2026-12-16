@@ -268,6 +268,8 @@ export function buildAuthorizedUrl(path: string): string {
 }
 
 export interface SideAnswer {
+  includedMessages?: number;
+  truncated?: boolean;
   text: string;
   model: string;
   gatewayId: string;

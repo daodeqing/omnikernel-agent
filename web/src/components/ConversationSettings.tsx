@@ -30,7 +30,7 @@ export function ConversationSettings({ prefs, model, onChange }: {
       {help && <span className={hint}>{help}</span>}
     </label>
   );
-  const limit = (key: 'maxOutputTokens' | 'compactAtTokens', title: string, help: string) => {
+  const limit = (key: 'maxOutputTokens' | 'compactAtTokens' | 'swarmConcurrency' | 'swarmTurns', title: string, help: string) => {
     const [min, max] = preferenceLimits[key];
     return (
       <label className="min-w-0">
@@ -41,7 +41,7 @@ export function ConversationSettings({ prefs, model, onChange }: {
       </label>
     );
   };
-  const toggle = (key: 'memoryTools' | 'reviewAgentChanges', title: string, help: string) => (
+  const toggle = (key: 'memoryTools' | 'reviewAgentChanges' | 'sideQuestionContext', title: string, help: string) => (
     <label className="flex gap-2.5 items-start cursor-pointer">
       <input type="checkbox" className="mt-0.5 accent-[var(--accent)]" data-pref={key} checked={prefs[key]}
         onChange={(e) => update({ [key]: e.target.checked })} />
@@ -98,6 +98,16 @@ export function ConversationSettings({ prefs, model, onChange }: {
         {toggle('memoryTools', txt('允许模型使用记忆工具', 'Allow memory tools'),
           txt('关闭后禁止读取空间记忆、搜索长期记忆和提出新记忆。手动管理仍可用，已有对话不会被删除。',
             'Off blocks space memory reads, recall and suggestions. You can still manage saved memories. Existing messages remain.'))}
+        {toggle('sideQuestionContext', txt('临时侧问引用当前分支', 'Use recent branch text in /btw'),
+          txt('开启后，/btw 最多引用最近 12 条文字。关闭后仅发送本次问题。两种方式都会计费，不把侧问写入聊天记录。',
+            'Share up to 12 recent messages with /btw. Turn off to send only your question. Both are billed and excluded from chat history.'))}
+      </div>
+      <div className={group}>
+        <h4 className="font-medium">{txt('只读多代理任务', 'Read-only swarm tasks')} · /swarm</h4>
+        <div className="grid grid-cols-2 gap-3">
+          {limit('swarmConcurrency', txt('同时运行的子代理数', 'Concurrent agents'), txt('1 表示依次执行', '1 runs serially'))}
+          {limit('swarmTurns', txt('每个子代理最多调用次数', 'Model calls per agent'), txt('仅影响新任务', 'New tasks only'))}
+        </div>
       </div>
     </section>
   );

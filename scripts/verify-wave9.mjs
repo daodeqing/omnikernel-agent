@@ -494,6 +494,60 @@ async function routingAndSpeech() {
   console.log('PASS 9.10  pinned and inherited gateway, duplicate IDs, no implicit remote model, isolated speech and redirects');
 }
 
+async function boundedTasks(defaultPrefs) {
+  for (const bad of [{ sideQuestionContext: 1 }, { swarmConcurrency: 0 }, { swarmConcurrency: 3 },
+    { swarmTurns: '2' }, { swarmTurns: 1.5 }, { swarmTurns: 7 }]) {
+    await put(cfg, { conversation: bad }, 400);
+  }
+  const chat = await newChat();
+  await send('BRANCH-ONLY-MARKER', chat);
+  await idle(chat);
+  const before = daemon.sessionTree.getAncestryChain(chat).length;
+  const first = await send('/btw check branch', chat);
+  assert.ok(first.sideAnswer.includedMessages > 0);
+  assert.match(JSON.stringify(last()), /BRANCH-ONLY-MARKER/);
+  await save({ sideQuestionContext: false, swarmConcurrency: 1, swarmTurns: 1, maxOutputTokens: 128 });
+  replies.push({ finish: 'length' });
+  const alone = await send('/btw private aside', chat);
+  assert.equal(alone.sideAnswer.includedMessages, 0);
+  assert.equal(alone.sideAnswer.truncated, true);
+  assert.equal(last().messages.length, 2);
+  assert.equal(last().messages.at(-1).content, 'private aside');
+  assert.doesNotMatch(JSON.stringify(last()), /BRANCH-ONLY-MARKER/);
+  assert.equal(daemon.sessionTree.getAncestryChain(chat).length, before);
+  console.log('PASS 9.19  /btw branch context switch enforced before model call, truncation marked, no history write');
+  await api('/api/genes/swarm_readonly', { enabled: true }, 'PATCH');
+  const batch = {
+    sessionId: chat, goal: 'Read-only limited tasks', maxConcurrency: 2, maxTurnsPerAgent: 6, budgetMicroUsd: 100000,
+    tasks: ['first', 'second'].map(name => ({ title: name, prompt: name, modelRole: 'chat', gatewayId, modelId: model, maxTurns: 6 })),
+  };
+  const startCount = posted.length;
+  replies.push({ pause: true }, { tool: tool('read_file', { path: 'not-created.txt' }) });
+  const run = api('/api/swarm', batch, 'POST', 201);
+  await until(() => unpause, 'first worker paused');
+  await delay(100);
+  const state = await api('/api/swarm');
+  assert.equal(state.activeWorkers, 1);
+  assert.equal(posted.length, startCount + 1);
+  unpause();
+  const result = await run;
+  assert.equal(result.swarm.max_concurrency, 1);
+  assert.equal(result.swarm.max_turns_per_agent, 1);
+  assert.equal(result.tasks.length, 2);
+  assert.ok(result.tasks.every(task => task.max_turns === 1 && task.turns_used === 1));
+  assert.equal(posted.length, startCount + 2);
+  assert.ok(posted.slice(startCount).every(req => req.max_completion_tokens === 128));
+  assert.ok(result.swarm.spent_micro_usd > 0 && !result.swarm.held_micro_usd);
+  const denied = await api('/api/swarm', { ...batch, budgetMicroUsd: 1 }, 'POST', 201);
+  assert.equal(denied.swarm.status, 'budget_exhausted');
+  assert.equal(posted.length, startCount + 2);
+  replies.push({ noUsage: true });
+  const unreported = await api('/api/swarm', { ...batch, tasks: batch.tasks.slice(0, 1) }, 'POST', 201);
+  assert.ok(unreported.swarm.held_micro_usd > 0);
+  await save(defaultPrefs);
+  console.log('PASS 9.20  two real subtasks, one worker, per-agent cap, no extra calls, insufficient budget and missing usage');
+}
+
 async function desktop(defaultPrefs) {
   const executablePath = process.env.CHROME_PATH ?? chromium.executablePath();
   browser = await chromium.launch({ executablePath, headless: true, args: ['--disable-dev-shm-usage', '--disable-gpu',
@@ -1114,6 +1168,7 @@ try {
   const defaults = await contracts();
   await actions(defaults);
   await routingAndSpeech();
+  await boundedTasks(defaults);
   if (!process.argv.includes('--service-only')) await desktop(defaults);
   console.log('Wave 9 verified');
 } catch (err) {

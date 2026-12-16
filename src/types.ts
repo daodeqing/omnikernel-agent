@@ -662,6 +662,9 @@ export interface ConversationPreferences {
   busySendMode: 'inject' | 'queue';
   reviewAgentChanges: boolean;
   memoryTools: boolean;
+  sideQuestionContext: boolean;
+  swarmConcurrency: number;
+  swarmTurns: number;
 }
 
 export interface DesktopPreferences {

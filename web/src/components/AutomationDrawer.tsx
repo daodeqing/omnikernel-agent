@@ -45,6 +45,7 @@ export type AutoTab =
   | 'swarm';
 
 export interface AutomationDrawerProps {
+  swarmLimits?: import('../../../src/types').ConversationPreferences;
   open: boolean;
   initialTab?: AutoTab;
   activeSpaceId?: string;
@@ -92,6 +93,7 @@ function coerceRecipeParams(
 export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
   open,
   initialTab,
+  swarmLimits,
   activeSpaceId = 'default-space',
   activeSessionId,
   activeSession,
@@ -1331,6 +1333,7 @@ export const AutomationDrawer: React.FC<AutomationDrawerProps> = ({
           {/* 7. Read-Only Swarm */}
           {tab === 'swarm' && (
             <SwarmPanel
+              limits={swarmLimits}
               spaceId={activeSpaceId}
               sessionId={activeSessionId}
               refreshSignal={refreshSignal}

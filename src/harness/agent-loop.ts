@@ -11,6 +11,7 @@ import {
 } from '../providers/gateway-pool.js';
 import {
   RoleRequestError,
+  reserveEstimate,
   type RoleRequestService,
 } from '../providers/role-request-service.js';
 import { computeArgsHash, type SafetyGuard } from '../runtime/safety-guard.js';
@@ -1477,19 +1478,9 @@ export class AgentLoop {
         modelId: input.modelId ?? undefined,
         allowPlayground: true,
       });
-      const approxPromptTokens = Math.max(
-        32,
-        Math.ceil(JSON.stringify(messages).length / 3) + 64,
-      );
-      const maxOutTokens = 1024;
-      const estimatedUpperMicro = Math.max(
-        locked.pricing.inputMicroPerMillion > 0 || locked.pricing.outputMicroPerMillion > 0 ? 1 : 0,
-        Math.ceil(
-          (approxPromptTokens * locked.pricing.inputMicroPerMillion +
-            maxOutTokens * locked.pricing.outputMicroPerMillion) /
-            1_000_000,
-        ),
-      );
+      const prefs = conversationPreferences(this.db.getSetting<Partial<AppSettings>>('settings', {}).conversation);
+      const maxOutTokens = Math.min(1024, prefs.maxOutputTokens);
+      const estimatedUpperMicro = reserveEstimate(locked.pricing, messages, openAiTools, maxOutTokens);
 
       let reservedParentMicro = 0;
       if (input.onReserveBudget) {
@@ -1528,7 +1519,11 @@ export class AgentLoop {
         });
 
         spentMicroUsd += roleRes.actualMicroUsd;
-        input.onSettleBudget?.(reservedParentMicro, roleRes.actualMicroUsd);
+        // Missing usage keeps the parent reservation, just like the daily hold.
+        if (roleRes.response.promptTokens + roleRes.response.completionTokens > 0 || !reservedParentMicro) {
+          input.onSettleBudget?.(reservedParentMicro, roleRes.actualMicroUsd);
+        }
+        reservedParentMicro = 0;
 
         const resp = roleRes.response;
         finalText = (resp.content || '').trim();
@@ -1623,7 +1618,9 @@ export class AgentLoop {
           });
         }
       } catch (err) {
-        input.onReleaseBudget?.(reservedParentMicro);
+        if (reservedParentMicro && !(err instanceof RoleRequestError && err.code === 'STREAM_INTERRUPTED')) {
+          input.onReleaseBudget?.(reservedParentMicro);
+        }
         if (input.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
           return {
             ok: false,

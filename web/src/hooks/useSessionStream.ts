@@ -1170,8 +1170,8 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
             sessionId: activeSessionId,
             spaceId: activeSpaceId,
             goal,
-            maxConcurrency: 2,
-            maxTurnsPerAgent: 6,
+            maxConcurrency: callbacksRef.current.settings.conversation?.swarmConcurrency,
+            maxTurnsPerAgent: callbacksRef.current.settings.conversation?.swarmTurns,
           });
           setAutomationRefreshSignal((n) => n + 1);
           await refreshInboxReviews(activeSpaceId);

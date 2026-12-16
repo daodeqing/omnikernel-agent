@@ -96,6 +96,14 @@ function estimatePromptTokensUpperBound(messages: ChatMessagePayload[], tools?: 
   return Math.max(16, bytes + 64 + messages.length * 8);
 }
 
+/** Use the same upper bound for a parent swarm and its individual requests. */
+export function reserveEstimate(pricing: ModelPricing, messages: ChatMessagePayload[], tools: unknown[] | undefined, output: number) {
+  const promptUpper = estimatePromptTokensUpperBound(messages, tools);
+  const inputMicroPerMillion = Math.max(pricing.inputMicroPerMillion, pricing.cachedInputMicroPerMillion);
+  const amount = computeUsageMicroUsd({ ...pricing, inputMicroPerMillion }, promptUpper, output, 0);
+  return Math.max(inputMicroPerMillion > 0 || pricing.outputMicroPerMillion > 0 ? 1 : 0, amount);
+}
+
 export class RoleRequestService {
   private readonly db: OmniDatabase;
   private readonly config: AppConfig;
@@ -293,23 +301,13 @@ export class RoleRequestService {
       );
     }
 
-    const promptUpper = estimatePromptTokensUpperBound(input.messages, input.tools);
     const maxOutputTokens = Math.min(prefs.maxOutputTokens,
       typeof input.maxTokens === 'number' && Number.isFinite(input.maxTokens) && input.maxTokens > 0
         ? Math.max(1, Math.floor(input.maxTokens))
         : prefs.maxOutputTokens);
 
     const rates = this.getCustomPricing();
-    const maxPromptRate = Math.max(locked.pricing.inputMicroPerMillion, locked.pricing.cachedInputMicroPerMillion);
-    let reservedMicroUsd = computeUsageMicroUsd(
-      { ...locked.pricing, inputMicroPerMillion: maxPromptRate }, promptUpper, maxOutputTokens, 0,
-    );
-    if (
-      reservedMicroUsd === 0 &&
-      (locked.pricing.inputMicroPerMillion > 0 || locked.pricing.outputMicroPerMillion > 0)
-    ) {
-      reservedMicroUsd = 1;
-    }
+    const reservedMicroUsd = reserveEstimate(locked.pricing, input.messages, input.tools, maxOutputTokens);
 
     const billingDay = getBillingDayString();
     const holdRes = this.db.reserveCostHold({

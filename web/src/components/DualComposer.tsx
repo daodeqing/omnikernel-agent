@@ -39,6 +39,7 @@ export interface ComposerPreferences {
   waitingForRetry: boolean;
   modifiedEnter: boolean;
   busySendMode?: 'queue' | 'inject';
+  sideQuestionContext?: boolean;
   mustQueue?: boolean;
   skills: SkillIndexEntry[];
   skillsEnabled: boolean;
@@ -136,6 +137,7 @@ export const DualComposer: React.FC<DualComposerProps> = ({
   waitingForRetry,
   modifiedEnter,
   busySendMode = 'inject',
+  sideQuestionContext = true,
   mustQueue = false,
   skills,
   skillsEnabled,
@@ -711,12 +713,18 @@ export const DualComposer: React.FC<DualComposerProps> = ({
           </div>
           <div className="mt-1 text-[11px] text-[var(--fg-muted)] [overflow-wrap:anywhere]">
             {sideQuestion.answer && <>{sideQuestion.answer.model} · {sideQuestion.answer.promptTokens + sideQuestion.answer.completionTokens} tokens · ${sideQuestion.answer.estimatedUsd.toFixed(6)} · </>}
+            {sideQuestion.answer?.truncated && <span className="text-[var(--status-warn)]">
+              {locale === 'en' ? 'Truncated · ' : '回答已截断 · '}</span>}
+            {sideQuestion.answer?.includedMessages !== undefined &&
+              (locale === 'en' ? 'Context messages ' : '引用消息数 ') + sideQuestion.answer.includedMessages + ' · '}
             {locale === 'en' ? 'Not saved to chat' : '不写入对话'}
           </div>
         </section>
       )}
       {sideMode && <p className="mb-1.5 text-[11px] text-[var(--fg-muted)]">
-        {locale === 'en' ? 'Text only · recent branch context · billed normally · no chat history' : '仅参考本分支近期文字 · 不使用附件和工具 · 正常计费 · 不写入对话'}
+        {sideQuestionContext
+          ? (locale === 'en' ? 'Text only · recent branch context · billed normally · no chat history' : '仅参考本分支近期文字 · 不使用附件和工具 · 正常计费 · 不写入对话')
+          : (locale === 'en' ? 'Question only · no previous messages or tools · billed normally · not saved' : '仅发送本次问题 · 不带历史消息、附件和工具 · 正常计费 · 不写入对话')}
       </p>}
 
       {/* Slash Command Auto-Complete */}

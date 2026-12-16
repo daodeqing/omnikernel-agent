@@ -3,11 +3,14 @@ import type { ConversationPreferences } from './types.js';
 export const defaultConversation: Readonly<ConversationPreferences> = {
   style: 'default', instructions: '', reasoningEffort: 'default',
   maxOutputTokens: 4096, compactAtTokens: 76_800, busySendMode: 'inject',
-  reviewAgentChanges: false, memoryTools: true,
+  reviewAgentChanges: false, memoryTools: true, sideQuestionContext: true,
+  swarmConcurrency: 2, swarmTurns: 6,
 };
 
 export const preferenceLimits = {
   instructions: 1500,
+  swarmConcurrency: [1, 2],
+  swarmTurns: [1, 6],
   maxOutputTokens: [64, 32_768],
   compactAtTokens: [2048, 1_000_000],
 } as const;
@@ -22,8 +25,11 @@ export function parseConversation(raw: unknown, previous = defaultConversation):
       case 'reasoningEffort': valid = ['default', 'low', 'medium', 'high'].includes(value); break;
       case 'busySendMode': valid = value === 'inject' || value === 'queue'; break;
       case 'instructions': valid = typeof value === 'string' && value.length <= preferenceLimits.instructions; break;
+      case 'sideQuestionContext':
       case 'reviewAgentChanges':
       case 'memoryTools': valid = typeof value === 'boolean'; break;
+      case 'swarmConcurrency':
+      case 'swarmTurns':
       case 'maxOutputTokens':
       case 'compactAtTokens': {
         const [min, max] = preferenceLimits[field];

@@ -581,6 +581,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     waitingForRetry: Boolean(pendingRetryId),
     modifiedEnter,
     busySendMode: boot.settings.conversation?.busySendMode,
+    sideQuestionContext: boot.settings.conversation?.sideQuestionContext,
     mustQueue: stream.memoryDisabledForTurn || stream.composerAttachments.length > 0,
     skillsEnabled: Boolean(boot.genes.find((g) => g.id === 'skills_registry')?.enabled),
     skills: stream.skillsList,
@@ -1316,6 +1317,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       />
 
       <AutomationDrawer
+        swarmLimits={boot.settings.conversation}
         open={automationOpen}
         initialTab={automationInitialTab}
         activeSpaceId={boot.activeSpace?.id ?? boot.activeSpaceId}

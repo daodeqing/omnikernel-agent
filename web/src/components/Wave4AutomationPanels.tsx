@@ -541,6 +541,7 @@ export const SchedulesPanel: React.FC<SchedulesPanelProps> = ({
 };
 
 export interface SwarmPanelProps {
+  limits?: import('../../../src/types').ConversationPreferences;
   spaceId: string;
   sessionId: string;
   refreshSignal?: number;
@@ -548,6 +549,7 @@ export interface SwarmPanelProps {
 }
 
 export const SwarmPanel: React.FC<SwarmPanelProps> = ({
+  limits,
   spaceId,
   sessionId,
   refreshSignal = 0,
@@ -560,6 +562,9 @@ export const SwarmPanel: React.FC<SwarmPanelProps> = ({
   const [selectedDetail, setSelectedDetail] = useState<SwarmRunView | null>(null);
   const [goal, setGoal] = useState('');
   const [budgetUsd, setBudgetUsd] = useState('0.25');
+  const concurrency = limits?.swarmConcurrency ?? 2;
+  const turns = limits?.swarmTurns ?? 6;
+  const budgetValid = Number(budgetUsd) >= 0.01 && Number(budgetUsd) <= 10 && /^\d+(?:\.\d{1,6})?$/.test(budgetUsd);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -593,12 +598,13 @@ export const SwarmPanel: React.FC<SwarmPanelProps> = ({
     setError(null);
     setNotice(null);
     try {
-      const microUsd = Math.max(10_000, Math.round((Number(budgetUsd) || 0.25) * 1_000_000));
+      if (!budgetValid) throw new Error(isEn ? 'Set a budget from $0.01 to $10.' : '请填写 0.01 到 10 美元的共享预算。');
+      const microUsd = Math.round(Number(budgetUsd) * 1_000_000);
       const view = await api.startSwarm({
         sessionId,
         goal: goal.trim(),
-        maxConcurrency: 2,
-        maxTurnsPerAgent: 6,
+        maxConcurrency: concurrency,
+        maxTurnsPerAgent: turns,
         budgetMicroUsd: microUsd,
       });
       setGoal('');
@@ -677,8 +683,8 @@ export const SwarmPanel: React.FC<SwarmPanelProps> = ({
     <div className="space-y-4 text-xs" data-testid="swarm-panel">
       <div className="px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-muted)]">
         {isEn
-          ? 'Read-only by default · Max depth 1 · Max concurrency 2 · Up to 6 turns/agent · Shared micro-USD budget · Candidate patches require explicit approval.'
-          : '默认只读隔离 · 最大深度 1 · 最大并发 2 · 每子代理最多 6 轮 · 共享父微美元预算 · 修改仅输出候选补丁待人工确认落盘。'}
+          ? `Read-only · Max depth 1 · Max concurrency ${concurrency} · Up to ${turns} model calls per agent · Shared budget. Patches require review.`
+          : `默认只读 · 最大深度 1 · 最多 ${concurrency} 个并发任务 · 每个子代理最多调用 ${turns} 次模型。共用预算，候选补丁需人工确认。`}
       </div>
 
       {notice && (
@@ -693,6 +699,9 @@ export const SwarmPanel: React.FC<SwarmPanelProps> = ({
       )}
 
       {/* Launch Form */}
+      {!budgetValid && <p role="alert" className="text-[var(--status-warn)]">
+        {isEn ? 'Enter $0.01–$10, up to six decimal places.' : '预算应在 0.01 到 10 美元之间，最多六位小数。'}
+      </p>}
       <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
         <textarea
           rows={2}
@@ -712,7 +721,9 @@ export const SwarmPanel: React.FC<SwarmPanelProps> = ({
               type="number"
               min="0.01"
               max="10"
-              step="0.05"
+              step="0.000001"
+              data-testid="swarm-budget"
+              aria-invalid={!budgetValid}
               value={budgetUsd}
               onChange={(e) => setBudgetUsd(e.target.value)}
               className="w-20 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono tabular-nums"
@@ -720,7 +731,8 @@ export const SwarmPanel: React.FC<SwarmPanelProps> = ({
           </label>
           <button
             type="button"
-            disabled={busy || !goal.trim()}
+            disabled={busy || !goal.trim() || !budgetValid}
+            data-testid="swarm-run"
             onClick={() => void handleStartSwarm()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-45 cursor-pointer"
           >
@@ -806,7 +818,7 @@ export const SwarmPanel: React.FC<SwarmPanelProps> = ({
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-[var(--fg-primary)]">{tk.title}</span>
                           <span className="omni-mono text-[10px] text-[var(--fg-muted)]">
-                            {tk.status} · {tk.turns_used}/{selectedDetail.swarm.max_turns_per_agent} turns ·{' '}
+                            {tk.status} · {tk.turns_used}/{tk.max_turns} turns ·{' '}
                             {formatMicroUsd(tk.spent_micro_usd)}
                           </span>
                         </div>

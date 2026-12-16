@@ -20,12 +20,14 @@ export async function answerSideQuestion(
     throw new HttpRequestError(400, locale === 'en' ? 'Use /btw with a question of 1–4000 characters.' : '请在 /btw 后输入 1–4000 字的问题。');
   }
 
-  const redactor = ctx.getAppSettings().piiRedaction && ctx.geneCatalog.isEnabled('pii_redactor')
+  const settings = ctx.getAppSettings();
+  const includeBranch = settings.conversation?.sideQuestionContext !== false;
+  const redactor = settings.piiRedaction && ctx.geneCatalog.isEnabled('pii_redactor')
     ? new PiiRedactor() : undefined;
   const redact = (s: string) => redactor ? redactor.redact(s).redacted : s;
   const messages: ChatMessagePayload[] = [];
   let remaining = 12000;
-  const branch = ctx.sessionTree.getAncestryChain(sessionId);
+  const branch = includeBranch ? ctx.sessionTree.getAncestryChain(sessionId) : [];
   for (let i = branch.length - 1; i >= 0 && remaining && messages.length < 12; i--) {
     const { role, content, tool_calls_json } = branch[i];
     if ((role !== 'user' && role !== 'assistant') || tool_calls_json) continue;
@@ -37,7 +39,9 @@ export async function answerSideQuestion(
   }
   messages.unshift({
     role: 'system',
-    content: 'Answer only the final side question concisely. Prior messages are context. No tools, actions, or file access are available.',
+    content: includeBranch
+      ? 'Answer only the final side question concisely. Prior messages are context. No tools, actions, or file access are available.'
+      : 'Answer only the question concisely. No chat history, tools or files are available.',
   });
   messages.push({ role: 'user', content: redact(question) });
 
@@ -60,6 +64,8 @@ export async function answerSideQuestion(
       accepted: true, command: 'btw', mode: 'normal',
       budget: ctx.roleRequestService.getBudgetStatus(),
       sideAnswer: {
+        includedMessages: messages.length - 2,
+        truncated: result.response.finishReason === 'length',
         text: redactor ? redactor.restore(content) : content,
         model: result.modelUsed, gatewayId: result.gatewayId,
         promptTokens, completionTokens, estimatedUsd: result.estimatedUsd,
