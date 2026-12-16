@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Crosshair,
@@ -69,35 +69,35 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const lastEscTimeRef = useRef(0);
-
-  const refreshCapabilitiesAndSessions = useCallback(async () => {
-    try {
-      const [c, list] = await Promise.all([
-        api.getBrowserCapabilities(),
-        api.listBrowserSessions(),
-      ]);
-      setCaps(c);
-      if (list.sessions.length > 0 && !browserSession) {
-        setBrowserSession(list.sessions[0]);
-        if (list.sessions[0].lastSnapshot) {
-          setSnapshot(list.sessions[0].lastSnapshot);
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [browserSession]);
+  const lastEscTimeRef = useRef<number | null>(null);
+  const lifecycle = useRef(0);
 
   useEffect(() => {
-    void refreshCapabilitiesAndSessions();
-  }, [refreshCapabilitiesAndSessions]);
+    let mounted = true;
+    const initial = lifecycle.current;
+    void Promise.all([api.getBrowserCapabilities(), api.listBrowserSessions()]).then(([c, list]) => {
+      if (!mounted) return;
+      setCaps(c);
+      // A slow initial list cannot replace a just-started or stopped session,
+      // or show a snapshot from another conversation.
+      const previous = list.sessions.find(s => s.sessionId === sessionId && s.state !== 'closed');
+      if (previous && initial === lifecycle.current) {
+        setBrowserSession(previous);
+        setSnapshot(previous.lastSnapshot ?? null);
+      }
+    }).catch(err => {
+      if (mounted) setError(err instanceof Error ? err.message : String(err));
+    });
+    return () => { mounted = false; };
+  }, [sessionId]);
 
   const handleEmergencyStop = useCallback(
     async (reason = 'double_esc') => {
       if (!browserSession) return;
       try {
+        const revision = ++lifecycle.current;
         const res = await api.browserEmergencyStop(browserSession.browserSessionId, reason);
+        if (revision !== lifecycle.current) return;
         setBrowserSession(res.session);
         setNotice(
           isEn
@@ -111,14 +111,15 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     [browserSession, isEn],
   );
 
-  // Double-Esc millisecond emergency stop whenever a controlled browser session is active
-  useEffect(() => {
+  // The first Esc can arrive as soon as the ready badge is painted.
+  useLayoutEffect(() => { lastEscTimeRef.current = null; }, [browserSession?.browserSessionId]);
+  useLayoutEffect(() => {
     if (!browserSession || browserSession.state === 'closed') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      const now = Date.now();
-      if (now - lastEscTimeRef.current <= DOUBLE_ESC_WINDOW_MS) {
-        lastEscTimeRef.current = 0;
+      if (e.key !== 'Escape' || e.repeat) return;
+      const now = e.timeStamp;
+      if (lastEscTimeRef.current !== null && now - lastEscTimeRef.current <= DOUBLE_ESC_WINDOW_MS) {
+        lastEscTimeRef.current = null;
         e.preventDefault();
         void handleEmergencyStop('double_esc');
       } else {
@@ -147,11 +148,13 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     setPickedElement(null);
     setAmbiguousCandidates([]);
     try {
+      const revision = ++lifecycle.current;
       const res = await api.startBrowserSession({
         sessionId,
         spaceId,
         url: targetUrl.trim(),
       });
+      if (revision !== lifecycle.current) return;
       if (!res.ok || !res.session) {
         setError(res.error || (isEn ? 'Failed to launch browser session' : '启动隔离浏览器失败'));
         return;
@@ -159,6 +162,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       setBrowserSession(res.session);
       setSnapshot(res.snapshot ?? res.session.lastSnapshot ?? null);
       await refreshEvidence(res.session.browserSessionId);
+      if (revision !== lifecycle.current) return;
       setNotice(
         isEn
           ? `Fresh unauthenticated context active (v${res.session.docVersion}). Double-press Esc anytime to emergency stop.`
@@ -176,7 +180,9 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     setBusy(true);
     setError(null);
     try {
+      const revision = lifecycle.current;
       const res = await api.inspectBrowserSession(browserSession.browserSessionId);
+      if (revision !== lifecycle.current) return;
       if (res.session) setBrowserSession(res.session);
       setSnapshot(res.snapshot);
       await refreshEvidence(browserSession.browserSessionId);
@@ -236,7 +242,9 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     if (!browserSession) return;
     setError(null);
     try {
+      const revision = lifecycle.current;
       const res = await api.browserTakeover(browserSession.browserSessionId, 'manual');
+      if (revision !== lifecycle.current) return;
       setBrowserSession(res.session);
       setNotice(
         isEn
@@ -252,7 +260,9 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     if (!browserSession) return;
     if (browserSession.state !== 'ready' && browserSession.state !== 'running_dsl') return;
     try {
+      const revision = lifecycle.current;
       const res = await api.browserHumanInput(browserSession.browserSessionId, kind);
+      if (revision !== lifecycle.current) return;
       setBrowserSession(res.session);
       if (res.session.state === 'human_takeover') {
         setNotice(
@@ -271,7 +281,9 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     setBusy(true);
     setError(null);
     try {
+      const revision = lifecycle.current;
       const res = await api.browserHandback(browserSession.browserSessionId);
+      if (revision !== lifecycle.current) return;
       setBrowserSession(res.session);
       if (res.snapshot) setSnapshot(res.snapshot);
       setPickedElement(null);
@@ -299,10 +311,12 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     setError(null);
     setNotice(null);
     try {
+      const revision = lifecycle.current;
       const res = await api.streamBrowserDsl(browserSession.browserSessionId, {
         dslLines,
         useFastDecisionModel: useFastDecision,
       });
+      if (revision !== lifecycle.current) return;
       setDslResult(res);
       if (res.session) {
         setBrowserSession(res.session);
@@ -355,7 +369,9 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
     if (!browserSession) return;
     setBusy(true);
     try {
+      ++lifecycle.current;
       await api.closeBrowserSession(browserSession.browserSessionId);
+      ++lifecycle.current;
       setBrowserSession(null);
       setSnapshot(null);
       setPickedElement(null);

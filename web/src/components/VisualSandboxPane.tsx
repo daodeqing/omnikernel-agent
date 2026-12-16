@@ -283,6 +283,7 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
 
       {browserOpen && (
         <ControlledBrowserBar
+          key={sessionId}
           sessionId={sessionId}
           spaceId={spaceId}
           onClose={() => setBrowserOpen(false)}

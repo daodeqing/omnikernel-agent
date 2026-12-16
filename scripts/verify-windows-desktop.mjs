@@ -116,6 +116,8 @@ try {
   await input.waitFor();
   assert.ok(await page.evaluate(() => window.__OMNIKERNEL_DAEMON__?.managedByTauri === true));
   await page.getByTestId('open-settings').click();
+  await page.getByTestId('probe-drafts').click();
+  await page.getByTestId('gateway-chat-model').first().selectOption('gpt-4o-mini');
   await page.locator('[data-settings-tab=conversation]').click();
   await page.locator('[data-pref=instructions]').fill('WEBVIEW-INSTRUCTIONS');
   await page.locator('[data-pref=style]').selectOption('concise');
@@ -153,6 +155,41 @@ try {
   assert.doesNotMatch(JSON.stringify(requests[1]), /WEBVIEW-INSTRUCTIONS/);
   assert.equal(await page.locator('[data-branch-message]').filter({ hasText: 'Portable aside' }).count(), 0);
   console.log('PASS actual Windows WebView2: saved key binding, real send, find, /btw isolated from the main branch');
+
+  await page.getByTestId('open-settings').click();
+  await page.getByTestId('check-chat').click();
+  await page.getByTestId('gateway-notice').filter({ hasText: /已收到文本回复|Received text/ }).waitFor();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].max_tokens, 128);
+  assert.deepEqual(requests[2].messages, [{ role: 'user', content: 'Reply with only OK.' }]);
+  assert.equal(requests[2].tools?.length ?? 0, 0);
+  const search = page.getByTestId('settings-search');
+  await search.fill('直播');
+  await search.press('Enter');
+  await page.locator('[data-desktop=chatFontSize]').selectOption('16');
+  await page.locator('[data-desktop=broadcast]').check();
+  await page.locator('[role=dialog] button[type=submit]').click();
+  const demo = page.getByTestId('broadcast-input');
+  await demo.waitFor();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await demo.waitFor();
+  assert.equal(await input.count(), 0);
+  assert.equal(await demo.evaluate(n => getComputedStyle(n).fontSize), '16px');
+  assert.doesNotMatch(await page.locator('body').innerText(), /portable-question|WEBVIEW-INSTRUCTIONS/);
+  await demo.fill('Share demo@example.org 203.0.113.71');
+  assert.doesNotMatch(await demo.inputValue(), /demo@|203\.0\.113/);
+  await demo.press('Enter');
+  assert.equal(requests.length, 3);
+  await demo.press('Control+Enter');
+  await page.getByTestId('broadcast-view').getByText('Desktop reply', { exact: true }).waitFor();
+  assert.equal(requests.length, 4);
+  assert.match(requests[3].messages.at(-1).content, /^Share .*•••/);
+  assert.doesNotMatch(requests[3].messages.at(-1).content, /demo@|203\.0\.113/);
+  await page.getByTestId('broadcast-exit').click();
+  await page.getByTestId('broadcast-confirm').click();
+  await input.waitFor();
+  assert.equal(await input.evaluate(n => getComputedStyle(n).fontSize), '16px');
+  console.log('PASS packaged Windows WebView2: saved-model test, search, broadcast restart, masked send and confirmed exit');
 } finally {
   await browser?.close().catch(() => {});
   if (child?.pid && child.exitCode === null) {
