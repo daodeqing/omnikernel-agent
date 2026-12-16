@@ -40,6 +40,7 @@ import type {
 import { api } from '../lib/api';
 import { conversationPreferences, parseConversation } from '../../../src/conversation-preferences';
 import { desktopPreferences } from '../../../src/desktop-preferences';
+import { SettingsSearch } from './SettingsSearch';
 import { DesktopSettings } from './DesktopSettings';
 import { ConversationSettings } from './ConversationSettings';
 import { canTranscribe, chatCandidate } from '../../../src/model-selection';
@@ -315,6 +316,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
   }, [open, settings, probedModels, locale, initialTab]);
 
   const panel = useRef<HTMLDivElement>(null);
+  const [jump, setJump] = useState<{ tab: SettingsTab; selector: string } | null>(null);
   useEffect(() => {
     if (!open || !panel.current) return;
     panel.current.scrollTop = 0;
@@ -324,6 +326,23 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
       panel.current.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
     }
   }, [open, activeTab, initialTab]);
+
+  useEffect(() => {
+    if (!open || !jump || !panel.current || jump.tab !== activeTab) return;
+    const root = panel.current;
+    const target = root.querySelector<HTMLElement>(jump.selector)
+      ?? root.querySelector<HTMLElement>('[data-testid=add-endpoint]')
+      ?? root.querySelector<HTMLElement>('[data-settings-panel]');
+    setJump(null);
+    if (!target) return;
+    const disclosure = target.closest('details');
+    if (disclosure) disclosure.open = true;
+    const focus = target.matches(':disabled') || target.closest('fieldset:disabled')
+      ? (target.closest('fieldset') ?? target) : target;
+    if (focus.tabIndex < 0) focus.tabIndex = -1;
+    focus.focus({ preventScroll: true });
+    focus.scrollIntoView({ block: 'center' });
+  }, [jump, activeTab, open]);
 
   if (!open) return null;
 
@@ -674,6 +693,10 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
             <Settings className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
             <h2 className="text-sm font-semibold truncate">{t.settings.title}</h2>
           </div>
+          <SettingsSearch tabs={TABS} onPick={(tab, selector) => {
+            handleSelectTab(tab);
+            setJump({ tab, selector });
+          }} />
           <button
             type="button"
             onClick={onClose}
@@ -688,7 +711,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
         <div
           role="tablist"
           aria-label={t.settings.title}
-          className="px-5 pt-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center gap-2 shrink-0"
+          className="px-4 pt-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] grid grid-cols-4 min-[940px]:grid-cols-8 gap-x-1 shrink-0"
         >
           {TABS.map((tabItem) => {
             const active = activeTab === tabItem.id;
@@ -700,7 +723,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                 data-settings-tab={tabItem.id}
                 aria-selected={active}
                 onClick={() => handleSelectTab(tabItem.id)}
-                className={`relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                className={`relative inline-flex min-w-0 items-center justify-center gap-1.5 px-1 py-2 text-xs font-medium transition-colors cursor-pointer ${
                   active
                     ? 'text-[var(--fg-primary)]'
                     : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
@@ -709,7 +732,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                 <span className={active ? 'text-[var(--accent)]' : 'text-[var(--fg-muted)]'}>
                   {tabItem.icon}
                 </span>
-                <span>{tabItem.label}</span>
+                <span className="min-w-0 leading-4 [overflow-wrap:anywhere]">{tabItem.label}</span>
                 {active && (
                   <span
                     data-settings-active-bar={tabItem.id}
@@ -770,6 +793,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                     </button>
                     <button
                       type="button"
+                      data-testid="add-endpoint"
                       onClick={handleAddEndpoint}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
                     >
@@ -1716,6 +1740,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   <label className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
                     <span className="text-[var(--fg-muted)] block">{t.settings.themeLabel}</span>
                     <select
+                      data-testid="settings-theme"
                       value={themeMode}
                       onChange={(e) => setThemeMode(e.target.value as ThemeMode)}
                       className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
@@ -1836,6 +1861,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                   <label className="flex items-start gap-2.5 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] cursor-pointer hover:border-[var(--accent)]">
                     <input
                       type="checkbox"
+                      data-testid="settings-redaction"
                       checked={piiRedaction}
                       onChange={(e) => setPiiRedaction(e.target.checked)}
                       className="accent-[var(--accent)] mt-0.5"
@@ -1975,6 +2001,7 @@ export const GatewaySettings: React.FC<GatewaySettingsProps> = ({
                         />
                         <input
                           type="text"
+                          data-testid="settings-log-query"
                           value={logQuery}
                           onChange={(e) => setLogQuery(e.target.value)}
                           placeholder={t.settings.logsSearchPlaceholder}

@@ -276,6 +276,11 @@ async function run() {
       }
     });
     page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().startsWith(baseUrl)) {
+        // Keep auth fragments, query parameters and request contents out of CI output.
+        const route = new URL(res.url()).pathname.replace(/[0-9a-f-]{20,}/gi, ':id');
+        console.warn('UI HTTP', res.request().method(), route, res.status());
+      }
       if (res.url().startsWith(baseUrl) && res.status() >= 500) {
         serverErrors.push(`${res.status()} ${res.url()}`);
       }

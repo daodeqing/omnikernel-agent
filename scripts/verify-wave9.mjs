@@ -1158,6 +1158,78 @@ process.stdout.write('Offline WAV verified');
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
   console.log('PASS 9.18  desktop shield, paste and copy, history, reload, stream, safe stop, two-step exit, restore draft and reset');
+
+  const beforeSearch = posted.length;
+  await open();
+  const finder = dialog.getByTestId('settings-search');
+  const focused = async (selector) => until(() => page.evaluate(s => document.activeElement?.matches(s), selector), 'focus ' + selector);
+  const choose = async (query, selector) => {
+    await page.keyboard.press('Control+f');
+    await focused('[data-testid=settings-search]');
+    await finder.fill(query);
+    await finder.press('Enter');
+    await focused(selector);
+  };
+  await finder.fill('NEVER-FOUND');
+  assert.equal(await dialog.getByRole('option').filter({ hasText: 'NEVER-FOUND' }).count(), 0);
+  await finder.press('Escape');
+  assert.ok(await dialog.isVisible());
+  await finder.fill('通知');
+  await layout(600);
+  await screenshot('settings-search-600');
+  await finder.press('ArrowDown');
+  await finder.press('Enter');
+  await focused('[data-desktop=notifyApproval]');
+  await choose('屏幕共享', '[data-desktop=broadcast]');
+  assert.equal(await desktopPref('broadcast').isChecked(), false);
+  await choose('API key', '[data-testid=gateway-key]');
+  assert.equal(await password.inputValue(), '');
+  await choose('模型价格', '[data-testid=pricing-editor] summary');
+  assert.equal(await dialog.getByTestId('pricing-editor').evaluate(el => el.open), true);
+  await choose('whisper', '[data-testid=settings-voice-enabled-toggle]');
+  await choose('ctrl enter', '[data-testid=settings-modified-enter]');
+  await choose('临时侧问', '[data-pref=sideQuestionContext]');
+  await pref('sideQuestionContext').uncheck();
+  await choose('并发', '[data-pref=swarmConcurrency]');
+  await pref('swarmConcurrency').fill('1');
+  await pref('swarmTurns').fill('2');
+  await choose('自定义指令', '[data-pref=instructions]');
+  await pref('instructions').fill('MY PRIVATE DRAFT');
+  await choose('字号', '[data-desktop=chatFontSize]');
+  await choose('自定义指令', '[data-pref=instructions]');
+  assert.equal(await pref('instructions').inputValue(), 'MY PRIVATE DRAFT');
+  await pref('instructions').fill('');
+  await submit();
+  assert.equal(posted.length, beforeSearch);
+  const resulting = (await api(cfg)).conversation;
+  assert.equal(resulting.sideQuestionContext, false);
+  assert.equal(resulting.swarmConcurrency, 1);
+  assert.equal(resulting.swarmTurns, 2);
+  await refresh();
+  await input.fill('/btw new question only');
+  await page.getByText(/仅发送本次问题/).first().waitFor();
+  await input.press('Enter');
+  await page.getByTestId('side-question').filter({ hasText: '引用消息数 0' }).waitFor();
+  assert.equal(last().messages.length, 2);
+  await input.press('Escape');
+  await layout(1440);
+  await page.keyboard.press('Control+k');
+  await page.getByText('本地计划调度').first().click();
+  await page.getByTestId('automation-tab-swarm').click();
+  const swarm = page.getByTestId('swarm-panel');
+  await swarm.filter({ hasText: '最多 1 个并发任务' }).waitFor();
+  assert.match(await swarm.textContent(), /最多调用 2 次模型/);
+  await swarm.locator('textarea').first().fill('sample only');
+  for (const amount of ['', '0', '-0.05', '12', '0.0001']) {
+    await swarm.getByTestId('swarm-budget').fill(amount);
+    assert.ok(await swarm.getByTestId('swarm-run').isDisabled());
+  }
+  await swarm.getByTestId('swarm-budget').fill('0.10');
+  assert.ok(await swarm.getByTestId('swarm-run').isEnabled());
+  assert.equal(posted.length, beforeSearch + 1);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  console.log('PASS 9.21  bilingual settings search, keyboard and focus, draft survival, /btw and limits, invalid budgets blocked');
 }
 
 try {
