@@ -41,6 +41,10 @@ export interface FileExplorerPaneProps {
   onCiteFile?: (filePath: string) => void;
 }
 
+function isImeComposing(e: React.KeyboardEvent): boolean {
+  return Boolean(e.nativeEvent.isComposing) || e.keyCode === 229;
+}
+
 export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   sessionId,
   boundWorktreeId,
@@ -75,6 +79,12 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
   const [error, setError] = useState<string | null>(null);
   const savedTimerRef = useRef<number | null>(null);
   const lineRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
+  const overlayRef = useRef<Record<string, string> | undefined>(undefined);
+  const symbolFilteredRef = useRef(false);
+
+  useEffect(() => {
+    overlayRef.current = editing && selectedFile ? { [selectedFile.path]: draftContent } : undefined;
+  }, [editing, selectedFile, draftContent]);
 
   const loadDirectory = useCallback(
     async (dirPath: string) => {
@@ -102,14 +112,14 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
       setLoadingSymbols(true);
       setError(null);
       try {
-        const unsavedOverlays =
-          editing && selectedFile ? { [selectedFile.path]: draftContent } : undefined;
+        const trimmed = queryText?.trim() || undefined;
+        symbolFilteredRef.current = Boolean(trimmed);
         const map = await api.queryRepoMap({
           sessionId,
-          query: queryText?.trim() || undefined,
+          query: trimmed,
           maxSymbols: 80,
           tokenBudget: 2400,
-          unsavedOverlays,
+          unsavedOverlays: overlayRef.current,
         });
         setRepoMap(map);
       } catch (err) {
@@ -118,7 +128,34 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
         setLoadingSymbols(false);
       }
     },
-    [sessionId, editing, selectedFile, draftContent],
+    [sessionId],
+  );
+
+  const executeSearch = useCallback(
+    async (rawQuery: string) => {
+      if (!sessionId) return;
+      const q = rawQuery.trim();
+      if (viewMode === 'symbols') {
+        await loadSymbols(q);
+        return;
+      }
+      if (!q) {
+        setSearchMatches(null);
+        setSearching(false);
+        return;
+      }
+      setSearching(true);
+      setError(null);
+      try {
+        const res = await api.searchWorkspaceFiles(sessionId, q, 40);
+        setSearchMatches(res.files.map((f) => f.path));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSearching(false);
+      }
+    },
+    [sessionId, viewMode, loadSymbols],
   );
 
   useEffect(() => {
@@ -132,44 +169,15 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
 
   useEffect(() => {
     if (viewMode !== 'symbols') return;
-    const timer = window.setTimeout(() => {
-      void loadSymbols(searchQuery);
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [viewMode, searchQuery, refreshSignal, loadSymbols]);
+    void loadSymbols();
+  }, [viewMode, refreshSignal, loadSymbols]);
 
   useEffect(() => {
     if (viewMode !== 'files') {
       setSearchMatches(null);
       setSearching(false);
-      return;
     }
-    const q = searchQuery.trim();
-    if (!q || !sessionId) {
-      setSearchMatches(null);
-      setSearching(false);
-      return;
-    }
-    let cancelled = false;
-    setSearching(true);
-    const timer = window.setTimeout(() => {
-      void api
-        .searchWorkspaceFiles(sessionId, q, 40)
-        .then((res) => {
-          if (!cancelled) setSearchMatches(res.files.map((f) => f.path));
-        })
-        .catch((err) => {
-          if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-        })
-        .finally(() => {
-          if (!cancelled) setSearching(false);
-        });
-    }, 140);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [searchQuery, sessionId, viewMode]);
+  }, [viewMode]);
 
   useEffect(() => {
     return () => {
@@ -217,7 +225,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
     const sep = workspaceRoot.includes('\\') ? '\\' : '/';
     const path = [workspaceRoot.replace(/[\\/]+$/, ''), ...parts].join(sep);
     try { await invoke('plugin:opener|reveal_item_in_dir', { paths: [path] }); }
-    catch { setError(locale === 'en' ? 'Could not locate the file. Shift-click to preview in the app.' : '无法定位文件。按住 Shift 点击可在应用内预览。'); }
+    catch { setError(locale === 'en' ? 'Cannot locate file' : '无法定位文件'); }
   };
 
   const handleJumpSymbol = (sym: RepoSymbolEntry) => {
@@ -430,41 +438,73 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
           </div>
         </div>
 
-        <div className="relative">
-          <Search
-            className="w-3.5 h-3.5 text-[var(--fg-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-            strokeWidth={1.5}
-          />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={
-              viewMode === 'symbols'
-                ? locale === 'en'
-                  ? 'Filter symbols by name or path...'
-                  : '按名称或路径筛选符号...'
-                : t.files.searchPlaceholder
-            }
-            aria-label={
-              viewMode === 'symbols'
-                ? locale === 'en'
-                  ? 'Filter symbols'
-                  : '筛选符号'
-                : t.files.searchPlaceholder
-            }
-            className="w-full h-7 pl-7 pr-6 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)]"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label={t.common.close}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-            >
-              <X className="w-3 h-3" strokeWidth={1.5} />
-            </button>
-          )}
+        <div className="flex items-center gap-1">
+          <div className="relative flex-1 min-w-0">
+            <Search
+              className="w-3.5 h-3.5 text-[var(--fg-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              strokeWidth={1.5}
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearchQuery(next);
+                if (!next.trim()) {
+                  setSearchMatches(null);
+                  if (viewMode === 'symbols' && symbolFilteredRef.current) {
+                    void loadSymbols('');
+                  }
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !isImeComposing(e)) {
+                  e.preventDefault();
+                  void executeSearch(searchQuery);
+                }
+              }}
+              placeholder={
+                viewMode === 'symbols'
+                  ? locale === 'en'
+                    ? 'Search symbols'
+                    : '搜索符号'
+                  : t.files.searchPlaceholder
+              }
+              aria-label={
+                viewMode === 'symbols'
+                  ? locale === 'en'
+                    ? 'Search symbols'
+                    : '搜索符号'
+                  : t.files.searchPlaceholder
+              }
+              className="w-full h-7 pl-7 pr-6 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSearchMatches(null);
+                  if (viewMode === 'symbols' && symbolFilteredRef.current) {
+                    void loadSymbols('');
+                  }
+                }}
+                aria-label={t.common.close}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+              >
+                <X className="w-3 h-3" strokeWidth={1.5} />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={searching || loadingSymbols || !searchQuery.trim()}
+            onClick={() => void executeSearch(searchQuery)}
+            aria-label={locale === 'en' ? 'Search' : '搜索'}
+            className="h-7 px-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-primary)] hover:border-[var(--accent)] disabled:text-[var(--fg-muted)] disabled:cursor-default cursor-pointer shrink-0"
+          >
+            {locale === 'en' ? 'Search' : '搜索'}
+          </button>
         </div>
       </div>
 
@@ -490,7 +530,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
             </div>
           ) : !repoMap || repoMap.symbols.length === 0 ? (
             <div className="px-3 py-4 text-center text-xs text-[var(--fg-muted)]">
-              {locale === 'en' ? 'No symbols indexed.' : '未检索到代码符号。'}
+              {locale === 'en' ? 'No symbols' : '暂无符号'}
             </div>
           ) : (
             <div data-testid="repo-symbols-list">
@@ -542,11 +582,14 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] omni-mono text-[var(--fg-muted)] truncate mt-0.5">
+                      <div
+                        className="text-[10px] omni-mono text-[var(--fg-muted)] truncate mt-0.5"
+                        title={`${sym.filePath}:${sym.line}`}
+                      >
                         {sym.filePath}:{sym.line}
                       </div>
                     </div>
-                    {sym.referenceCount !== undefined && (
+                    {sym.referenceCount !== undefined && sym.referenceCount > 0 && (
                       <span className="text-[10px] omni-mono text-[var(--fg-muted)] tabular-nums shrink-0">
                         {sym.referenceCount} {locale === 'en' ? 'refs' : '引用'}
                       </span>
@@ -613,7 +656,10 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
           <>
             <div className="px-2.5 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-nowrap items-center justify-between gap-2 text-[11px] shrink-0 overflow-x-auto">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="omni-mono font-medium text-[var(--fg-primary)] truncate">
+                <span
+                  title={selectedFile.path}
+                  className="omni-mono font-medium text-[var(--fg-primary)] truncate"
+                >
                   {selectedFile.path}
                 </span>
                 <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] omni-mono text-[var(--fg-muted)] shrink-0">
@@ -638,7 +684,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                     type="button"
                     onClick={() => onCiteFile(selectedFile.path)}
                     title={t.files.citeBtn}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)] hover:border-[var(--accent)] text-[10px] cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[var(--accent)] hover:bg-[var(--bg-hover)] text-[10px] cursor-pointer whitespace-nowrap"
                   >
                     <AtSign className="w-3 h-3" strokeWidth={1.5} />
                     <span>{t.files.citeBtn.replace(/^@/, '')}</span>
@@ -651,10 +697,10 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                     onClick={() => setWrapLines((v) => !v)}
                     aria-pressed={wrapLines}
                     title={t.files.wrapToggle}
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] border text-[10px] cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10px] cursor-pointer whitespace-nowrap ${
                       wrapLines
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                        : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     <WrapText className="w-3 h-3" strokeWidth={1.5} />
@@ -665,7 +711,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleCopy()}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] text-[10px] cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] text-[10px] cursor-pointer whitespace-nowrap"
                 >
                   {copied ? (
                     <Check className="w-3 h-3 text-[var(--status-ok)]" strokeWidth={1.5} />
@@ -683,7 +729,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                         setEditing(false);
                         setDraftContent(selectedFile.content);
                       }}
-                      className="px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] text-[10px] cursor-pointer whitespace-nowrap"
+                      className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] text-[10px] cursor-pointer whitespace-nowrap"
                     >
                       {t.common.cancel}
                     </button>
@@ -692,7 +738,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                       disabled={saving}
                       data-testid="file-save-btn"
                       onClick={() => void handleSaveEdit()}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium text-[10px] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium text-[10px] disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 cursor-pointer whitespace-nowrap"
                     >
                       <Save className="w-3 h-3" strokeWidth={1.5} />
                       <span>{t.files.saveFileBtn}</span>
@@ -706,7 +752,7 @@ export const FileExplorerPane: React.FC<FileExplorerPaneProps> = ({
                       setDraftContent(selectedFile.content);
                       setEditing(true);
                     }}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)] text-[10px] cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] text-[10px] cursor-pointer whitespace-nowrap"
                   >
                     <Pencil className="w-3 h-3" strokeWidth={1.5} />
                     <span>{t.files.editBtn}</span>

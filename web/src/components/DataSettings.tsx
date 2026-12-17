@@ -4,7 +4,7 @@ import type { BootstrapPayload, MemoryRecord, SessionInboxItem, SpaceRecord } fr
 import { computeAncestryChain } from '../hooks/useSessionStream';
 import { api } from '../lib/api';
 import { ArchiveChats } from './ArchiveChats';
-import { Choice, SettingRow, useText } from './SettingRow';
+import { Choice, SettingRow, shortPath, useText } from './SettingRow';
 
 export type DataPage = 'archived'|'storage'|'import'|'data'|'memory';
 export interface LocalData {
@@ -113,38 +113,42 @@ export function DataSettings({ page, data }: { page: DataPage; data: LocalData }
     a.href = URL.createObjectURL(blob);
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(a.href), 30_000);
-    setStatus(l('已请求下载，请在下载列表中确认。','Download requested. Check your downloads.'));
+    setStatus(l('已开始下载','Download started'));
   }
   return <section className="setting-groups" data-settings-panel={page}>
     {page === 'storage' && stats && <div>
       <h3>{l('本机数据库','Local database')}</h3>
-      <SettingRow title={l('数据库占用','Database size')} help={l('不含外部附件、浏览器缓存和项目文件。','Excludes attachments outside the database, browser cache and project files.')}>
+      <SettingRow title={l('数据库占用','Database size')}>
         <span>{(stats.databaseBytes / 1024 / 1024).toFixed(2)} MiB</span>
       </SettingRow>
       <SettingRow title={l('聊天','Chats')}>{stats.chats}</SettingRow>
       <SettingRow title={l('已归档','Archived')}>{archived.length}</SettingRow>
       <SettingRow title={l('消息','Messages')}>{stats.messages}</SettingRow>
       <SettingRow title={l('文档','Documents')}>{stats.documents}</SettingRow>
-      <SettingRow title={l('当前项目文件夹','Current project folder')} stack><code>{data.space?.workspace_path}</code></SettingRow>
+      <SettingRow title={l('当前项目文件夹','Current project folder')} stack>
+        <code title={data.space?.workspace_path}>{shortPath(data.space?.workspace_path)}</code>
+      </SettingRow>
     </div>}
     {page === 'archived' && <div>
       <input type="search" aria-label={l('搜索已归档的聊天','Search archived chats')} className="w-full" value={search}
-        onChange={e => setSearch(e.target.value)} placeholder={l('搜索已归档的聊天','Search archived chats')}/>
-      {!archived.length && <p>{l('没有匹配的已归档聊天。','No archived chats to show.')}</p>}
+        onChange={e => setSearch(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
+        placeholder={l('搜索归档','Search archived')}/>
+      {!archived.length && <p>{l('暂无归档','No archived chats')}</p>}
       {archived.map(chat => <SettingRow key={chat.id} title={chat.title} help={new Date(chat.archived_at!).toLocaleDateString()}>
         <button type="button" data-testid="restore-chat" className="desk-button" disabled={busy} onClick={() => void run(async () => {
           await api.updateSession(chat.id, { archived: false }); await data.refresh();
-          setStatus(l('已恢复到原来的项目。','Restored to its original project.'));
+          setStatus(l('已取消归档','Unarchived'));
         })}><RotateCcw size={14}/>{l('取消归档','Unarchive')}</button>
       </SettingRow>)}
     </div>}
     {page === 'memory' && spaceId && <div>
       <h3>{data.space?.name}</h3>
-      <SettingRow title={l('项目记忆','Project memory')} help={l('由你编辑，模型按需读取。可在项目侧栏修改。','Edited in the sidebar and read on demand.') } stack>
+      <SettingRow title={l('项目记忆','Project memory')} stack>
         <p>{data.space?.memory_bank_md || l('暂无内容','No notes')}</p>
       </SettingRow>
       <h3>{l('长期记忆','Saved memories')}</h3>
-      {!memories.length && <p>{l('当前项目没有已保存的长期记忆。','No saved memories in this project.')}</p>}
+      {!memories.length && <p>{l('暂无长期记忆','No saved memories')}</p>}
       {memories.map(m => <SettingRow title={m.title} key={m.memory_id} help={m.content}>
         {confirm === m.memory_id && <button type="button" onClick={() => setConfirm('')}>{l('取消','Cancel')}</button>}
         <button type="button" className="desk-button" disabled={busy} onClick={() => {
@@ -159,7 +163,7 @@ export function DataSettings({ page, data }: { page: DataPage; data: LocalData }
     </div>}
     {page === 'data' && <div>
       <h3>{l('导出聊天','Export chat')}</h3>
-      <SettingRow title={l('选择聊天','Choose chat')} stack help={l('只导出选中分支里的用户和助手文字。文字可能包含隐私，请妥善保管。','Only user and assistant text from the active branch. The text may contain private information.')}>
+      <SettingRow title={l('选择聊天','Choose chat')} stack help={l('仅导出当前分支纯文本，可能含隐私。','Active branch text only; may contain private data.')}>
         <Choice title={l('选择聊天','Choose chat')} value={chatId} onChange={setChatId}
           options={data.sessions.map(chat => [chat.id, chat.title])}/>
         <button type="button" data-testid="export-chat" className="desk-button" disabled={busy}
@@ -169,7 +173,7 @@ export function DataSettings({ page, data }: { page: DataPage; data: LocalData }
     {page === 'data' && <ArchiveChats key={data.activeId} activeId={data.activeId} refresh={data.refresh}/>}
     {page === 'import' && <div>
       <h3>{l('导入到 ','Import to ')}{data.space?.name}</h3>
-      <p>{l('支持本应用导出的 JSON 和 ChatGPT 的 conversations.json。只读取选中分支的文字，忽略工具、附件和系统指令。','Supports exported chat JSON and ChatGPT conversations.json. Only selected branch text is imported. Tools, attachments and system prompts are omitted.')}</p>
+      <p>{l('支持导出 JSON 与 ChatGPT 格式，仅导入纯文本。','JSON or ChatGPT export; text only.')}</p>
       <input type="file" accept=".json,application/json" data-testid="import-file" disabled={busy}
         onChange={e => { const file = e.target.files?.[0]; if (file) void run(() => load(file)); }}/>
       {chosen && <div>
@@ -181,7 +185,7 @@ export function DataSettings({ page, data }: { page: DataPage; data: LocalData }
           {chosen.messages.map((m,i) => <p key={i}><b>{m.role === 'user' ? l('你','You') : l('助手','Assistant')}</b> {m.content}</p>)}
         </details>
         <SettingRow title={l('我已检查消息内容','I have reviewed this transcript')}
-          help={l('新建只读权限聊天。导入时不会调用模型。继续聊天时，这些文字会成为上下文。','New read-only permission chat. No model call on import. Text becomes context when you continue the chat.')}>
+          help={l('建为只读聊天，续聊时内容将发给外部模型。','Creates a read-only chat; text is sent to models if continued.')}>
           <input className="setting-switch" type="checkbox" data-testid="import-confirm" checked={confirm === 'yes'}
             aria-label={l('确认导入内容','Confirm import')} onChange={e => setConfirm(e.target.checked ? 'yes' : '')}/>
         </SettingRow>
@@ -189,7 +193,7 @@ export function DataSettings({ page, data }: { page: DataPage; data: LocalData }
           onClick={() => void run(async () => {
             await api.importChat({ ...chosen, spaceId: spaceId!, confirmed: true });
             await data.refresh(); setConfirm(''); setImports([]);
-            setStatus(l('已导入。返回应用后可在项目中查看。','Imported. Find it in your project.'));
+            setStatus(l('已导入','Imported'));
           })}><FileUp size={15}/>{l('导入聊天','Import chat')}</button>
       </div>}
     </div>}

@@ -31,6 +31,10 @@ function sanitizeTerminalText(raw: string): string {
     .replace(/\r/g, '\n');
 }
 
+function isImeComposing(e: React.KeyboardEvent): boolean {
+  return Boolean(e.nativeEvent.isComposing) || e.keyCode === 229;
+}
+
 export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = ({ sessionId }) => {
   const { locale } = useI18n();
   const isEn = locale === 'en';
@@ -134,7 +138,7 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
       const res = await api.createPtySession({ sessionId, cols, rows });
       setSessions((prev) => [res.pty, ...prev]);
       setActivePtyId(res.pty.ptyId);
-      setNotice(isEn ? 'Interactive PTY started.' : '交互式 PTY 终端已启动。');
+      setNotice(isEn ? 'Started' : '已启动');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -179,12 +183,16 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
       setSessions((prev) => prev.map((s) => (s.ptyId === activePtyId ? res.session : s)));
       setNotice(
         next
-          ? isEn
-            ? `Human takeover active (cleared ${res.clearedAgentQueueCount} queued agent input(s)).`
-            : `已人工接管终端（已清零 ${res.clearedAgentQueueCount} 条代理待发输入）。`
+          ? res.clearedAgentQueueCount > 0
+            ? isEn
+              ? `Takeover on · cleared ${res.clearedAgentQueueCount}`
+              : `已接管 · 清空 ${res.clearedAgentQueueCount} 条`
+            : isEn
+              ? 'Takeover on'
+              : '已接管'
           : isEn
-            ? 'Returned terminal control to guarded agent mode.'
-            : '已交还受控代理权限。',
+            ? 'Agent resumed'
+            : '已交还',
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -227,7 +235,7 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
       return (
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-elevated)] text-[var(--fg-muted)] border border-[var(--border-subtle)] text-[10.5px]">
           <History className="w-3 h-3" strokeWidth={1.5} />
-          <span>{isEn ? 'History Only (Restarted)' : '重启后只读历史'}</span>
+          <span>{isEn ? 'Read-only' : '只读历史'}</span>
         </span>
       );
     }
@@ -235,7 +243,7 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
       return (
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)] text-[10.5px]">
           <Play className="w-3 h-3" strokeWidth={1.5} />
-          <span>{isEn ? 'Live Process' : '进程存活'}</span>
+          <span>{isEn ? 'Live' : '运行中'}</span>
         </span>
       );
     }
@@ -259,7 +267,7 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
         <div className="flex items-center gap-1.5 min-w-0">
           <Terminal className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
           <span className="text-xs font-medium truncate">
-            {isEn ? 'Interactive Terminal (PTY)' : '可重连交互终端 (PTY)'}
+            {isEn ? 'Terminal' : '交互终端'}
           </span>
         </div>
 
@@ -299,7 +307,9 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
                   : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
               }`}
             >
-              <span className="omni-mono">{s.ptyId.slice(0, 10)}</span>
+              <span className="omni-mono" title={s.ptyId}>
+                {s.ptyId.slice(0, 10)}
+              </span>
               <span>·</span>
               <span>{s.historyOnly ? (isEn ? 'RO' : '历史') : s.processAlive ? (isEn ? 'Live' : '存活') : (isEn ? 'Exit' : '退出')}</span>
             </button>
@@ -312,8 +322,11 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
         <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
           <div className="flex flex-wrap items-center gap-1.5">
             {statusBadge(activeSession)}
-            <span className="omni-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums">
-              {activeSession.cols}x{activeSession.rows} · seq #{lastSeq}
+            <span
+              className="omni-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums"
+              title={lastSeq > 0 ? `seq #${lastSeq}` : undefined}
+            >
+              {activeSession.cols}x{activeSession.rows}
             </span>
             {activeSession.passwordPromptActive && (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--status-warn)_14%,transparent)] text-[var(--status-warn)]">
@@ -390,11 +403,7 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
         {!activeSession ? (
           <div className="h-full flex flex-col items-center justify-center text-center gap-2 text-xs text-[var(--fg-muted)] px-4">
             <Terminal className="w-6 h-6 text-[var(--fg-muted)]/60" strokeWidth={1.5} />
-            <p className="m-0">
-              {isEn
-                ? 'Open an interactive PTY terminal to attach to shells, REPLs, or dev servers with reconnect & takeover protection.'
-                : '打开可重连交互式 PTY 终端，支持接入 REPL、调试器与本地服务，支持人工接管与密码遮蔽。'}
-            </p>
+            <p className="m-0">{isEn ? 'No terminal' : '暂无终端'}</p>
           </div>
         ) : (
           <pre
@@ -404,11 +413,11 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
             {renderedOutput ||
               (activeSession.historyOnly
                 ? isEn
-                  ? '(Read-only history from previous daemon run — no buffered output)'
-                  : '（守护进程重启后的只读历史，无缓冲输出）'
+                  ? 'No output'
+                  : '无输出'
                 : isEn
-                  ? '(Waiting for terminal output...)'
-                  : '（等待终端输出...）')}
+                  ? 'Waiting...'
+                  : '等待输出...')}
           </pre>
         )}
       </div>
@@ -416,6 +425,9 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
       {/* Interactive Human Input Bar */}
       {activeSession && (
         <form
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+          }}
           onSubmit={(e) => void handleSendInput(e)}
           className="px-2.5 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center gap-1.5"
         >
@@ -423,7 +435,7 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
             type="button"
             disabled={!activeSession.processAlive}
             onClick={() => setSensitiveMode((v) => !v)}
-            title={isEn ? 'Mask next input as secret' : '遮蔽输入（密码不落盘）'}
+            title={isEn ? 'Mask input (not stored)' : '遮蔽输入（不落盘）'}
             className={`p-1.5 rounded-[var(--radius-sm)] border cursor-pointer shrink-0 disabled:opacity-40 ${
               sensitiveMode || activeSession.passwordPromptActive
                 ? 'border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_14%,transparent)] text-[var(--status-warn)]'
@@ -440,26 +452,26 @@ export const InteractiveTerminalPane: React.FC<InteractiveTerminalPaneProps> = (
             placeholder={
               activeSession.historyOnly
                 ? isEn
-                  ? 'Read-only history (daemon restarted)'
-                  : '重启后仅支持只读历史回看'
+                  ? 'Read-only'
+                  : '只读历史'
                 : !activeSession.processAlive
                   ? isEn
-                    ? 'Process exited'
-                    : '进程已退出'
+                    ? 'Exited'
+                    : '已退出'
                   : sensitiveMode || activeSession.passwordPromptActive
                     ? isEn
-                      ? 'Masked password input (not stored)...'
-                      : '密码输入（已开启遮蔽，不落盘）...'
+                      ? 'Password'
+                      : '输入密码'
                     : isEn
-                      ? 'Send command to PTY (Enter)...'
-                      : '向交互终端发送指令（回车发送）...'
+                      ? 'Command'
+                      : '输入命令'
             }
             className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs omni-mono text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
           />
           <button
             type="submit"
             disabled={!activeSession.processAlive || !inputText}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 cursor-pointer shrink-0"
           >
             <Send className="w-3 h-3" strokeWidth={1.5} />
             <span>{isEn ? 'Send' : '发送'}</span>

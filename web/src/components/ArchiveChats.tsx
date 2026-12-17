@@ -35,24 +35,27 @@ export function ArchiveChats({ activeId, refresh }: { activeId: string; refresh:
   return <div>
     <h3>{l('归档聊天','Archive chats')}</h3>
     <SettingRow title={l('归档所有聊天','Archive all chats')}
-      help={l('先预览再选择。跳过当前、置顶、运行中、待审批、已排队及有活动计划的聊天。归档保留正文和项目，可随时在“已归档的聊天”中恢复。',
-        'Preview before choosing. Skips the current chat, pins, running or queued tasks, pending approvals and active schedules. Restore chats from Archived chats.')}>
+      help={l('保留内容与项目，可随时在“已归档的聊天”恢复；跳过当前、置顶与运行中聊天。',
+        'Reversible from Archived chats; skips current, pinned, and active chats.')}>
       <button className="desk-button" type="button" disabled={busy} data-testid="archive-preview" onClick={() => void run(async () => {
         const available = await api.previewArchive(activeId);
         choose(''); setPreview(available);
       })}><Archive size={15}/>{preview ? l('刷新清单','Refresh list') : l('预览','Preview')}</button>
     </SettingRow>
     {receipt && <SettingRow title={l('已归档 ','Archived ') + receipt.changed.length + l(' 条聊天',' chats')}
-      help={l('离开本页或再次归档后，可在“已归档的聊天”中逐条恢复。','After leaving this page or archiving again, restore individual chats from Archived chats.')}>
+      help={l('离开后可在“已归档的聊天”逐条恢复。','Restore anytime in Archived chats.')}>
       <button type="button" className="desk-button" disabled={busy} data-testid="archive-undo" onClick={() => void run(async () => {
         await api.changeArchive(activeId, receipt.changed, receipt.archivedAt);
         setReceipt(undefined); setPreview(undefined); choose('');
-        setNotice(l('已撤销本次归档。','Restored this batch.'));
+        setNotice(l('已撤销归档','Batch restored'));
         await refresh();
       })}><RotateCcw size={14}/>{l('撤销本次归档','Undo batch')}</button>
     </SettingRow>}
     {preview && <fieldset disabled={busy} data-testid="archive-list" className="archive-picker">
-      <legend>{l('可归档 ','Eligible ')}{candidates.length}　{l('已跳过 ','Skipped ')}{preview.skipped}</legend>
+      <legend>
+        {candidates.length > 0 ? l('可归档 ','Eligible ') + candidates.length : l('无可归档聊天','No eligible chats')}
+        {preview.skipped > 0 ? ' · ' + l('已跳过 ','Skipped ') + preview.skipped : ''}
+      </legend>
       {candidates.length > 0 && <>
         <SettingRow title={l('项目','Project')}>
           <Choice title={l('选择归档范围','Archive scope')} testId="archive-project" onChange={choose} value={scope}
@@ -60,9 +63,9 @@ export function ArchiveChats({ activeId, refresh }: { activeId: string; refresh:
         </SettingRow>
         <label><input type="checkbox" data-testid="archive-all" checked={all} disabled={shown.length > limit}
           onChange={e => setChecked(e.target.checked ? shown.map(c => c.id) : [])}/>
-          <strong>{l('全选','Select all')} ({selected.length}/{shown.length})</strong>
+          <strong>{l('全选','Select all')}{selected.length > 0 ? ` (${selected.length}/${shown.length})` : ''}</strong>
         </label>
-        {shown.length > limit && <p>{l('每次最多选择 500 条，请按项目或逐条选择。','Select up to 500 chats at a time. Filter by project or pick individual chats.')}</p>}
+        {shown.length > limit && <p>{l('单次最多选 500 条','Max 500 per batch')}</p>}
         <div className="archive-candidates">
           {shown.map(c => <label key={c.id}>
             <input type="checkbox" data-archive-id={c.id} checked={checked.includes(c.id)} disabled={checked.length >= limit && !checked.includes(c.id)}
@@ -78,7 +81,7 @@ export function ArchiveChats({ activeId, refresh }: { activeId: string; refresh:
             const batch = await api.changeArchive(activeId, selected);
             setReceipt(batch); setPreview(undefined); choose('');
             await refresh();
-          })}>{l('确认归档','Confirm archive')} ({selected.length})</button>}
+          })}>{l('确认归档','Confirm archive')}{selected.length > 0 ? ` (${selected.length})` : ''}</button>}
       </div>
     </fieldset>}
     {notice && <p role="status">{notice}</p>}

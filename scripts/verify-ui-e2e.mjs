@@ -290,7 +290,7 @@ async function run() {
     logStep(1, totalSteps, 'Cold Start 1440x900: Naturalized Onboarding, Inspector Hidden & Clean Copy');
     // -------------------------------------------------------------------------
     await page.goto(`${baseUrl}/?token=${token}`, { waitUntil: 'domcontentloaded' });
-    await page.getByText('开始你的工程或创作任务').waitFor({ timeout: 10_000 });
+    await page.getByText('未配置模型').first().waitFor({ timeout: 10_000 });
     await assertNoHorizontalOverflow(page, 'desktop-1440-initial');
     await assertUiCopyClean(page, 'desktop-1440-initial');
     await assertSidebarCleanOfRawJson(page, 'desktop-1440-initial');
@@ -312,7 +312,7 @@ async function run() {
     await page.getByRole('button', { name: /填写 API Key/ }).waitFor({ timeout: 5000 });
     const demoLink = page.getByRole('button', { name: '离线模拟体验' });
     await demoLink.click();
-    await page.getByText('当前正使用离线模拟回复（仅作界面体验）').waitFor({ timeout: 8000 });
+    await page.getByText('当前使用离线模拟回复').waitFor({ timeout: 8000 });
 
     await assertUiCopyClean(page, 'desktop-1440-ready');
     await page.screenshot({ path: path.join(screenshotDir, '01-desktop-1440-ready.png') });
@@ -345,9 +345,11 @@ async function run() {
     const fileInput = page.locator('input[type="file"]').first();
     await fileInput.setInputFiles(sampleFile);
     await page.getByLabel('删除 sample-note.txt').first().waitFor({ timeout: 5000 });
+    await page.locator('[data-testid="attachment-chip"][data-upload-stage="ready"]').first().waitFor({ timeout: 8000 });
     await composer.fill('请结合附件总结关键信息');
     await composer.press('Enter');
-    await page.getByText(/sample-note\.txt/).first().waitFor({ timeout: 8000 });
+    await page.locator('[data-branch-message]').filter({ hasText: '请结合附件总结关键信息' }).first().waitFor({ timeout: 8000 });
+    await page.locator('main').getByText(/sample-note\.txt/).first().waitFor({ timeout: 8000 });
     await waitIdle();
     await assertUiCopyClean(page, 'after-attachment-reply');
     await assertSidebarCleanOfRawJson(page, 'after-attachment-reply');
@@ -534,7 +536,7 @@ async function run() {
     await page.getByText(/代码审查/).first().waitFor({ timeout: 10_000 });
 
     await page.locator('[data-inspector-tab="plan"]').click();
-    const planGoalInput = page.getByPlaceholder('描述目标，生成可逐行批注的实施计划...').first();
+    const planGoalInput = page.getByPlaceholder('输入目标').first();
     await planGoalInput.fill('实现端到端质量保障流水线');
     await page.getByRole('button', { name: '生成方案' }).first().click();
     const annotateBtn = page.getByRole('button', { name: '批注' }).first();
@@ -546,7 +548,7 @@ async function run() {
     assert.ok(checkboxCount >= 1 && checkboxCount <= 6, `Expected single full Plan card in Inspector (1-6 checkboxes), got ${checkboxCount}`);
 
     await annotateBtn.click();
-    const noteInput = page.getByPlaceholder('填写针对该步骤的修改要求或约束...').first();
+    const noteInput = page.getByPlaceholder('输入批注').first();
     await noteInput.fill('补充边界回归验证');
     await noteInput.press('Enter');
     await page.getByText(/补充边界回归验证/).first().waitFor({ timeout: 5000 });
@@ -590,7 +592,7 @@ async function run() {
     await renameInput.press('Enter');
     await page.getByText('E2E 验证会话').first().waitFor({ timeout: 5000 });
 
-    const searchInput = page.locator('input[placeholder="搜索会话..."]:visible').first();
+    const searchInput = page.locator('input[placeholder="搜索会话"]:visible').first();
     await searchInput.fill('E2E 验证');
     await page.getByText('E2E 验证会话').first().waitFor({ timeout: 3000 });
     await searchInput.fill('');
@@ -649,7 +651,7 @@ async function run() {
     await page.getByRole('button', { name: '外部集成' }).click();
     const ecoDlg = page.getByRole('dialog', { name: '外部集成' });
     await ecoDlg.waitFor({ timeout: 5000 });
-    await ecoDlg.getByText('0 冷启动开销').waitFor({ timeout: 3000 });
+    await ecoDlg.getByRole('button', { name: /MCP 工具/ }).waitFor({ timeout: 3000 });
     await ecoDlg.getByRole('button', { name: /本地知识库/ }).click();
     await ecoDlg.getByRole('button', { name: '索引工作区文档' }).click();
     await sleep(400);

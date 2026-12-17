@@ -206,8 +206,8 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
             onClick={() => setViewport('desktop')}
             className={`omni-touch-target inline-flex items-center gap-1 px-2 py-1 rounded-[4px] whitespace-nowrap cursor-pointer ${
               viewport === 'desktop'
-                ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium border border-[var(--border-subtle)]'
-                : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)] border border-transparent'
+                ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium'
+                : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
             }`}
           >
             <Monitor className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
@@ -218,8 +218,8 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
             onClick={() => setViewport('mobile')}
             className={`omni-touch-target inline-flex items-center gap-1 px-2 py-1 rounded-[4px] whitespace-nowrap cursor-pointer ${
               viewport === 'mobile'
-                ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium border border-[var(--border-subtle)]'
-                : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)] border border-transparent'
+                ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium'
+                : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
@@ -230,8 +230,8 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
             onClick={() => setViewport('poster')}
             className={`omni-touch-target inline-flex items-center gap-1 px-2 py-1 rounded-[4px] whitespace-nowrap cursor-pointer ${
               viewport === 'poster'
-                ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium border border-[var(--border-subtle)]'
-                : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)] border border-transparent'
+                ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)] font-medium'
+                : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
             }`}
           >
             <ImageIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
@@ -294,10 +294,9 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
       {/* Main Live Canvas Stage */}
       <div className="flex-1 overflow-auto p-3.5 flex items-center justify-center bg-[var(--bg-canvas)] min-h-0">
         {!activeArtifact || !sandboxUrl ? (
-          <div className="text-center max-w-sm space-y-3 text-xs text-[var(--fg-muted)] p-5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-            <Sparkles className="w-7 h-7 mx-auto text-[var(--accent)] opacity-80" strokeWidth={1.5} />
+          <div className="text-center max-w-xs space-y-3 text-xs text-[var(--fg-muted)] p-4">
+            <Sparkles className="w-6 h-6 mx-auto text-[var(--accent)] opacity-75" strokeWidth={1.5} />
             <p className="text-sm font-medium text-[var(--fg-primary)]">{t.sandbox.emptyTitle}</p>
-            <p className="leading-relaxed">{t.sandbox.emptySubtitle}</p>
             {onQuickCreatePreview && (
               <button
                 type="button"
@@ -473,9 +472,6 @@ export const VisualSandboxPane: React.FC<VisualSandboxPaneProps> = ({
       {activeArtifact && (
         <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-nowrap items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto">
           <div className="flex flex-nowrap items-center gap-2 min-w-0">
-            <span className="px-1.5 py-0.5 rounded-[4px] bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium whitespace-nowrap shrink-0">
-              {t.sandbox.liveBadge}
-            </span>
             {artifacts.length > 1 ? (
               <div className="flex flex-nowrap items-center gap-1 overflow-x-auto max-w-[260px]">
                 {artifacts.map((art, i) => (

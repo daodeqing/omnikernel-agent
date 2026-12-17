@@ -74,7 +74,7 @@ export function VoiceButton({ sessionId, disabled, onText, onError }: {
     const finish = (transcript: string) => {
       if (!current()) return;
       if (transcript.trim()) insert.current(transcript);
-      else onError(txt('没有识别到语音。', 'No speech detected.'));
+      else onError(txt('未识别到语音', 'No speech'));
       cancel();
     };
     const started = () => {
@@ -86,13 +86,12 @@ export function VoiceButton({ sessionId, disabled, onText, onError }: {
     try {
       const status = await api.getVoiceStatus();
       if (!current()) return;
-      if (!status.enabled) throw new Error(txt('请先启用语音输入。', 'Enable dictation in Settings.'));
+      if (!status.enabled) throw new Error(txt('语音输入未启用', 'Dictation disabled'));
       const { language, provider } = status.config;
       if (provider === 'web_speech') {
         const w = window as Window & { SpeechRecognition?: SpeechConstructor; webkitSpeechRecognition?: SpeechConstructor };
         const SpeechApi = w.SpeechRecognition || w.webkitSpeechRecognition;
-        if (!SpeechApi) throw new Error(txt('此窗口不支持浏览器语音识别。请选择本地或网关转写。',
-          'Browser speech is unavailable. Choose local or gateway transcription.'));
+        if (!SpeechApi) throw new Error(txt('浏览器语音不可用', 'Browser speech unavailable'));
         const recognition = new SpeechApi();
         recognition.lang = language === 'auto' ? navigator.language : language;
         recognition.continuous = false;
@@ -120,14 +119,14 @@ export function VoiceButton({ sessionId, disabled, onText, onError }: {
         return;
       }
       if (provider === 'openai_stt' && !status.adapters.openaiStt.configured) {
-        throw new Error(txt('转写网关不可用，请在设置中选择。', 'Choose an available speech gateway in Settings.'));
+        throw new Error(txt('转写网关未配置', 'Speech gateway unavailable'));
       }
       if (provider === 'whisper_cpp' && (!status.adapters.whisperCpp.available ||
           (status.config.whisperModelPath && !status.adapters.whisperCpp.modelConfigured))) {
-        throw new Error(txt('请检查 whisper.cpp 程序及模型路径。', 'Check the whisper.cpp executable and model paths.'));
+        throw new Error(txt('whisper.cpp 路径无效', 'Invalid whisper.cpp path'));
       }
       if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.OfflineAudioContext) {
-        throw new Error(txt('此窗口无法录音，请检查浏览器和麦克风权限。', 'This window cannot record. Check microphone access.'));
+        throw new Error(txt('无法访问麦克风', 'Microphone unavailable'));
       }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
       const releaseDevice = () => stream.getTracks().forEach((t) => t.stop());
@@ -136,7 +135,7 @@ export function VoiceButton({ sessionId, disabled, onText, onError }: {
       const recorder = new MediaRecorder(stream);
       const chunks: Blob[] = [];
       recorder.ondataavailable = (e) => { if (current() && e.data.size) chunks.push(e.data); };
-      recorder.onerror = () => fail(txt('录音中断，请检查设备。', 'Recording interrupted. Check your microphone.'));
+      recorder.onerror = () => fail(txt('录音中断', 'Recording interrupted'));
       recorder.onstop = async () => {
         releaseDevice();
         if (!current()) return;
@@ -171,10 +170,9 @@ export function VoiceButton({ sessionId, disabled, onText, onError }: {
     else if (phase === 'recording') active.current.stop?.();
     else cancel();
   };
-  const hint = phase === 'recording' ? txt('停止录音并转写', 'Stop recording and transcribe')
-    : phase === 'starting' ? txt('正在请求麦克风，点击取消', 'Requesting microphone, click to cancel')
-    : phase === 'transcribing' ? txt('转写中，点击取消', 'Transcribing, click to cancel')
-    : txt('点击或按住听写，最长 2 分钟，仅插入草稿', 'Click or hold to dictate up to 2 min. Draft only.');
+  const hint = phase === 'recording' ? txt('停止录音', 'Stop')
+    : phase === 'starting' || phase === 'transcribing' ? txt('取消', 'Cancel')
+    : txt('语音输入', 'Dictate');
   return (
     <button type="button" data-testid="voice-dictation-btn" data-voice-phase={phase} disabled={disabled && phase === 'idle'}
       title={hint} aria-label={hint} aria-pressed={phase !== 'idle'}

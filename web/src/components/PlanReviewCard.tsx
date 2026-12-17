@@ -12,6 +12,14 @@ import {
 import type { PlanProposal, PlanStep } from '../../../src/types';
 import { useI18n } from '../lib/i18n';
 
+function shortenTargetPath(raw: string): string {
+  const normalized = raw.trim().replace(/\\/g, '/');
+  const homeShort = normalized.replace(/^(?:[A-Za-z]:)?\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
+  if (homeShort.length <= 36) return homeShort;
+  const parts = homeShort.split('/').filter(Boolean);
+  return parts.length <= 2 ? homeShort : `${parts[0] === '~' ? '~/' : '…/'}${parts.slice(-2).join('/')}`;
+}
+
 export interface PlanReviewCardProps {
   plan: PlanProposal;
   onAnnotateStep: (planId: string, stepId: string, note: string) => Promise<void>;
@@ -198,9 +206,10 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
                       {step.targetFiles.map((f) => (
                         <span
                           key={f}
-                          className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10px] omni-mono bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--fg-muted)]"
+                          title={f}
+                          className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10px] omni-mono bg-[var(--bg-canvas)] text-[var(--fg-muted)]"
                         >
-                          {f}
+                          {shortenTargetPath(f)}
                         </span>
                       ))}
                     </div>
@@ -241,6 +250,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
                     value={draftNote}
                     onChange={(e) => setDraftNote(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         void handleSaveNote(step.id);
@@ -279,7 +289,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({
             type="button"
             disabled={busyAction !== null}
             onClick={() => handleDecision('execute')}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--status-ok)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--status-ok)] text-[var(--status-ok-fg)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.5} />
             <span>{t.planCard.executeBtn}</span>

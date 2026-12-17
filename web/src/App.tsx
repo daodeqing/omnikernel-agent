@@ -448,7 +448,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       {
         id: 'find-in-branch',
         group: t.palette.groupView,
-        label: locale === 'en' ? 'Find in this branch' : '搜索当前分支',
+        label: locale === 'en' ? 'Find in branch' : '搜索分支',
+        keywords: ['Find in this branch', '搜索当前分支'],
         shortcut: 'Ctrl+F',
         run: openFind,
       },
@@ -478,13 +479,15 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       {
         id: 'open-pty-terminal',
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Interactive Terminal (PTY)' : '交互式终端 (PTY)',
+        label: locale === 'en' ? 'Terminal' : '终端',
+        keywords: ['PTY', 'Interactive Terminal', '交互式终端'],
         run: () => handleAutoOpenInspector('terminal'),
       },
       {
         id: 'open-grill-interview',
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Decision Interview (/grill-me)' : '发起决策访谈 (/grill-me)',
+        label: locale === 'en' ? 'Decision Interview' : '决策访谈',
+        keywords: ['grill', '/grill-me', '发起决策访谈'],
         run: () => {
           void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
           handleAutoOpenInspector('plan');
@@ -493,7 +496,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       {
         id: 'open-research-panel',
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Cited Research (/research)' : '受控有来源研究 (/research)',
+        label: locale === 'en' ? 'Research' : '来源研究',
+        keywords: ['research', '/research', 'Cited Research', '受控有来源研究'],
         run: () => {
           stream.setSourcesSubTab('research');
           void stream.refreshWave3Data(boot.activeSessionId, boot.activeSpace?.id ?? boot.activeSpaceId);
@@ -514,40 +518,46 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
         id: 'open-skills-panel',
         shortcut: bindings.skills || undefined,
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Skills (SKILL.md)' : '技能 (SKILL.md)',
+        label: locale === 'en' ? 'Skills' : '技能',
+        keywords: ['SKILL.md', '技能'],
         run: openSkills,
       },
       {
         id: 'open-schedules',
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Local Task Scheduler' : '本地计划调度 (Schedules)',
+        label: locale === 'en' ? 'Schedules' : '定时调度',
+        keywords: ['Local Task Scheduler', 'Schedules', '本地计划调度'],
         run: () => handleOpenAutomationTab('schedules'),
       },
       {
         id: 'open-swarm',
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Read-Only Parallel Swarm (/swarm)' : '只读并行协作 (/swarm)',
+        label: locale === 'en' ? 'Parallel Swarm' : '并行协作',
+        keywords: ['swarm', '/swarm', 'Read-Only Parallel Swarm', '只读并行协作'],
         run: () => handleOpenAutomationTab('swarm'),
       },
       {
         id: 'new-temporary-chat',
         shortcut: bindings.temporary || undefined,
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Temporary chat · no local history' : '临时聊天 · 不保存正文',
+        label: locale === 'en' ? 'Temporary chat' : '临时聊天',
+        keywords: ['no local history', '不保存正文'],
         run: () => setTemporary(true),
       },
       {
         id: 'open-computer',
         shortcut: bindings.computer || undefined,
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Computer control · selected window' : '电脑控制 · 选择窗口',
+        label: locale === 'en' ? 'Window control' : '窗口控制',
+        keywords: ['Computer control', '电脑控制', '选择窗口'],
         run: openComputer,
       },
       {
         id: 'open-controlled-browser',
         shortcut: bindings.browser || undefined,
         group: t.palette.groupTools,
-        label: locale === 'en' ? 'Isolated browser' : '隔离受控浏览器',
+        label: locale === 'en' ? 'Isolated browser' : '隔离浏览器',
+        keywords: ['隔离受控浏览器', 'browser'],
         run: () => {
           setBrowserOpenSignal((n) => n + 1);
           if (uiMode === 'control') {
@@ -596,7 +606,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       {
         id: 'desktop-settings',
         group: t.palette.groupView,
-        label: locale === 'en' ? 'Appearance · Theme, streamer mode and notifications' : '外观 · 主题、主播模式和通知',
+        label: locale === 'en' ? 'Appearance' : '外观',
+        keywords: ['Theme', 'streamer', 'notifications', '主题', '主播模式', '通知'],
         run: () => { setSettingsTab('desktop'); setSettingsOpen(true); },
       },
       {
@@ -622,11 +633,19 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
     for (const s of boot.sessions) {
       if (s.archived_at) continue;
+      const activeHint =
+        s.status === 'running'
+          ? t.sidebar.statusRunning
+          : s.status === 'awaiting_approval'
+            ? t.sidebar.statusApproval
+            : s.status === 'error'
+              ? t.sidebar.statusError
+              : undefined;
       base.push({
         id: `session-${s.id}`,
         group: t.palette.groupSessions,
         label: localizeDefaultName(s.title, locale),
-        hint: s.status,
+        hint: activeHint,
         run: () => handleSelectSession(s.id),
       });
     }
@@ -1141,6 +1160,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
             )}
             <div className="flex-1 min-h-0">
               <InboxTreeSidebar projects={projects} newChatShortcut={bindings.newChat || bindings.newChatAlt} compactRail={!showDrawer && (!docked || sidebarCollapsed)}
+                  drawerOpen={showDrawer}
                   onExpandRail={toggleLeft}
                 activeSpace={boot.activeSpace}
                 sessions={boot.sessions}
@@ -1207,7 +1227,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                     {workspaceBasename && (
                       <span
                         title={fullWorkspacePath}
-                        className="text-[11px] omni-mono text-[var(--fg-muted)] hidden min-[760px]:inline truncate px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+                        className="text-[11px] omni-mono text-[var(--fg-muted)] hidden min-[760px]:inline truncate"
                       >
                         {workspaceBasename}
                       </span>
@@ -1224,7 +1244,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
                     <BookOpen size={15}/><span className="hidden min-[880px]:inline">{locale === 'en' ? 'Sources' : '来源'}</span>
                   </button>
                   <SearchButton onOpen={openFind} />
-                    <span>{turnCount} {t.chat.turnsUnit}</span>
+                    {turnCount > 0 && <span>{turnCount} {t.chat.turnsUnit}</span>}
                   </div>
                 </div>
 
@@ -1342,7 +1362,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
 
       {settingsOpen && <React.Suspense fallback={
         <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-[var(--bg-canvas)] text-[var(--fg-muted)]">
-          {locale === 'en' ? 'Opening settings…' : '正在打开设置…'}
+          {locale === 'en' ? 'Loading…' : '加载中…'}
         </div>
       }><GatewaySettings
         sendKey={sendKey}

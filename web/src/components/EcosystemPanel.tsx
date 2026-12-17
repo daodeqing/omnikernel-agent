@@ -116,6 +116,22 @@ function getChunkCitation(chunk: RagChunk): string {
     : `${chunk.documentPath}#${chunk.chunkIndex + 1}`;
 }
 
+function isImeComposing(e: React.KeyboardEvent): boolean {
+  return Boolean(e.nativeEvent.isComposing) || e.keyCode === 229;
+}
+
+function compactPath(raw: string): string {
+  const norm = raw.replace(/\\/g, '/');
+  if (!/^(?:[A-Za-z]:\/|\/)/.test(norm)) return norm;
+  const parts = norm.split('/').filter(Boolean);
+  if (parts.length <= 2) return norm;
+  return `.../${parts.slice(-2).join('/')}`;
+}
+
+const DISABLED_PRIMARY_BTN =
+  'disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100';
+const VISIBLE_TOOL_CHIPS = 6;
+
 export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
   open,
   activeSessionId = 'default-session',
@@ -143,6 +159,9 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
   const [mcpHeadersText, setMcpHeadersText] = useState('');
   const [mcpImportOpen, setMcpImportOpen] = useState(false);
   const [mcpImportJson, setMcpImportJson] = useState('');
+  const [showAddMcp, setShowAddMcp] = useState(false);
+  const [showInactiveMcp, setShowInactiveMcp] = useState(false);
+  const [expandedToolsByServer, setExpandedToolsByServer] = useState<Record<string, boolean>>({});
   const [expandedTool, setExpandedTool] = useState<{
     serverId: string;
     tool: McpToolSummary;
@@ -150,6 +169,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
 
   // External CLI Agents
   const [workers, setWorkers] = useState<AcpWorkerInfo[]>([]);
+  const [showUnavailableWorkers, setShowUnavailableWorkers] = useState(false);
   const [workerPrompts, setWorkerPrompts] = useState<Record<string, string>>({});
   const [workerResponses, setWorkerResponses] = useState<
     Record<string, { ok: boolean; output: string; error?: string }>
@@ -208,6 +228,9 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    setShowAddMcp(false);
+    setShowInactiveMcp(false);
+    setShowUnavailableWorkers(false);
     void loadAll();
   }, [open, loadAll]);
 
@@ -243,6 +266,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
       setMcpUrl('');
       setMcpEnvText('');
       setMcpHeadersText('');
+      setShowAddMcp(false);
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -541,6 +565,20 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
 
   const lspSleeping = !lspStatus.active || lspStatus.state === 'sleeping';
   const ragDormant = ragStatus.state === 'dormant';
+  const connectedMcpServers = mcpServers.filter((s) => s.status === 'connected');
+  const inactiveMcpServers = mcpServers.filter((s) => s.status !== 'connected');
+  const shouldFoldMcp = connectedMcpServers.length > 0 && inactiveMcpServers.length > 0;
+  const visibleMcpServers = shouldFoldMcp
+    ? showInactiveMcp
+      ? [...connectedMcpServers, ...inactiveMcpServers]
+      : connectedMcpServers
+    : mcpServers;
+  const availableWorkers = workers.filter((w) => w.available);
+  const unavailableWorkers = workers.filter((w) => !w.available);
+  const visibleWorkers = showUnavailableWorkers
+    ? [...availableWorkers, ...unavailableWorkers]
+    : availableWorkers;
+  const showMcpForm = mcpServers.length === 0 || showAddMcp;
 
   return (
     <div
@@ -558,12 +596,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
         <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0 flex items-center gap-2.5">
             <Globe className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold truncate">{t.integrations.title}</h2>
-              <p className="text-[11px] text-[var(--fg-muted)] mt-0.5 truncate">
-                {t.integrations.mcpDesc}
-              </p>
-            </div>
+            <h2 className="text-sm font-semibold truncate">{t.integrations.title}</h2>
           </div>
           <button
             type="button"
@@ -575,7 +608,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           </button>
         </div>
 
-        {/* 4 Tabs */}
+        {/* Tabs */}
         <div className="px-5 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap gap-1.5 shrink-0">
           <button
             type="button"
@@ -588,7 +621,8 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           >
             <PlugZap className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>
-              {t.integrations.tabMcp} ({mcpServers.length})
+              {t.integrations.tabMcp}
+              {mcpServers.length > 0 ? ` (${mcpServers.length})` : ''}
             </span>
           </button>
 
@@ -603,7 +637,8 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           >
             <Bot className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>
-              {t.integrations.tabExternalClis} ({workers.length})
+              {t.integrations.tabExternalClis}
+              {workers.length > 0 ? ` (${workers.length})` : ''}
             </span>
           </button>
 
@@ -618,15 +653,11 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           >
             <Cpu className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>{t.integrations.tabDiagnostics}</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
-                lspSleeping
-                  ? 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
-                  : 'bg-[color-mix(in_srgb,var(--status-ok)_15%,transparent)] text-[var(--status-ok)]'
-              }`}
-            >
-              {lspSleeping ? '0 MB' : `${lspStatus.totalMemoryMb} MB`}
-            </span>
+            {!lspSleeping && lspStatus.totalMemoryMb > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] tabular-nums bg-[color-mix(in_srgb,var(--status-ok)_15%,transparent)] text-[var(--status-ok)]">
+                {lspStatus.totalMemoryMb} MB
+              </span>
+            )}
           </button>
 
           <button
@@ -640,15 +671,11 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           >
             <Database className="w-3.5 h-3.5" strokeWidth={1.5} />
             <span>{t.integrations.tabLocalDocs}</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
-                ragDormant
-                  ? 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
-                  : 'bg-[color-mix(in_srgb,var(--status-ok)_15%,transparent)] text-[var(--status-ok)]'
-              }`}
-            >
-              {ragDormant ? '0 MB' : `${ragStatus.chunksCount}`}
-            </span>
+            {!ragDormant && ragStatus.chunksCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] tabular-nums bg-[color-mix(in_srgb,var(--status-ok)_15%,transparent)] text-[var(--status-ok)]">
+                {ragStatus.chunksCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -690,28 +717,39 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           {tab === 'mcp' && (
             <div className="space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold text-[var(--fg-primary)]">
-                    {t.integrations.mcpHeading}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)] font-medium">
-                    {t.integrations.mcpZeroTokenBadge}
-                  </span>
-                </div>
+                <span className="font-semibold text-[var(--fg-primary)]">
+                  {t.integrations.mcpHeading}
+                </span>
 
-                <button
-                  type="button"
-                  data-testid="mcp-import-toggle"
-                  onClick={() => setMcpImportOpen((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] border text-[11px] cursor-pointer ${
-                    mcpImportOpen
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]'
-                  }`}
-                >
-                  <FileJson className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>{t.integrations.mcpImportBtn}</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {mcpServers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddMcp((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border text-[11px] cursor-pointer ${
+                        showAddMcp
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      <span>{locale === 'en' ? 'Add' : '添加服务'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="mcp-import-toggle"
+                    onClick={() => setMcpImportOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] border text-[11px] cursor-pointer ${
+                      mcpImportOpen
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <FileJson className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>{t.integrations.mcpImportBtn}</span>
+                  </button>
+                </div>
               </div>
 
               {mcpImportOpen && (
@@ -735,7 +773,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       type="button"
                       disabled={busy || !mcpImportJson.trim()}
                       onClick={() => void handleImportMcpJson()}
-                      className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-45 cursor-pointer"
+                      className={`px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium ${DISABLED_PRIMARY_BTN} cursor-pointer`}
                     >
                       {t.integrations.mcpImportApply}
                     </button>
@@ -744,248 +782,301 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
               )}
 
               {/* Quick Starter Templates + Main Form */}
-              <form
-                onSubmit={(e) => void handleAddMcp(e)}
-                className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-3"
-              >
-                <div className="flex flex-wrap items-center gap-1.5 pb-1 border-b border-[var(--border-subtle)]/70">
-                  <span className="text-[11px] text-[var(--fg-muted)]">
-                    {t.integrations.mcpTemplatesLabel}
-                  </span>
-                  {MCP_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => applyMcpPreset(preset)}
-                      className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[11px] text-[var(--fg-primary)] cursor-pointer"
+              {showMcpForm && (
+                <form
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+                  }}
+                  onSubmit={(e) => void handleAddMcp(e)}
+                  className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-3"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-[var(--border-subtle)]/70">
+                    <span className="text-[11px] text-[var(--fg-muted)]">
+                      {t.integrations.mcpTemplatesLabel}
+                    </span>
+                    {MCP_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyMcpPreset(preset)}
+                        className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)] text-[11px] text-[var(--fg-primary)] cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={mcpName}
+                      onChange={(e) => setMcpName(e.target.value)}
+                      placeholder={t.integrations.mcpNamePlaceholder}
+                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                    />
+                    <select
+                      value={mcpTransport}
+                      onChange={(e) => setMcpTransport(e.target.value as McpTransport)}
+                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                     >
-                      {preset.label}
+                      <option value="stdio">{t.integrations.mcpTransportStdio}</option>
+                      <option value="http">{t.integrations.mcpTransportHttp}</option>
+                    </select>
+
+                    {mcpTransport === 'stdio' ? (
+                      <>
+                        <input
+                          type="text"
+                          value={mcpCommand}
+                          onChange={(e) => setMcpCommand(e.target.value)}
+                          placeholder={t.integrations.mcpCommandPlaceholder}
+                          className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                        />
+                        <input
+                          type="text"
+                          value={mcpArgs}
+                          onChange={(e) => setMcpArgs(e.target.value)}
+                          placeholder={t.integrations.mcpArgsPlaceholder}
+                          className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                        />
+                        <details className="min-[600px]:col-span-2 text-[11px] text-[var(--fg-muted)]">
+                          <summary className="cursor-pointer select-none">
+                            {t.integrations.mcpEnvLabel}
+                          </summary>
+                          <textarea
+                            rows={2}
+                            value={mcpEnvText}
+                            onChange={(e) => setMcpEnvText(e.target.value)}
+                            placeholder={t.integrations.mcpEnvPlaceholder}
+                            className="mt-1.5 w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                          />
+                        </details>
+                      </>
+                    ) : (
+                      <>
+                        <input
+                          type="url"
+                          value={mcpUrl}
+                          onChange={(e) => setMcpUrl(e.target.value)}
+                          placeholder={t.integrations.mcpUrlPlaceholder}
+                          className="min-[600px]:col-span-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                        />
+                        <p className="min-[600px]:col-span-2 m-0 text-[11px] text-[var(--fg-muted)]">
+                          {locale === 'en'
+                            ? 'Remote server receives tool inputs.'
+                            : '远程服务将接收工具调用参数。'}
+                        </p>
+                        <details className="min-[600px]:col-span-2 text-[11px] text-[var(--fg-muted)]">
+                          <summary className="cursor-pointer select-none">
+                            {t.integrations.mcpHeadersLabel}
+                          </summary>
+                          <textarea
+                            rows={2}
+                            value={mcpHeadersText}
+                            onChange={(e) => setMcpHeadersText(e.target.value)}
+                            placeholder={t.integrations.mcpHeadersPlaceholder}
+                            className="mt-1.5 w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+                          />
+                        </details>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={
+                        busy ||
+                        !mcpName.trim() ||
+                        (mcpTransport === 'stdio' ? !mcpCommand.trim() : !mcpUrl.trim())
+                      }
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium ${DISABLED_PRIMARY_BTN} cursor-pointer`}
+                    >
+                      <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      <span>{t.integrations.mcpAddConnectBtn}</span>
                     </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={mcpName}
-                    onChange={(e) => setMcpName(e.target.value)}
-                    placeholder={t.integrations.mcpNamePlaceholder}
-                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
-                  />
-                  <select
-                    value={mcpTransport}
-                    onChange={(e) => setMcpTransport(e.target.value as McpTransport)}
-                    className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
-                  >
-                    <option value="stdio">{t.integrations.mcpTransportStdio}</option>
-                    <option value="http">{t.integrations.mcpTransportHttp}</option>
-                  </select>
-
-                  {mcpTransport === 'stdio' ? (
-                    <>
-                      <input
-                        type="text"
-                        value={mcpCommand}
-                        onChange={(e) => setMcpCommand(e.target.value)}
-                        placeholder={t.integrations.mcpCommandPlaceholder}
-                        className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                      />
-                      <input
-                        type="text"
-                        value={mcpArgs}
-                        onChange={(e) => setMcpArgs(e.target.value)}
-                        placeholder={t.integrations.mcpArgsPlaceholder}
-                        className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                      />
-                      <label className="min-[600px]:col-span-2 space-y-1 block">
-                        <span className="text-[11px] text-[var(--fg-muted)] block">
-                          {t.integrations.mcpEnvLabel}
-                        </span>
-                        <textarea
-                          rows={2}
-                          value={mcpEnvText}
-                          onChange={(e) => setMcpEnvText(e.target.value)}
-                          placeholder={t.integrations.mcpEnvPlaceholder}
-                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
-                        />
-                      </label>
-                    </>
-                  ) : (
-                    <>
-                      <input
-                        type="url"
-                        value={mcpUrl}
-                        onChange={(e) => setMcpUrl(e.target.value)}
-                        placeholder={t.integrations.mcpUrlPlaceholder}
-                        className="min-[600px]:col-span-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                      />
-                      <label className="min-[600px]:col-span-2 space-y-1 block">
-                        <span className="text-[11px] text-[var(--fg-muted)] block">
-                          {t.integrations.mcpHeadersLabel}
-                        </span>
-                        <textarea
-                          rows={2}
-                          value={mcpHeadersText}
-                          onChange={(e) => setMcpHeadersText(e.target.value)}
-                          placeholder={t.integrations.mcpHeadersPlaceholder}
-                          className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
-                        />
-                      </label>
-                    </>
-                  )}
-                </div>
-
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={
-                      busy ||
-                      !mcpName.trim() ||
-                      (mcpTransport === 'stdio' ? !mcpCommand.trim() : !mcpUrl.trim())
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>{t.integrations.mcpAddConnectBtn}</span>
-                  </button>
-                </div>
-              </form>
+                  </div>
+                </form>
+              )}
 
               {mcpServers.length === 0 ? (
-                <div className="py-8 px-4 rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] text-center text-[var(--fg-muted)]">
+                <div className="py-8 text-center text-[var(--fg-muted)]">
                   {t.integrations.mcpEmpty}
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {mcpServers.map((srv) => (
-                    <div
-                      key={srv.id}
-                      className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-semibold truncate">{srv.name}</span>
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] omni-mono">
-                            {srv.transport}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                              srv.status === 'connected'
-                                ? 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
-                                : srv.status === 'error'
-                                  ? 'bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)]'
-                                  : 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
-                            }`}
-                          >
-                            {srv.status} · {srv.toolsCount} tools
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {srv.status === 'connected' ? (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleDisconnectMcp(srv.id)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                  {visibleMcpServers.map((srv) => {
+                    const cmdOrUrl =
+                      srv.transport === 'stdio'
+                        ? `${srv.command ?? ''} ${(srv.args ?? []).join(' ')}`.trim()
+                        : srv.url ?? '';
+                    const tools = srv.tools ?? [];
+                    const showAllSrvTools = Boolean(expandedToolsByServer[srv.id]);
+                    const visibleTools = showAllSrvTools ? tools : tools.slice(0, VISIBLE_TOOL_CHIPS);
+                    return (
+                      <div
+                        key={srv.id}
+                        className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-semibold truncate">{srv.name}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[10px] omni-mono text-[var(--fg-muted)]">
+                              {srv.transport}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                srv.status === 'connected'
+                                  ? 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
+                                  : srv.status === 'error'
+                                    ? 'bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)]'
+                                    : 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
+                              }`}
                             >
-                              <Unplug className="w-3 h-3" strokeWidth={1.5} />
-                              <span>{t.integrations.mcpDisconnectBtn}</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleConnectMcp(srv.id)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
-                            >
-                              <PlugZap className="w-3 h-3" strokeWidth={1.5} />
-                              <span>{t.integrations.mcpConnectBtn}</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleRemoveMcp(srv.id)}
-                            title={t.integrations.mcpRemoveBtn}
-                            aria-label={`${t.integrations.mcpRemoveBtn} ${srv.name}`}
-                            className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="text-[11px] omni-mono text-[var(--fg-muted)] truncate">
-                        {srv.transport === 'stdio'
-                          ? `${srv.command ?? ''} ${(srv.args ?? []).join(' ')}`.trim()
-                          : srv.url}
-                      </div>
-
-                      {srv.lastError && (
-                        <div className="text-[11px] text-[var(--status-danger)] omni-mono">
-                          {srv.lastError}
-                        </div>
-                      )}
-
-                      {srv.tools && srv.tools.length > 0 && (
-                        <div className="space-y-2 pt-1">
-                          <div className="flex flex-wrap gap-1.5">
-                            {srv.tools.map((tl) => {
-                              const isSchemaOpen = expandedTool?.tool.registeredName === tl.registeredName;
-                              return (
-                                <button
-                                  key={tl.registeredName}
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedTool((cur) =>
-                                      cur?.tool.registeredName === tl.registeredName
-                                        ? null
-                                        : { serverId: srv.id, tool: tl },
-                                    )
-                                  }
-                                  title={tl.description || t.integrations.mcpInspectSchema}
-                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded omni-mono text-[10px] border cursor-pointer transition-colors ${
-                                    isSchemaOpen
-                                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                                      : 'border-transparent bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[var(--accent)]/50'
-                                  }`}
-                                >
-                                  {isSchemaOpen ? (
-                                    <ChevronDown className="w-2.5 h-2.5" strokeWidth={1.5} />
-                                  ) : (
-                                    <ChevronRight className="w-2.5 h-2.5" strokeWidth={1.5} />
-                                  )}
-                                  <span>{tl.name}</span>
-                                </button>
-                              );
-                            })}
+                              {srv.status}
+                              {srv.toolsCount > 0 ? ` · ${srv.toolsCount} tools` : ''}
+                            </span>
                           </div>
 
-                          {expandedTool && expandedTool.serverId === srv.id && (
-                            <div className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-1.5">
-                              <div className="flex items-center justify-between text-[11px]">
-                                <span className="font-semibold omni-mono text-[var(--fg-primary)]">
-                                  {expandedTool.tool.name}
-                                </span>
-                                <span className="text-[10px] text-[var(--fg-muted)]">
-                                  {t.integrations.mcpInspectSchema}
-                                </span>
-                              </div>
-                              {expandedTool.tool.description && (
-                                <p className="text-[11px] text-[var(--fg-muted)] leading-relaxed">
-                                  {expandedTool.tool.description}
-                                </p>
-                              )}
-                              <pre className="p-2 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] omni-mono text-[var(--fg-primary)] max-h-40 overflow-auto whitespace-pre-wrap m-0">
-                                {JSON.stringify(expandedTool.tool.inputSchema ?? {}, null, 2)}
-                              </pre>
-                            </div>
-                          )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {srv.status === 'connected' ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleDisconnectMcp(srv.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                              >
+                                <Unplug className="w-3 h-3" strokeWidth={1.5} />
+                                <span>{t.integrations.mcpDisconnectBtn}</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleConnectMcp(srv.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)] cursor-pointer"
+                              >
+                                <PlugZap className="w-3 h-3" strokeWidth={1.5} />
+                                <span>{t.integrations.mcpConnectBtn}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRemoveMcp(srv.id)}
+                              title={t.integrations.mcpRemoveBtn}
+                              aria-label={`${t.integrations.mcpRemoveBtn} ${srv.name}`}
+                              className="p-1 text-[var(--fg-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            </button>
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  ))}
+
+                        <div
+                          className="text-[11px] omni-mono text-[var(--fg-muted)] truncate"
+                          title={cmdOrUrl}
+                        >
+                          {compactPath(cmdOrUrl)}
+                        </div>
+
+                        {srv.lastError && (
+                          <div className="text-[11px] text-[var(--status-danger)] omni-mono">
+                            {srv.lastError}
+                          </div>
+                        )}
+
+                        {tools.length > 0 && (
+                          <div className="space-y-2 pt-1">
+                            <div className="flex flex-wrap gap-1.5">
+                              {visibleTools.map((tl) => {
+                                const isSchemaOpen = expandedTool?.tool.registeredName === tl.registeredName;
+                                return (
+                                  <button
+                                    key={tl.registeredName}
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedTool((cur) =>
+                                        cur?.tool.registeredName === tl.registeredName
+                                          ? null
+                                          : { serverId: srv.id, tool: tl },
+                                      )
+                                    }
+                                    title={tl.description || t.integrations.mcpInspectSchema}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded omni-mono text-[10px] border cursor-pointer transition-colors ${
+                                      isSchemaOpen
+                                        ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                                        : 'border-transparent bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[var(--accent)]/50'
+                                    }`}
+                                  >
+                                    {isSchemaOpen ? (
+                                      <ChevronDown className="w-2.5 h-2.5" strokeWidth={1.5} />
+                                    ) : (
+                                      <ChevronRight className="w-2.5 h-2.5" strokeWidth={1.5} />
+                                    )}
+                                    <span>{tl.name}</span>
+                                  </button>
+                                );
+                              })}
+                              {tools.length > VISIBLE_TOOL_CHIPS && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedToolsByServer((prev) => ({
+                                      ...prev,
+                                      [srv.id]: !showAllSrvTools,
+                                    }))
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] text-[10px] cursor-pointer"
+                                >
+                                  {showAllSrvTools
+                                    ? locale === 'en'
+                                      ? 'Less'
+                                      : '收起'
+                                    : `+${tools.length - VISIBLE_TOOL_CHIPS}`}
+                                </button>
+                              )}
+                            </div>
+
+                            {expandedTool && expandedTool.serverId === srv.id && (
+                              <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] space-y-1.5">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="font-semibold omni-mono text-[var(--fg-primary)]">
+                                    {expandedTool.tool.name}
+                                  </span>
+                                  <span className="text-[10px] text-[var(--fg-muted)]">
+                                    {t.integrations.mcpInspectSchema}
+                                  </span>
+                                </div>
+                                {expandedTool.tool.description && (
+                                  <p className="text-[11px] text-[var(--fg-muted)] leading-relaxed">
+                                    {expandedTool.tool.description}
+                                  </p>
+                                )}
+                                <pre className="p-2 rounded bg-[var(--bg-canvas)] text-[10px] omni-mono text-[var(--fg-primary)] max-h-40 overflow-auto whitespace-pre-wrap m-0">
+                                  {JSON.stringify(expandedTool.tool.inputSchema ?? {}, null, 2)}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {shouldFoldMcp && (
+                    <button
+                      type="button"
+                      onClick={() => setShowInactiveMcp((v) => !v)}
+                      className="w-full py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                    >
+                      {showInactiveMcp
+                        ? locale === 'en'
+                          ? 'Hide disconnected'
+                          : '收起未连接'
+                        : `+${inactiveMcpServers.length} ${locale === 'en' ? 'disconnected' : '未连接'}`}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -999,7 +1090,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleDetectWorkers()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-50 cursor-pointer"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium ${DISABLED_PRIMARY_BTN} cursor-pointer`}
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`}
@@ -1014,12 +1105,23 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>{locale === 'en' ? 'Register CLI Tool' : '添加外部命令助手'}</span>
+                  <span>{locale === 'en' ? 'Register CLI' : '添加助手'}</span>
                 </button>
               </div>
 
+              {availableWorkers.length > 0 && (
+                <p className="m-0 text-[11px] text-[var(--fg-muted)]">
+                  {locale === 'en'
+                    ? 'Sends task prompts and workspace context to external CLIs.'
+                    : '派发时将向外部命令行代理发送任务与工作区上下文。'}
+                </p>
+              )}
+
               {showAddWorker && (
                 <form
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+                  }}
                   onSubmit={(e) => void handleAddWorker(e)}
                   className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
                 >
@@ -1028,7 +1130,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       type="text"
                       value={workerName}
                       onChange={(e) => setWorkerName(e.target.value)}
-                      placeholder={locale === 'en' ? 'Display name' : '名称'}
+                      placeholder={locale === 'en' ? 'Name' : '名称'}
                       className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
                     />
                     <select
@@ -1045,7 +1147,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       type="text"
                       value={workerCommand}
                       onChange={(e) => setWorkerCommand(e.target.value)}
-                      placeholder={locale === 'en' ? 'Command (e.g. node)' : '命令 (如 node)'}
+                      placeholder={locale === 'en' ? 'Command' : '命令'}
                       className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                     />
                     <input
@@ -1067,7 +1169,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                     <button
                       type="submit"
                       disabled={busy || !workerName.trim() || !workerCommand.trim()}
-                      className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer"
+                      className={`px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium ${DISABLED_PRIMARY_BTN} cursor-pointer`}
                     >
                       {t.common.save}
                     </button>
@@ -1079,9 +1181,10 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                 <div className="py-10 text-center text-[var(--fg-muted)]">{t.common.empty}</div>
               ) : (
                 <div className="space-y-2.5">
-                  {workers.map((w) => {
+                  {visibleWorkers.map((w) => {
                     const resp = workerResponses[w.id];
                     const isCli = (w.protocol ?? 'acp') === 'cli';
+                    const fullCmd = `${w.command} ${(w.args ?? []).join(' ')}`.trim();
                     return (
                       <div
                         key={w.id}
@@ -1090,7 +1193,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2 min-w-0">
                             <span className="font-semibold truncate">{w.name}</span>
-                            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] text-[var(--fg-muted)]">
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[10px] text-[var(--fg-muted)]">
                               {isCli ? t.integrations.protocolCliBadge : t.integrations.protocolAcpBadge}
                             </span>
                             <span
@@ -1114,43 +1217,48 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                           </button>
                         </div>
 
-                        <div className="text-[11px] omni-mono text-[var(--fg-muted)] truncate">
-                          {w.command} {(w.args ?? []).join(' ')}
+                        <div
+                          className="text-[11px] omni-mono text-[var(--fg-muted)] truncate"
+                          title={fullCmd}
+                        >
+                          {compactPath(fullCmd)}
                         </div>
 
-                        <div className="flex gap-1.5">
-                          <input
-                            type="text"
-                            value={workerPrompts[w.id] ?? ''}
-                            onChange={(e) =>
-                              setWorkerPrompts((p) => ({ ...p, [w.id]: e.target.value }))
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void handlePromptWorker(w.id);
+                        {w.available && (
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              value={workerPrompts[w.id] ?? ''}
+                              onChange={(e) =>
+                                setWorkerPrompts((p) => ({ ...p, [w.id]: e.target.value }))
                               }
-                            }}
-                            placeholder={t.integrations.cliPromptPlaceholder}
-                            className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
-                          />
-                          <button
-                            type="button"
-                            disabled={busy || !w.available || !(workerPrompts[w.id] ?? '').trim()}
-                            onClick={() => void handlePromptWorker(w.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
-                          >
-                            <Send className="w-3.5 h-3.5" strokeWidth={1.5} />
-                            <span>{t.integrations.sendCliPromptBtn}</span>
-                          </button>
-                        </div>
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !isImeComposing(e)) {
+                                  e.preventDefault();
+                                  void handlePromptWorker(w.id);
+                                }
+                              }}
+                              placeholder={t.integrations.cliPromptPlaceholder}
+                              className="flex-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--accent)]"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy || !(workerPrompts[w.id] ?? '').trim()}
+                              onClick={() => void handlePromptWorker(w.id)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium ${DISABLED_PRIMARY_BTN} cursor-pointer shrink-0`}
+                            >
+                              <Send className="w-3.5 h-3.5" strokeWidth={1.5} />
+                              <span>{t.integrations.sendCliPromptBtn}</span>
+                            </button>
+                          </div>
+                        )}
 
                         {resp && (
                           <pre
-                            className={`p-2.5 rounded-[var(--radius-sm)] border text-[11px] omni-mono whitespace-pre-wrap m-0 ${
+                            className={`p-2.5 rounded-[var(--radius-sm)] text-[11px] omni-mono whitespace-pre-wrap m-0 ${
                               resp.ok
-                                ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)]'
-                                : 'border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-[var(--status-danger)]'
+                                ? 'bg-[var(--bg-surface)] text-[var(--fg-primary)]'
+                                : 'bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-[var(--status-danger)]'
                             }`}
                           >
                             {resp.error || resp.output}
@@ -1159,6 +1267,20 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                       </div>
                     );
                   })}
+
+                  {unavailableWorkers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowUnavailableWorkers((v) => !v)}
+                      className="w-full py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                    >
+                      {showUnavailableWorkers
+                        ? locale === 'en'
+                          ? 'Hide unavailable'
+                          : '收起未安装'
+                        : `+${unavailableWorkers.length} ${locale === 'en' ? 'unavailable' : '未安装'}`}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1175,34 +1297,40 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                     }`}
                     strokeWidth={1.5}
                   />
-                  <div>
-                    <div className="font-semibold flex items-center gap-2">
-                      <span>{t.integrations.tabDiagnostics}</span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] tabular-nums ${
-                          lspSleeping
-                            ? 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
-                            : 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
-                        }`}
-                      >
-                        {lspSleeping ? '0 MB' : `${lspStatus.totalMemoryMb} MB`}
+                  <div className="font-semibold flex items-center gap-2">
+                    <span>{t.integrations.tabDiagnostics}</span>
+                    {!lspSleeping && lspStatus.totalMemoryMb > 0 ? (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] tabular-nums bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]">
+                        {lspStatus.totalMemoryMb} MB
                       </span>
-                    </div>
+                    ) : (
+                      <span className="text-[11px] font-normal text-[var(--fg-muted)]">
+                        {locale === 'en' ? 'Idle' : '休眠'}
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={busy || lspSleeping}
-                  onClick={() => void handleSleepLsp()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
-                >
-                  <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>{t.integrations.lspSleepBtn}</span>
-                </button>
+                {!lspSleeping && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleSleepLsp()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                  >
+                    <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>{t.integrations.lspSleepBtn}</span>
+                  </button>
+                )}
               </div>
 
-              <form onSubmit={(e) => void handleDiagnose(e)} className="flex gap-2">
+              <form
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+                }}
+                onSubmit={(e) => void handleDiagnose(e)}
+                className="flex gap-2"
+              >
                 <input
                   type="text"
                   value={diagPath}
@@ -1213,7 +1341,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                 <button
                   type="submit"
                   disabled={busy || !diagPath.trim()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium ${DISABLED_PRIMARY_BTN} cursor-pointer shrink-0`}
                 >
                   <FileCode className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>{busy ? t.common.running : t.integrations.lspWakeDiagnoseBtn}</span>
@@ -1252,8 +1380,11 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                         >
                           {d.severity}
                         </span>
-                        <span className="omni-mono text-[11px] text-[var(--fg-muted)] truncate">
-                          {d.filePath}:{d.line}:{d.column}
+                        <span
+                          className="omni-mono text-[11px] text-[var(--fg-muted)] truncate"
+                          title={`${d.filePath}:${d.line}:${d.column}`}
+                        >
+                          {compactPath(d.filePath)}:{d.line}:{d.column}
                         </span>
                       </div>
                       <p className="text-[var(--fg-primary)]">{d.message}</p>
@@ -1268,48 +1399,49 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
           {tab === 'rag' && (
             <div className="space-y-3.5">
               <div className="p-3.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <div className="font-semibold flex flex-wrap items-center gap-2">
-                    <span>{t.integrations.tabLocalDocs}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] tabular-nums ${
-                        ragDormant
-                          ? 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
-                          : 'bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]'
-                      }`}
-                    >
-                      {ragDormant
-                        ? '0 MB'
-                        : `${ragStatus.documentsCount} docs · ${ragStatus.chunksCount} chunks · ${ragStatus.memoryMb} MB`}
+                <div className="font-semibold flex flex-wrap items-center gap-2">
+                  <span>{t.integrations.tabLocalDocs}</span>
+                  {!ragDormant && ragStatus.chunksCount > 0 ? (
+                    <>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] tabular-nums bg-[color-mix(in_srgb,var(--status-ok)_14%,transparent)] text-[var(--status-ok)]">
+                        {ragStatus.documentsCount} docs · {ragStatus.chunksCount} chunks
+                        {ragStatus.memoryMb > 0 ? ` · ${ragStatus.memoryMb} MB` : ''}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] bg-[var(--accent-soft)] text-[var(--accent)] font-medium">
+                        {ragStatus.mode === 'hybrid'
+                          ? t.integrations.ragModeHybrid
+                          : t.integrations.ragModeBm25}
+                        {ragStatus.embeddingModel ? ` (${ragStatus.embeddingModel})` : ''}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-[11px] font-normal text-[var(--fg-muted)]">
+                      {locale === 'en' ? 'Idle' : '未索引'}
                     </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-[var(--accent-soft)] text-[var(--accent)] font-medium">
-                      {ragStatus.mode === 'hybrid'
-                        ? t.integrations.ragModeHybrid
-                        : t.integrations.ragModeBm25}
-                      {ragStatus.embeddingModel ? ` (${ragStatus.embeddingModel})` : ''}
-                    </span>
-                  </div>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleChunks()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>{showAllChunks ? t.common.close : t.integrations.tabLocalDocs}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || ragDormant}
-                    onClick={() => void handleSleepRag()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
-                  >
-                    <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    <span>{t.integrations.ragSleepBtn}</span>
-                  </button>
-                </div>
+                {!ragDormant && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleChunks()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] cursor-pointer"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      <span>{showAllChunks ? t.common.close : t.integrations.tabLocalDocs}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSleepRag()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                    >
+                      <Moon className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      <span>{t.integrations.ragSleepBtn}</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="flex gap-2">
@@ -1317,7 +1449,8 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   type="text"
                   value={ragDir}
                   onChange={(e) => setRagDir(e.target.value)}
-                  placeholder={activeSpacePath}
+                  placeholder={locale === 'en' ? 'Directory' : '索引目录'}
+                  title={ragDir || activeSpacePath}
                   className="flex-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono focus:outline-none focus:border-[var(--accent)]"
                 />
                 <button
@@ -1330,7 +1463,13 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                 </button>
               </div>
 
-              <form onSubmit={(e) => void handleQueryRag(e)} className="flex gap-2">
+              <form
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+                }}
+                onSubmit={(e) => void handleQueryRag(e)}
+                className="flex gap-2"
+              >
                 <input
                   type="text"
                   value={ragQueryText}
@@ -1341,7 +1480,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                 <button
                   type="submit"
                   disabled={busy || !ragQueryText.trim()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-40 cursor-pointer shrink-0"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium ${DISABLED_PRIMARY_BTN} cursor-pointer shrink-0`}
                 >
                   <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>{t.integrations.ragQueryBtn}</span>
@@ -1392,7 +1531,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                           </div>
                         </div>
 
-                        <pre className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] omni-mono text-[var(--fg-primary)] max-h-40 overflow-auto whitespace-pre-wrap m-0">
+                        <pre className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] text-[11px] omni-mono text-[var(--fg-primary)] max-h-40 overflow-auto whitespace-pre-wrap m-0">
                           {chunk.content}
                         </pre>
                       </div>
@@ -1406,7 +1545,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
                   {ragChunks.map((c) => (
                     <div
                       key={c.id}
-                      className="p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1"
+                      className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--bg-canvas)] space-y-1"
                     >
                       <div className="omni-mono text-[11px] text-[var(--accent)]">
                         {getChunkCitation(c)}
@@ -1425,7 +1564,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             <Suspense
               fallback={
                 <div className="py-6 text-center text-xs text-[var(--fg-muted)]">
-                  {locale === 'en' ? 'Loading computer control…' : '正在加载电脑控制…'}
+                  {locale === 'en' ? 'Loading...' : '加载中...'}
                 </div>
               }
             >
@@ -1441,7 +1580,7 @@ export const EcosystemPanel: React.FC<EcosystemPanelProps> = ({
             <Suspense
               fallback={
                 <div className="py-6 text-center text-xs text-[var(--fg-muted)]">
-                  {locale === 'en' ? 'Loading channels and protocols...' : '正在加载外部通道与协议面板...'}
+                  {locale === 'en' ? 'Loading...' : '加载中...'}
                 </div>
               }
             >

@@ -113,11 +113,11 @@ export const CommandBlock: React.FC<CommandBlockProps> = ({
             <div className="text-[11px] text-[var(--fg-muted)]">
               {running
                 ? locale === 'en'
-                  ? 'Waiting for command output...'
-                  : '等待命令输出...'
+                  ? 'Waiting…'
+                  : '等待输出…'
                 : locale === 'en'
-                  ? '(no output)'
-                  : '(无输出)'}
+                  ? 'No output'
+                  : '无输出'}
             </div>
           )}
 
@@ -129,7 +129,7 @@ export const CommandBlock: React.FC<CommandBlockProps> = ({
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/40 hover:opacity-90 text-[11px] font-medium cursor-pointer"
               >
                 <Wrench className="w-3 h-3" strokeWidth={1.5} />
-                <span>{locale === 'en' ? 'Ask AI to Fix' : '交给 AI 分析修复'}</span>
+                <span>{locale === 'en' ? 'Fix with AI' : 'AI 修复'}</span>
               </button>
             </div>
           )}

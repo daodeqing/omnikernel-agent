@@ -70,6 +70,17 @@ function fmtK(n: number): string {
   return String(n);
 }
 
+function shortenPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const normalized = trimmed.replace(/\\/g, '/');
+  const homeShort = normalized.replace(/^(?:[A-Za-z]:)?\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
+  if (homeShort.length <= 34) return homeShort;
+  const parts = homeShort.split('/').filter(Boolean);
+  if (parts.length <= 2) return homeShort;
+  return `${parts[0] === '~' ? '~/' : '…/'}${parts.slice(-2).join('/')}`;
+}
+
 export const TopBar: React.FC<TopBarProps> = ({
   spaces,
   activeSpaceId,
@@ -148,7 +159,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   // A daemon connection and a saved route do not prove that a model can reply.
   const configured = locale === 'en' ? 'Configured' : '已配置';
-  const withShortcut = (title: string) => modeShortcut ? title + ' (' + modeShortcut + ')' : title;
+  const withShortcut = (title: string) => modeShortcut ? `${title} · ${modeShortcut}` : title;
   const connectionStatusText =
     wsState !== 'connected'
       ? t.topbar.statusReconnecting
@@ -176,7 +187,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <LayoutPanelLeft className="w-4 h-4" strokeWidth={1.5} />
           {pendingApprovalsCount > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-3.5 h-3.5 px-1 rounded-full text-[10px] leading-3.5 text-center font-semibold bg-[var(--status-warn)] text-[var(--bg-canvas)] tabular-nums">
+            <span className="absolute -top-1 -right-1 min-w-3.5 h-3.5 px-1 rounded-full text-[10px] leading-3.5 text-center font-semibold bg-[var(--status-warn)] text-[var(--status-warn-fg)] tabular-nums">
               {pendingApprovalsCount}
             </span>
           )}
@@ -231,6 +242,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   >
                     <button
                       type="button"
+                      title={sp.workspace_path}
                       onClick={() => {
                         onSelectSpace(sp.id);
                         setSpaceMenuOpen(false);
@@ -241,7 +253,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                         {sp.id.startsWith('loose-') ? (locale === 'en' ? 'Chats · ' : '项目外 · ') : ''}{localizeDefaultName(sp.name, locale)}
                       </span>
                       <span className="text-[11px] text-[var(--fg-muted)] omni-mono truncate">
-                        {sp.workspace_path}
+                        {shortenPath(sp.workspace_path)}
                       </span>
                     </button>
                     {onDeleteSpace && spaces.length > 1 && (
@@ -373,10 +385,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
               <div className="space-y-1.5">
                 <div className="flex justify-between">
-                  <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
-                    <span className="w-2 h-2 rounded-xs bg-[var(--accent)]" />
-                    {t.topbar.systemPrompt}
-                  </span>
+                  <span className="text-[var(--fg-muted)]">{t.topbar.coldStartTotal}</span>
                   <span className="inline-flex items-center gap-1">
                     <span
                       data-testid="cold-start-meter-badge"
@@ -386,26 +395,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                         ? t.topbar.badgeMeasured
                         : t.topbar.badgeEstimated}
                     </span>
-                    <span>{coldStart.systemPromptTokens} tok</span>
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
-                    <span className="w-2 h-2 rounded-xs bg-[var(--status-info)]" />
-                    {t.topbar.coreTools}
-                  </span>
-                  <span>{coldStart.coreToolsTokens} tok</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[var(--fg-muted)]">{t.topbar.coldStartTotal}</span>
-                  <span className={coldStartOverBudget ? 'text-[var(--status-warn)] font-semibold' : ''}>
-                    {coldStart.totalTokens} / {coldStart.budgetLimit} tok
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[var(--fg-muted)]">{t.topbar.onDemandTools}</span>
-                  <span className="text-[var(--status-ok)] font-medium">
-                    {coldStart.lazyToolsTokens} tok
+                    <span className={coldStartOverBudget ? 'text-[var(--status-warn)] font-semibold' : ''}>
+                      {coldStart.totalTokens} / {coldStart.budgetLimit} tok
+                    </span>
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -425,13 +417,40 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span>{historyTokens.toLocaleString()} tok</span>
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
-                    <span className="w-2 h-2 rounded-xs bg-[var(--status-ok)]" />
-                    {t.topbar.cacheHit}
-                  </span>
-                  <span>{cacheHitPct}%</span>
-                </div>
+                <details className="pt-0.5 text-[11px]">
+                  <summary className="cursor-pointer text-[var(--fg-muted)] hover:text-[var(--fg-primary)] select-none">
+                    {locale === 'en' ? 'Breakdown' : '明细'}
+                  </summary>
+                  <div className="mt-1.5 space-y-1 pl-2">
+                    <div className="flex justify-between">
+                      <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
+                        <span className="w-2 h-2 rounded-xs bg-[var(--accent)]" />
+                        {t.topbar.systemPrompt}
+                      </span>
+                      <span>{coldStart.systemPromptTokens} tok</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
+                        <span className="w-2 h-2 rounded-xs bg-[var(--status-info)]" />
+                        {t.topbar.coreTools}
+                      </span>
+                      <span>{coldStart.coreToolsTokens} tok</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--fg-muted)]">{t.topbar.onDemandTools}</span>
+                      <span className="text-[var(--status-ok)] font-medium">
+                        {coldStart.lazyToolsTokens} tok
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="flex items-center gap-1.5 text-[var(--fg-muted)]">
+                        <span className="w-2 h-2 rounded-xs bg-[var(--status-ok)]" />
+                        {t.topbar.cacheHit}
+                      </span>
+                      <span>{cacheHitPct}%</span>
+                    </div>
+                  </div>
+                </details>
               </div>
 
               <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1 text-[11px]">
@@ -554,9 +573,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <Dna className="w-3.5 h-3.5 text-[var(--status-info)]" strokeWidth={1.5} />
                   <span>{t.topbar.capabilities}</span>
                 </span>
-                <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
-                  {enabledGenesCount}
-                </span>
+                {enabledGenesCount > 0 && (
+                  <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                    {enabledGenesCount}
+                  </span>
+                )}
               </button>
 
               <button

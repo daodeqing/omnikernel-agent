@@ -6,6 +6,16 @@ export function useText() {
   return (zh: string, english: string) => en ? english : zh;
 }
 
+export function shortPath(full?: string): string {
+  if (!full) return '';
+  const norm = full.replace(/\\/g, '/').replace(/\/+$/, '');
+  const home = norm.replace(/^(?:[A-Za-z]:\/Users\/[^/]+|\/(?:home|Users)\/[^/]+)(?=\/|$)/, '~');
+  if (home.length <= 36) return home;
+  const parts = home.split('/').filter(Boolean);
+  if (parts.length <= 2) return home;
+  return (home.startsWith('~/') ? '~/…/' : '…/') + parts.slice(-2).join('/');
+}
+
 export function SettingRow({ title, help, children, stack }: {
   title: string; help?: ReactNode; children: ReactNode; stack?: boolean;
 }) {

@@ -34,6 +34,7 @@ export function BroadcastView({ sessionId, model, messages, running, approval, f
   const [issue, setIssue] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
   const lock = useRef(false);
+  const composingRef = useRef(false);
   const visible = useMemo(() => messages
     .filter(m => m.session_id === sessionId && (earlier || m.created_at >= since) &&
       (m.role === 'user' || m.role === 'assistant') && m.content.trim() &&
@@ -71,7 +72,6 @@ export function BroadcastView({ sessionId, model, messages, running, approval, f
     });
   };
   const modifiedEnter = needsModifier(sendKey, draft);
-  const key = modifiedEnter ? (/Mac/.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter') : 'Enter';
   const button = 'inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer';
   const error = issue || failure;
   return (
@@ -111,10 +111,7 @@ export function BroadcastView({ sessionId, model, messages, running, approval, f
           {visible.length === 0 && !running && !approval && (
             <div className="max-w-md mx-auto py-10 text-center space-y-3">
               <ShieldCheck size={32} strokeWidth={1.6} className="text-[var(--accent)] mx-auto" />
-              <h1 className="font-semibold">{l('正在隐藏窗口里的敏感信息', 'Sensitive details are hidden')}</h1>
-              <p className="text-xs leading-relaxed text-[var(--fg-muted)]">{l(
-                '这里只显示当前会话的新消息。侧栏、草稿、费用和工具结果已隐藏。回答会在完整接收并遮挡后显示。',
-                'Only new messages from this chat appear. Sidebars, drafts, costs and tool output are hidden. Replies appear after masking.')}</p>
+              <h1 className="font-semibold">{l('主播模式已开启', 'Broadcast mode')}</h1>
             </div>
           )}
           {visible.map(m => <article key={m.id} className="space-y-1.5">
@@ -134,8 +131,13 @@ export function BroadcastView({ sessionId, model, messages, running, approval, f
           <textarea data-testid="broadcast-input" aria-label={l('演示草稿', 'Broadcast draft')} rows={3} spellCheck={false}
             autoComplete="off" disabled={busy} value={draft} style={{ fontSize }}
             className="w-full resize-none outline-none bg-transparent placeholder:text-[var(--fg-muted)]"
-            placeholder={l('输入问题，发送前请检查遮挡结果', 'Ask a question. Review the masked draft before sending.')}
-            onChange={e => setDraft(broadcastText(e.currentTarget.value))}
+            placeholder={l('输入消息', 'Message')}
+            onCompositionStart={() => { composingRef.current = true; }}
+            onCompositionEnd={e => {
+              composingRef.current = false;
+              setDraft(broadcastText(e.currentTarget.value));
+            }}
+            onChange={e => setDraft(composingRef.current ? e.currentTarget.value : broadcastText(e.currentTarget.value))}
             onDrop={e => e.preventDefault()} onDragOver={e => e.preventDefault()}
             onPaste={e => {
               e.preventDefault();
@@ -151,22 +153,23 @@ export function BroadcastView({ sessionId, model, messages, running, approval, f
               input.setSelectionRange(caret, caret);
             }}
             onKeyDown={e => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key !== 'Enter' || e.shiftKey ||
+              if (e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current || e.key !== 'Enter' || e.shiftKey ||
                   (modifiedEnter && !e.ctrlKey && !e.metaKey)) return;
               e.preventDefault();
               if (!e.repeat) send();
             }} />
           <div className="flex items-center gap-2 justify-between">
-            <p className="text-[11px] leading-relaxed text-[var(--fg-muted)]">
-              {command ? l('演示中仅支持文本对话，不运行斜杠指令。', 'Slash commands are disabled during broadcasts.')
-                : l('只发送上方显示的文本，沿用会话上下文与权限，本轮停用记忆工具和自定义指令。', 'Sends the displayed text with existing context and permissions. Memory tools and personal instructions off.')}
-            </p>
+            {command ? (
+              <p className="text-[11px] leading-relaxed text-[var(--fg-muted)]">
+                {l('演示中不支持斜杠命令', 'Slash commands disabled')}
+              </p>
+            ) : <span />}
             {running || approval ? <button type="button" disabled={busy} className={button + ' shrink-0'} data-testid="broadcast-stop"
               onClick={() => void perform(async () => { await api.abortRun(sessionId); await onRefresh(); })}>
               <Square size={12} />{l('停止', 'Stop')}
             </button> : <button type="button" data-testid="broadcast-send" disabled={!canSend} onClick={send}
               className="inline-flex gap-1 items-center px-3 py-2 rounded-[var(--radius-md)] text-xs bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-50 cursor-pointer shrink-0">
-              <ArrowUp size={14} />{l('发送', 'Send')} · {key}
+              <ArrowUp size={14} />{l('发送', 'Send')}
             </button>}
           </div>
         </div>

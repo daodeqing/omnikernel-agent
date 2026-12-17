@@ -6,6 +6,14 @@ import { licenses } from '../lib/licenses';
 import { SettingRow, useText } from './SettingRow';
 import { usePageNames, type DetailPage, type ToolPage } from './SettingsNavigation';
 
+function shortenPath(raw: string): string {
+  const normalized = raw.trim().replace(/\\/g, '/');
+  const homeShort = normalized.replace(/^(?:[A-Za-z]:)?\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
+  if (homeShort.length <= 36) return homeShort;
+  const parts = homeShort.split('/').filter(Boolean);
+  return parts.length <= 2 ? homeShort : `${parts[0] === '~' ? '~/' : '…/'}${parts.slice(-2).join('/')}`;
+}
+
 export function AboutPage() {
   const l = useText();
   return <section className="setting-groups" data-settings-panel="about">
@@ -16,7 +24,6 @@ export function AboutPage() {
     </div>
     <div>
       <h3>{l('开源许可证','Open source licenses')}</h3>
-      <p>{l('应用、聊天界面、后台服务和浏览器组件的 JavaScript 依赖声明。','Notices for the app and JavaScript packages in the UI, daemon and browser runtime.')}</p>
       {licenses.map(entry => <details key={entry.name}>
         <summary>{entry.name} · {entry.version}</summary>
         <pre>{entry.license}</pre>
@@ -35,13 +42,13 @@ export function ToolDetails({ page, routing, sessionId, genes, disabled, launch,
 }) {
   const l = useText();
   const names = usePageNames();
-  const [rows, setRows] = useState<string[][]>([]);
+  const [rows, setRows] = useState<Array<[string, string, string?]>>([]);
   const [status, setStatus] = useState('');
   const gene = page === 'browser' ? 'controlled_browser' : page === 'computer' ? 'live_pilot' : page === 'skills' ? 'skills_registry' : '';
   const enabled = genes.some(g => g.id === gene && g.enabled);
   useEffect(() => {
     let live = true;
-    const refresh = async () => {
+    const refresh = async (): Promise<Array<[string, string, string?]>> => {
       if (page === 'diff' || page === 'review') {
         const diff = await api.getSessionGitDiff(sessionId);
         if (live) setStatus(diff.isGitRepo ? (diff.branch || 'Git') + ' · +' + diff.totalAdditions + ' / −' + diff.totalDeletions
@@ -49,22 +56,19 @@ export function ToolDetails({ page, routing, sessionId, genes, disabled, launch,
         return diff.files.map(file => [file.filePath, '+' + file.additions + ' / −' + file.deletions]);
       }
       if (page === 'extensions') return (await api.listExtensions()).map(e => [e.name, e.enabled ? l('已启用','Enabled') : l('关闭','Off')]);
-      if (page === 'worktrees') return (await api.listWorktrees()).map(w => [w.branchName, w.worktreePath]);
+      if (page === 'worktrees') return (await api.listWorktrees()).map(w => [w.branchName, shortenPath(w.worktreePath), w.worktreePath]);
       if (page === 'hooks') return (await api.listHooks()).map(h => [h.name, h.layer + ' · ' + (h.enabled ? l('已启用','Enabled') : l('关闭','Off'))]);
       return [];
     };
     void refresh().then(items => { if (live) setRows(items); }).catch(err => { if (live) setStatus(err.message); });
     return () => { live = false; };
   }, [page,sessionId]);
-  const details = {
-    extensions: l('只加载你信任的本地插件。重新加载会执行插件代码。','Use trusted local plugins only. Reload runs plugin code.'),
-    worktrees: l('创建、绑定或清理独立工作区。','Create, attach or clean up isolated worktrees.'),
-    hooks: l('管理工具使用前后和轮次结束时触发的操作。','Manage actions before and after tool use and at the end of a turn.'),
-    computer: l('仅支持 Windows 上手动选中的单个窗口。打开面板不会自动授权。','Only the window you choose on Windows. Opening the panel does not grant access.'),
-    browser: l('使用独立浏览器。首次访问网站需要确认。','Uses a separate browser. Approve a site before visiting it.'),
-    skills: l('检查技能来源。未信任的技能不会自动运行。','Inspect the source before trusting a skill.'),
-    review: l('打开变更面板后手动发起审查。使用模型可能产生费用。','Start review from the changes pane. Model usage may cost money.'),
-    diff: l('在变更面板中对比文件和检查点。','Compare files and checkpoints in the changes pane.'),
+  const details: Partial<Record<ToolPage, string>> = {
+    extensions: l('重载会执行本地插件代码', 'Reload runs local plugin code'),
+    computer: l('仅限手动选中的单个窗口', 'Manual single-window access only'),
+    browser: l('独立浏览器，首次访问需确认', 'Isolated browser; approve sites first'),
+    skills: l('未信任技能不会自动运行', 'Untrusted skills never auto-run'),
+    review: l('调用审查模型将产生费用', 'Uses review model (billed)'),
   };
   return <section className="setting-groups" data-settings-panel={page}>
     <div>
@@ -79,8 +83,8 @@ export function ToolDetails({ page, routing, sessionId, genes, disabled, launch,
       </SettingRow>
       {gene && <p>{enabled ? l('已启用','Enabled') : l('尚未启用','Not enabled')}</p>}
       {status && <p role="status">{status}</p>}
-      {!gene && !status && !rows.length && <p>{l('暂无记录。','No entries.')}</p>}
-      {rows.map(([name, detail],i) => <SettingRow key={i} title={name}><span>{detail}</span></SettingRow>)}
+      {!gene && !status && !rows.length && <p>{l('暂无','None')}</p>}
+      {rows.map(([name, detail, fullTitle],i) => <SettingRow key={i} title={name}><span title={fullTitle}>{detail}</span></SettingRow>)}
     </div>
   </section>;
 }

@@ -35,6 +35,12 @@
 .omni-workbench[data-pointer=true] :where(button,select,summary,a,input[type=checkbox]):not(:disabled) { cursor: pointer; }
 .omni-workbench[data-pointer=false] :is(button,select,summary,a,input[type=checkbox],.cursor-pointer) { cursor: default; }
 .omni-workbench :is(button,input,select):disabled { cursor: not-allowed; opacity: .55; }
+.omni-workbench button:disabled:not([role="switch"]):where([class*="bg-[var(--accent)]"], [class*="bg-[var(--status-"], .send-action, .primary) {
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
+  border: 1px solid var(--border-subtle);
+  opacity: 1;
+}
 .omni-workbench[data-motion=reduce] *, .omni-workbench[data-motion=reduce] *::before,
 .omni-workbench[data-motion=reduce] *::after {
   animation-duration: .01ms !important; animation-iteration-count: 1 !important;
@@ -121,14 +127,16 @@
   overflow-wrap: anywhere;
 }
 .settings-body { padding-top: clamp(24px,3.5vh,54px); padding-bottom: 3em; }
-.settings-heading { margin-bottom: clamp(27px,5.4vh,58px); }
+.settings-heading { margin-bottom: clamp(20px,3.6vh,38px); }
 .settings-heading h2 {
   font-size: 1.7em; font-weight: 560;
   letter-spacing: -.026em; line-height: 1.32;
 }
 .settings-body .settings-heading p { font-size: 1.05em; color: var(--fg-muted); margin: .5em 0 0; }
-.setting-groups > [data-section] { padding-top: 1.3em; border-top: 1px solid var(--border-subtle); }
-.setting-groups > [data-section=notifications] { min-height: calc(100dvh - 11em); }
+.setting-groups > [data-section] { padding-top: 1.4em; border-top: 1px solid var(--border-subtle); }
+.setting-groups > [data-section]:first-child { padding-top: 0; border-top: none; }
+.setting-groups > [data-section=notifications],
+.setting-groups > [data-section=configuration] { min-height: calc(100dvh - 2em); }
 .settings-footer {
   display: flex; align-items: center; justify-content: flex-end; gap: .7em;
   padding-block: clamp(10px,1.8vh,20px); border-top: 1px solid var(--border-subtle);
@@ -141,7 +149,7 @@
   transition: background-color .14s ease; min-width: 0; max-width: 100%;
 }
 .settings-footer button { border-radius: 2em; padding: .55em 1.25em; }
-.desk-button:hover, .settings-footer button:hover { background: var(--bg-hover); }
+.desk-button:not(:disabled):hover, .settings-footer button:not(:disabled):hover { background: var(--bg-hover); }
 .settings-footer button[type=submit], .desk-button.primary {
   color: var(--button-ink); background: var(--fg-primary); border-color: transparent;
 }
@@ -167,8 +175,9 @@
 .settings-body .setting-groups [role=alert], .project-dialog [role=alert] { color: var(--status-danger); font-size: .94em; }
 .setting-row {
   display: flex; align-items: center; justify-content: space-between; gap: 1.2em;
-  border-top: 1px solid var(--border-subtle); min-height: 4.35em; padding-block: 1.08em;
+  border-top: 1px solid var(--border-subtle); min-height: 3.85em; padding-block: .9em;
 }
+.setting-row:first-child, .settings-body h3 + .setting-row { border-top: none; }
 .setting-name { flex: 1; min-width: 0; text-wrap: pretty; }
 .setting-name > span { font-size: 1em; line-height: 1.45; font-weight: max(550,var(--interface-weight)); }
 .setting-name > small { margin-top: .29em; }
@@ -182,11 +191,14 @@
 .setting-row.stack .setting-value > :is(p,pre,textarea,.directory-field) { width: 100%; }
 .settings-body :is(pre,code), .project-dialog code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings-body details { padding-block: .72em; border-top: 1px solid var(--border-subtle); }
+.settings-body details:first-child, .settings-body h3 + details { border-top: none; }
+.settings-body details summary { cursor: pointer; font-weight: 520; }
 .settings-body details pre { margin-top: 1em; }
 .settings-body .settings-checklist label {
   display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center; gap: 1.1em;
-  border: none; border-radius: 0; padding: 1.1em 0; margin: 0; border-top: 1px solid var(--border-subtle);
+  border: none; border-radius: 0; padding: .95em 0; margin: 0; border-top: 1px solid var(--border-subtle);
 }
+.settings-body .settings-checklist label:first-child { border-top: none; }
 .settings-body .settings-checklist label > div { flex: 1; }
 .settings-body .settings-checklist label > div > span:first-child { font-size: 1em; }
 .settings-body .settings-checklist label > div > span + span { margin-top: .28em; font-size: .92em; }
@@ -200,9 +212,12 @@
 .settings-body :is(.setting-switch,.settings-checklist input[type=checkbox])::before {
   content: ""; position: absolute; inset: .16em auto .16em .16em;
   border-radius: 50%; height: 1.13em; width: 1.13em; background: var(--switch-thumb); box-shadow: var(--shadow-sm);
-  transition: transform .15s ease;
+  transition: transform .15s ease, background-color .15s ease;
 }
-.settings-body :is(.setting-switch,.settings-checklist input[type=checkbox]):checked::before { transform: translateX(.9em); }
+.settings-body :is(.setting-switch,.settings-checklist input[type=checkbox]):checked::before {
+  transform: translateX(.9em);
+  background: var(--switch-thumb-checked, var(--accent-fg));
+}
 .settings-body .setting-groups :is(input[type=text], input[type=search], input[type=number], select, textarea),
 .project-dialog :is(input,textarea), .directory-field input {
   border: 1px solid var(--border-subtle);
@@ -370,8 +385,13 @@
 .composer-region [data-testid=composer-toolbar] .send-action {
   color: var(--button-ink); background: var(--fg-primary); border: none; padding: .56em 1em;
 }
-.composer-region [data-testid=composer-toolbar] .send-action:hover { background: var(--fg-primary); opacity: .9; }
-.composer-region [data-testid=composer-toolbar] .send-action:disabled { opacity: .35; }
+.composer-region [data-testid=composer-toolbar] .send-action:not(:disabled):hover { background: var(--fg-primary); opacity: .9; }
+.composer-region [data-testid=composer-toolbar] .send-action:disabled {
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
+  border: 1px solid var(--border-subtle);
+  opacity: 1;
+}
 .session-controls, .context-meter, .prediction { display: flex; align-items: center; gap: .36em; min-width: 0; }
 .session-controls { justify-content: flex-end; max-width: 100%; flex-wrap: wrap; }
 .session-controls select, .session-controls button { font-size: 1em; padding: .4em .4em; background: transparent; border-radius: .75em; }

@@ -11,6 +11,22 @@ export function needsModifier(key: SendKey, draft: string) {
   return key === 'modified-enter' || (key === 'multiline' && /[\r\n]/.test(draft));
 }
 
+export interface ImeKeyLike {
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}
+
+export function isImeComposing(event: ImeKeyLike, composing?: boolean): boolean {
+  return Boolean(
+    composing ||
+    event.isComposing ||
+    event.nativeEvent?.isComposing ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.keyCode === 229,
+  );
+}
+
 export function systemLanguage(): AppLocale {
   const languages = navigator.languages?.length ? navigator.languages : [navigator.language];
   for (const language of languages) {

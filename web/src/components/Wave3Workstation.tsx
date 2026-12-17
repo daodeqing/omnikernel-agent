@@ -31,6 +31,17 @@ import { useI18n } from '../lib/i18n';
 import { api } from '../lib/api';
 import { SkillDirectories } from './SkillDirectories';
 
+function isImeComposing(e: React.KeyboardEvent): boolean {
+  return Boolean(e.nativeEvent.isComposing) || e.keyCode === 229;
+}
+
+function shortId(id: string): string {
+  return id.length > 10 ? id.slice(0, 8) : id;
+}
+
+const DISABLED_PRIMARY_BTN =
+  'disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100';
+
 export interface GrillInterviewPanelProps {
   interviews: GrillSessionState[];
   busy: boolean;
@@ -131,7 +142,7 @@ export const GrillInterviewPanel: React.FC<GrillInterviewPanelProps> = ({
         <div className="flex items-center gap-1.5 font-semibold text-[var(--fg-primary)] min-w-0">
           <HelpCircle className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
           <span className="truncate">
-            {isEn ? 'Decision Interview (/grill-me)' : '决策访谈 (/grill-me)'}
+            {isEn ? 'Decision Interview' : '决策访谈'}
           </span>
         </div>
         {active && (
@@ -144,24 +155,26 @@ export const GrillInterviewPanel: React.FC<GrillInterviewPanelProps> = ({
         )}
       </div>
 
-      <form onSubmit={(e) => void handleStart(e)} className="flex gap-1.5">
+      <form
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+        }}
+        onSubmit={(e) => void handleStart(e)}
+        className="flex gap-1.5"
+      >
         <input
           type="text"
           value={topic}
           onChange={(e) => setTopic(e.target.value)}
           data-testid="grill-topic-input"
-          placeholder={
-            isEn
-              ? 'Topic to clarify before research (/grill-me)...'
-              : '输入需要澄清决策的主题 (/grill-me)...'
-          }
+          placeholder={isEn ? 'Interview topic' : '访谈主题'}
           className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
         />
         <button
           type="submit"
           disabled={!topic.trim() || busy}
           data-testid="grill-start-btn"
-          className="px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium disabled:opacity-50 cursor-pointer shrink-0"
+          className={`px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium ${DISABLED_PRIMARY_BTN} cursor-pointer shrink-0`}
         >
           {isEn ? 'Start' : '发起访谈'}
         </button>
@@ -170,21 +183,29 @@ export const GrillInterviewPanel: React.FC<GrillInterviewPanelProps> = ({
       {active && (
         <div className="space-y-2.5">
           <div className="text-[11px] text-[var(--fg-muted)] flex flex-wrap items-center justify-between gap-1">
-            <span className="font-medium text-[var(--fg-primary)] truncate">{active.topic}</span>
-            <span className="omni-mono text-[10px]">{active.formTransport}</span>
+            <span
+              className="font-medium text-[var(--fg-primary)] truncate"
+              title={`${active.topic} (${active.formTransport})`}
+            >
+              {active.topic}
+            </span>
           </div>
 
           {active.facts.length > 0 && (
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
-                {isEn ? 'Verified Facts Checked First' : '已先行核查的授权事实'}
+            <details className="rounded-lg bg-[var(--bg-canvas)] px-2.5 py-2 text-[11px]">
+              <summary className="cursor-pointer text-[10px] font-semibold uppercase tracking-wide text-[var(--fg-muted)] select-none">
+                {isEn
+                  ? `Checked facts (${active.facts.length})`
+                  : `已核查事实 (${active.facts.length})`}
+              </summary>
+              <div className="mt-1.5 space-y-1">
+                {active.facts.map((f) => (
+                  <div key={f.id} className="text-[11px] text-[var(--fg-muted)] leading-snug">
+                    • [{f.source}] {f.summary}
+                  </div>
+                ))}
               </div>
-              {active.facts.map((f) => (
-                <div key={f.id} className="text-[11px] text-[var(--fg-muted)] leading-snug">
-                  • [{f.source}] {f.summary}
-                </div>
-              ))}
-            </div>
+            </details>
           )}
 
           {active.status === 'waiting_input' && (
@@ -200,7 +221,7 @@ export const GrillInterviewPanel: React.FC<GrillInterviewPanelProps> = ({
                     <div
                       key={q.id}
                       data-grill-question={q.id}
-                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 space-y-2"
+                      className="rounded-lg bg-[var(--bg-canvas)] p-2.5 space-y-2"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="font-medium text-[var(--fg-primary)] leading-snug">
@@ -230,7 +251,7 @@ export const GrillInterviewPanel: React.FC<GrillInterviewPanelProps> = ({
                               className={`w-full text-left px-2 py-1.5 rounded-[var(--radius-sm)] border text-[11px] cursor-pointer transition-colors ${
                                 selected
                                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--fg-primary)]'
-                                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                                  : 'border-transparent bg-[var(--bg-surface)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1">
@@ -263,9 +284,7 @@ export const GrillInterviewPanel: React.FC<GrillInterviewPanelProps> = ({
                               },
                             }))
                           }
-                          placeholder={
-                            isEn ? 'Or enter custom answer...' : '或输入自由回答...'
-                          }
+                          placeholder={isEn ? 'Custom answer' : '自定义回答'}
                           className="flex-1 min-w-0 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
                         />
                         <button
@@ -304,65 +323,76 @@ export const GrillInterviewPanel: React.FC<GrillInterviewPanelProps> = ({
                   disabled={submitting}
                   data-testid="grill-submit-round-btn"
                   onClick={() => void handleSubmitActiveRound()}
-                  className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                  className={`px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium ${DISABLED_PRIMARY_BTN} cursor-pointer`}
                 >
-                  {isEn ? 'Confirm Round Decisions' : '确认本轮决定'}
+                  {isEn ? 'Confirm Round' : '确认本轮决定'}
                 </button>
               </div>
             </div>
           )}
 
           {/* Answered decisions with revision support */}
-          {active.questions.some((q) => q.status === 'answered' || q.status === 'skipped') && (
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
-                {isEn ? 'Recorded Decisions (Editable)' : '已记录决策（支持改答复核）'}
-              </div>
-              {active.questions
-                .filter((q) => q.status === 'answered' || q.status === 'skipped')
-                .map((q) => (
-                  <div key={q.id} className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="text-[var(--fg-primary)] truncate">
-                        {q.id}: {q.answer || '(skipped)'}
-                      </span>
-                      {active.status !== 'cancelled' && active.status !== 'rejected' && (
-                        <button
-                          type="button"
-                          onClick={() => setRevisingId(revisingId === q.id ? null : q.id)}
-                          className="text-[10px] text-[var(--accent)] hover:underline cursor-pointer shrink-0"
-                        >
-                          {isEn ? 'Revise' : '改答'}
-                        </button>
+          {(() => {
+            const answeredQs = active.questions.filter(
+              (q) => q.status === 'answered' || q.status === 'skipped',
+            );
+            if (answeredQs.length === 0) return null;
+            return (
+              <details
+                open={active.status !== 'waiting_input'}
+                className="rounded-lg bg-[var(--bg-canvas)] px-2.5 py-2 space-y-1.5"
+              >
+                <summary className="cursor-pointer text-[10px] font-semibold uppercase tracking-wide text-[var(--fg-muted)] select-none">
+                  {isEn
+                    ? `Recorded Decisions (${answeredQs.length})`
+                    : `已记录决策 (${answeredQs.length})`}
+                </summary>
+                <div className="mt-1.5 space-y-1.5">
+                  {answeredQs.map((q) => (
+                    <div key={q.id} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-[var(--fg-primary)] truncate">
+                          {q.id}: {q.answer || '(skipped)'}
+                        </span>
+                        {active.status !== 'cancelled' && active.status !== 'rejected' && (
+                          <button
+                            type="button"
+                            onClick={() => setRevisingId(revisingId === q.id ? null : q.id)}
+                            className="text-[10px] text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+                          >
+                            {isEn ? 'Revise' : '改答'}
+                          </button>
+                        )}
+                      </div>
+                      {revisingId === q.id && (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={draftAnswers[q.id]?.text ?? ''}
+                            onChange={(e) =>
+                              setDraftAnswers((prev) => ({
+                                ...prev,
+                                [q.id]: { text: e.target.value },
+                              }))
+                            }
+                            placeholder={isEn ? 'New decision' : '修改决定'}
+                            className="flex-1 min-w-0 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-surface)] text-[11px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleReviseSubmit(q.id)}
+                            className="px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-[10px] cursor-pointer"
+                          >
+                            {isEn ? 'Apply' : '更新'}
+                          </button>
+                        </div>
                       )}
                     </div>
-                    {revisingId === q.id && (
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          value={draftAnswers[q.id]?.text ?? ''}
-                          onChange={(e) =>
-                            setDraftAnswers((prev) => ({
-                              ...prev,
-                              [q.id]: { text: e.target.value },
-                            }))
-                          }
-                          placeholder={isEn ? 'New decision...' : '输入修改后的决定...'}
-                          className="flex-1 min-w-0 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-surface)] text-[11px]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleReviseSubmit(q.id)}
-                          className="px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-[10px] cursor-pointer"
-                        >
-                          {isEn ? 'Apply' : '更新'}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-            </div>
-          )}
+                  ))}
+                </div>
+              </details>
+            );
+          })()}
 
           {active.status === 'completed' && active.brief && (
             <div
@@ -375,7 +405,7 @@ export const GrillInterviewPanel: React.FC<GrillInterviewPanelProps> = ({
                   <span>{isEn ? 'Decision Brief Ready' : '决策摘要已生成'}</span>
                 </span>
                 <span className="text-[10px] text-[var(--fg-muted)]">
-                  {isEn ? 'Execution not auto-authorized' : '未自动授权执行'}
+                  {isEn ? 'Not auto-run' : '未自动授权执行'}
                 </span>
               </div>
               <div className="space-y-1 text-[11px] text-[var(--fg-primary)]">
@@ -402,7 +432,7 @@ export const GrillInterviewPanel: React.FC<GrillInterviewPanelProps> = ({
                 className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium cursor-pointer"
               >
                 <Compass className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>{isEn ? 'Continue to /research Plan' : '带着决策进入 /research 研究'}</span>
+                <span>{isEn ? 'Start Research' : '进入研究'}</span>
               </button>
             </div>
           )}
@@ -478,6 +508,9 @@ export const ResearchPanel: React.FC<ResearchPanelProps> = ({
   return (
     <div className="space-y-3 text-xs" data-testid="research-panel">
       <form
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           if (!topic.trim() || busy) return;
@@ -492,35 +525,36 @@ export const ResearchPanel: React.FC<ResearchPanelProps> = ({
           value={topic}
           onChange={(e) => setTopic(e.target.value)}
           data-testid="research-topic-input"
-          placeholder={isEn ? 'Plan a /research topic...' : '输入 /research 研究主题...'}
+          placeholder={isEn ? 'Research topic' : '研究主题'}
           className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
         />
         <button
           type="submit"
           disabled={!topic.trim() || busy}
           data-testid="research-plan-btn"
-          className="px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium disabled:opacity-50 cursor-pointer shrink-0"
+          className={`px-2.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium ${DISABLED_PRIMARY_BTN} cursor-pointer shrink-0`}
         >
           {isEn ? 'Plan' : '拟定计划'}
         </button>
       </form>
 
       {!active ? (
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-[var(--fg-muted)]">
-          {isEn
-            ? 'No active research runs yet. Start from /grill-me or create a research plan above.'
-            : '暂无研究任务。可先发起 /grill-me 访谈，或直接拟定研究计划。'}
+        <div className="py-6 text-center text-[var(--fg-muted)]">
+          {isEn ? 'No research runs' : '暂无研究'}
         </div>
       ) : (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="font-semibold text-[var(--fg-primary)] truncate">{active.topic}</div>
-              <div className="text-[10px] text-[var(--fg-muted)] omni-mono mt-0.5">
-                {active.config.completedRounds}/{active.config.maxRounds} rounds ·{' '}
-                {active.config.fetchedPages}/{active.config.maxPages} pages · conc{' '}
-                {active.config.concurrency}
-              </div>
+              {(active.status !== 'planned' ||
+                active.config.completedRounds > 0 ||
+                active.config.fetchedPages > 0) && (
+                <div className="text-[10px] text-[var(--fg-muted)] omni-mono mt-0.5">
+                  {active.config.completedRounds}/{active.config.maxRounds} rounds ·{' '}
+                  {active.config.fetchedPages}/{active.config.maxPages} pages
+                </div>
+              )}
             </div>
             <span
               data-testid="research-status-badge"
@@ -530,19 +564,24 @@ export const ResearchPanel: React.FC<ResearchPanelProps> = ({
             </span>
           </div>
 
-          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 space-y-1.5 text-[11px]">
-            <div className="flex items-center justify-between gap-2">
+          <details
+            open={active.status !== 'completed' || editingRunId === active.researchId}
+            className="rounded-lg bg-[var(--bg-canvas)] p-2.5 space-y-1.5 text-[11px]"
+          >
+            <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
               <span className="font-medium text-[var(--fg-primary)] inline-flex items-center gap-1">
                 <Globe className="w-3 h-3 text-[var(--accent)]" strokeWidth={1.5} />
-                <span>{isEn ? 'Allowed Domains & Queries' : '允许域名与查询计划'}</span>
+                <span>{isEn ? 'Scope & Queries' : '域名与查询'}</span>
               </span>
               {active.status !== 'completed' && active.status !== 'cancelled' && (
                 <button
                   type="button"
                   data-testid="research-edit-plan-btn"
-                  onClick={() =>
-                    editingRunId === active.researchId ? setEditingRunId(null) : beginEdit(active)
-                  }
+                  onClick={(e) => {
+                    e.preventDefault();
+                    if (editingRunId === active.researchId) setEditingRunId(null);
+                    else beginEdit(active);
+                  }}
                   className="text-[10px] text-[var(--accent)] hover:underline cursor-pointer"
                 >
                   {editingRunId === active.researchId
@@ -554,28 +593,30 @@ export const ResearchPanel: React.FC<ResearchPanelProps> = ({
                       : '修改范围'}
                 </button>
               )}
-            </div>
+            </summary>
 
             {editingRunId === active.researchId ? (
               <div className="space-y-1.5 pt-1">
                 <label className="block text-[10px] text-[var(--fg-muted)]">
-                  {isEn ? 'Allowed domains (comma-separated)' : '允许域名（逗号分隔）'}
+                  {isEn ? 'Allowed domains' : '允许域名'}
                 </label>
                 <input
                   type="text"
                   value={domainsDraft}
                   onChange={(e) => setDomainsDraft(e.target.value)}
                   data-testid="research-domains-input"
+                  placeholder="example.com"
                   className="w-full px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-surface)] text-[11px] omni-mono"
                 />
                 <label className="block text-[10px] text-[var(--fg-muted)]">
-                  {isEn ? 'Queries (one per line)' : '查询词（每行一条）'}
+                  {isEn ? 'Queries' : '查询词'}
                 </label>
                 <textarea
                   rows={2}
                   value={queriesDraft}
                   onChange={(e) => setQueriesDraft(e.target.value)}
                   data-testid="research-queries-input"
+                  placeholder={isEn ? 'Queries' : '查询词'}
                   className="w-full px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] omni-mono"
                 />
                 <button
@@ -584,18 +625,18 @@ export const ResearchPanel: React.FC<ResearchPanelProps> = ({
                   onClick={() => void handleSavePlan()}
                   className="px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium cursor-pointer"
                 >
-                  {isEn ? 'Save Scope Update' : '保存范围修改'}
+                  {isEn ? 'Save' : '保存'}
                 </button>
               </div>
             ) : (
-              <div className="space-y-0.5 text-[var(--fg-muted)] break-all">
+              <div className="space-y-0.5 text-[var(--fg-muted)] break-all pt-1">
                 <div>
                   <strong>{isEn ? 'Domains:' : '允许域：'}</strong>{' '}
                   {active.config.allowedDomains.length > 0
                     ? active.config.allowedDomains.join(', ')
                     : isEn
-                      ? '(local-only / none)'
-                      : '（仅本地资料）'}
+                      ? 'Local only'
+                      : '仅本地'}
                 </div>
                 <div>
                   <strong>{isEn ? 'Queries:' : '查询词：'}</strong>{' '}
@@ -603,7 +644,7 @@ export const ResearchPanel: React.FC<ResearchPanelProps> = ({
                 </div>
               </div>
             )}
-          </div>
+          </details>
 
           <div className="flex flex-wrap items-center gap-1.5">
             {(active.status === 'planned' || active.status === 'paused') && (
@@ -666,8 +707,10 @@ export const ResearchPanel: React.FC<ResearchPanelProps> = ({
             <div className="space-y-3 pt-1 border-t border-[var(--border-subtle)]" data-testid="research-report-view">
               <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] omni-mono text-[var(--fg-muted)]">
                 <span>
-                  {isEn ? 'Sources' : '来源'}: {active.report.sources.length} (
-                  {isEn ? 'dedup' : '去重'}: {active.report.deduplicatedCount})
+                  {isEn ? 'Sources' : '来源'}: {active.report.sources.length}
+                  {active.report.deduplicatedCount > 0
+                    ? ` (${isEn ? 'dedup' : '去重'}: ${active.report.deduplicatedCount})`
+                    : ''}
                 </span>
                 <span
                   className={
@@ -681,7 +724,7 @@ export const ResearchPanel: React.FC<ResearchPanelProps> = ({
                       ? 'Citations verified'
                       : '引用校验通过'
                     : isEn
-                      ? 'Citation check warning'
+                      ? 'Citation warning'
                       : '引用需复核'}
                 </span>
               </div>
@@ -689,71 +732,74 @@ export const ResearchPanel: React.FC<ResearchPanelProps> = ({
               {/* Claims */}
               <div className="space-y-1.5">
                 <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
-                  {isEn ? 'Claims & Evidence Map' : '主张与证据映射'}
+                  {isEn ? 'Claims & Evidence' : '主张与证据'}
                 </div>
-                {active.report.claims.map((c) => (
-                  <div
-                    key={c.claimId}
-                    data-claim-status={c.status}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 space-y-1.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
-                          c.status === 'direct_support'
-                            ? 'bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]'
-                            : c.status === 'conflict'
-                              ? 'bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-[var(--status-danger)]'
-                              : c.status === 'inference'
-                                ? 'bg-[color-mix(in_srgb,var(--status-info)_12%,transparent)] text-[var(--status-info)]'
-                                : 'bg-[color-mix(in_srgb,var(--status-warn)_12%,transparent)] text-[var(--status-warn)]'
-                        }`}
-                      >
-                        {c.status}
-                      </span>
-                      {c.status === 'direct_support' && (
-                        <button
-                          type="button"
-                          data-testid="research-save-memory-btn"
-                          onClick={() =>
-                            void onSaveMemoryCandidate({
-                              title: active.topic.slice(0, 80),
-                              content: c.statement,
-                              sourceId: active.researchId,
-                              sourceCitationId: c.citationIds[0],
-                            })
-                          }
-                          className="text-[10px] text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {active.report.claims.map((c) => (
+                    <div
+                      key={c.claimId}
+                      data-claim-status={c.status}
+                      className="py-2 first:pt-0 last:pb-0 space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
+                            c.status === 'direct_support'
+                              ? 'bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]'
+                              : c.status === 'conflict'
+                                ? 'bg-[color-mix(in_srgb,var(--status-danger)_12%,transparent)] text-[var(--status-danger)]'
+                                : c.status === 'inference'
+                                  ? 'bg-[color-mix(in_srgb,var(--status-info)_12%,transparent)] text-[var(--status-info)]'
+                                  : 'bg-[color-mix(in_srgb,var(--status-warn)_12%,transparent)] text-[var(--status-warn)]'
+                          }`}
                         >
-                          {isEn ? '+ Memory Candidate' : '+ 存为记忆候选'}
-                        </button>
+                          {c.status}
+                        </span>
+                        {c.status === 'direct_support' && (
+                          <button
+                            type="button"
+                            data-testid="research-save-memory-btn"
+                            onClick={() =>
+                              void onSaveMemoryCandidate({
+                                title: active.topic.slice(0, 80),
+                                content: c.statement,
+                                sourceId: active.researchId,
+                                sourceCitationId: c.citationIds[0],
+                              })
+                            }
+                            className="text-[10px] text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+                          >
+                            {isEn ? '+ Memory' : '+ 存为记忆'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[var(--fg-primary)] leading-snug break-words">
+                        {c.statement}
+                      </div>
+                      {c.conflictDetails && (
+                        <div className="text-[10px] text-[var(--status-danger)]">
+                          {c.conflictDetails}
+                        </div>
+                      )}
+                      {c.citationIds.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {c.citationIds.map((cid) => (
+                            <button
+                              key={cid}
+                              type="button"
+                              title={cid}
+                              data-research-citation-id={cid}
+                              onClick={() => void onOpenCitation(cid)}
+                              className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] omni-mono text-[10px] hover:underline cursor-pointer"
+                            >
+                              [{shortId(cid)}]
+                            </button>
+                          ))}
+                        </div>
                       )}
                     </div>
-                    <div className="text-[11px] text-[var(--fg-primary)] leading-snug break-words">
-                      {c.statement}
-                    </div>
-                    {c.conflictDetails && (
-                      <div className="text-[10px] text-[var(--status-danger)]">
-                        {c.conflictDetails}
-                      </div>
-                    )}
-                    {c.citationIds.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {c.citationIds.map((cid) => (
-                          <button
-                            key={cid}
-                            type="button"
-                            data-research-citation-id={cid}
-                            onClick={() => void onOpenCitation(cid)}
-                            className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] omni-mono text-[10px] hover:underline cursor-pointer"
-                          >
-                            [cite:{cid}]
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
 
               {/* Gaps */}
@@ -780,6 +826,7 @@ export const ResearchPanel: React.FC<ResearchPanelProps> = ({
                   type="text"
                   value={exportPath}
                   onChange={(e) => setExportPath(e.target.value)}
+                  placeholder={isEn ? 'Export path' : '导出路径'}
                   className="flex-1 min-w-0 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono"
                 />
                 <button
@@ -826,6 +873,8 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
   const isEn = locale === 'en';
   const [searchQ, setSearchQ] = useState('');
   const [searchResults, setSearchResults] = useState<MemoryRecord[] | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [showDisabled, setShowDisabled] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
 
@@ -841,19 +890,40 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
     await onPropose({ title: newTitle.trim(), content: newContent.trim(), scope: 'space' });
     setNewTitle('');
     setNewContent('');
+    setShowAddForm(false);
     setSearchResults(null);
   };
 
   const displayed = searchResults ?? memories;
+  const activeMemories = displayed.filter((m) => m.status !== 'disabled');
+  const disabledMemories = displayed.filter((m) => m.status === 'disabled');
+  const shouldFoldDisabled =
+    searchResults === null && activeMemories.length > 0 && disabledMemories.length > 0;
+  const visibleMemories = shouldFoldDisabled
+    ? showDisabled
+      ? [...activeMemories, ...disabledMemories]
+      : activeMemories
+    : displayed;
 
   return (
     <div className="space-y-3 text-xs" data-testid="memory-panel">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-[var(--fg-primary)] inline-flex items-center gap-1.5">
           <Brain className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
-          <span>{isEn ? 'Long-Term Memories' : '跨会话长期记忆'}</span>
+          <span>{isEn ? 'Memory' : '长期记忆'}</span>
         </span>
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowAddForm((v) => !v)}
+            className={`px-2 py-0.5 rounded-[var(--radius-sm)] border text-[10px] cursor-pointer ${
+              showAddForm
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border-subtle)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+            }`}
+          >
+            {isEn ? '+ Add' : '+ 添加'}
+          </button>
           <button
             type="button"
             data-testid="memory-next-turn"
@@ -867,11 +937,11 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
           >
             {disabledForTurn
               ? isEn
-                ? 'Memory off for next message'
-                : '下次发送不使用记忆'
+                ? 'Off next turn'
+                : '下次停用'
               : isEn
-                ? 'Skip memory once'
-                : '下次禁用一次'}
+                ? 'Skip once'
+                : '下次禁用'}
           </button>
           <button
             type="button"
@@ -887,13 +957,19 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
         </div>
       </div>
 
-      <form onSubmit={(e) => void handleSearch(e)} className="flex gap-1.5">
+      <form
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+        }}
+        onSubmit={(e) => void handleSearch(e)}
+        className="flex gap-1.5"
+      >
         <input
           type="text"
           value={searchQ}
           onChange={(e) => setSearchQ(e.target.value)}
           data-testid="memory-search-input"
-          placeholder={isEn ? 'Search confirmed memories on demand...' : '按需检索已确认记忆...'}
+          placeholder={isEn ? 'Search memories' : '搜索记忆'}
           className="flex-1 min-w-0 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs"
         />
         <button
@@ -906,42 +982,47 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
         </button>
       </form>
 
-      <form
-        onSubmit={(e) => void handleCreate(e)}
-        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1.5"
-      >
-        <input
-          type="text"
-          value={newTitle}
-          onChange={(e) => setNewTitle(e.target.value)}
-          placeholder={isEn ? 'New memory candidate title...' : '新建记忆候选标题...'}
-          className="w-full px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px]"
-        />
-        <div className="flex gap-1.5">
+      {showAddForm && (
+        <form
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+          }}
+          onSubmit={(e) => void handleCreate(e)}
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1.5"
+        >
           <input
             type="text"
-            value={newContent}
-            onChange={(e) => setNewContent(e.target.value)}
-            placeholder={isEn ? 'Fact or conclusion (requires confirmation)...' : '结论内容（需人工确认后生效）...'}
-            className="flex-1 min-w-0 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px]"
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+            placeholder={isEn ? 'Title' : '标题'}
+            className="w-full px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px]"
           />
-          <button
-            type="submit"
-            disabled={!newTitle.trim() || !newContent.trim()}
-            className="px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] disabled:opacity-50 cursor-pointer shrink-0"
-          >
-            {isEn ? 'Propose' : '添加候选'}
-          </button>
-        </div>
-      </form>
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              value={newContent}
+              onChange={(e) => setNewContent(e.target.value)}
+              placeholder={isEn ? 'Content' : '记忆内容'}
+              className="flex-1 min-w-0 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px]"
+            />
+            <button
+              type="submit"
+              disabled={!newTitle.trim() || !newContent.trim()}
+              className={`px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] ${DISABLED_PRIMARY_BTN} cursor-pointer shrink-0`}
+            >
+              {isEn ? 'Propose' : '添加'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {displayed.length === 0 ? (
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-[var(--fg-muted)]">
-          {isEn ? 'No matching memories.' : '暂无匹配记忆条目。'}
+        <div className="py-6 text-center text-[var(--fg-muted)]">
+          {isEn ? 'No memories' : '暂无记忆'}
         </div>
       ) : (
         <div className="space-y-2">
-          {displayed.map((m) => (
+          {visibleMemories.map((m) => (
             <div
               key={m.memory_id}
               data-memory-row={m.memory_id}
@@ -956,7 +1037,7 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
                     {m.branch_ref ? `:${m.branch_ref}` : ''} · {m.source_type}
                   </div>
                 </div>
-                <span className="px-1.5 py-0.5 rounded text-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] shrink-0">
+                <span className="px-1.5 py-0.5 rounded text-[10px] bg-[var(--bg-canvas)] text-[var(--fg-muted)] shrink-0">
                   {m.status}
                 </span>
               </div>
@@ -1001,6 +1082,7 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
                 <button
                   type="button"
                   data-memory-forget={m.memory_id}
+                  title={isEn ? 'Permanently deletes this memory' : '永久删除此记忆'}
                   onClick={() => void onForget(m.memory_id)}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--status-danger)]/35 text-[10px] text-[var(--status-danger)] cursor-pointer"
                 >
@@ -1010,6 +1092,19 @@ export const MemoryPanel: React.FC<MemoryPanelProps> = ({
               </div>
             </div>
           ))}
+          {shouldFoldDisabled && (
+            <button
+              type="button"
+              onClick={() => setShowDisabled((v) => !v)}
+              className="w-full py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+            >
+              {showDisabled
+                ? isEn
+                  ? 'Hide disabled'
+                  : '收起已停用'
+                : `+${disabledMemories.length} ${isEn ? 'disabled' : '已停用'}`}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -1089,7 +1184,7 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
 
       <SkillDirectories sessionId={sessionId} spaceId={spaceId} onRefresh={onRefresh} />
       <input type="search" data-testid="skill-filter" value={filter} onChange={e => setFilter(e.target.value)}
-        aria-label={isEn ? 'Filter skills' : '筛选技能'} placeholder={isEn ? 'Filter skills' : '按名称或说明筛选技能'}
+        aria-label={isEn ? 'Filter skills' : '筛选技能'} placeholder={isEn ? 'Filter skills' : '筛选技能'}
         className="w-full min-w-0 p-2 rounded-[var(--radius-sm)] bg-[var(--bg-canvas)] border border-[var(--border-subtle)]" />
       <div className="space-y-2 [overflow-wrap:anywhere]">
         {skills.filter(s => (s.name + ' ' + s.description).toLowerCase().includes(filter.trim().toLowerCase())).map((s) => (
@@ -1106,9 +1201,18 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
                   <span className="text-[10px] omni-mono text-[var(--fg-muted)]">{isEn ? { project: 'Project', user: 'Personal', builtin: 'Built-in' }[s.scope] : { project: '当前项目', user: '个人', builtin: '内置' }[s.scope]}</span>
                 </div>
                 <details className="text-[10px] text-[var(--fg-muted)] mt-1">
-                  <summary className="cursor-pointer">{isEn ? 'Files and version' : '文件和版本'}</summary>
-                  <span>{isEn ? 'References' : '参考文件'} {s.references.length} · {isEn ? 'Scripts' : '脚本'} {s.scripts.length}（{isEn ? 'never auto-run' : '不会自动运行'}）</span>
-                  <div className="omni-mono">SHA-256 {s.contentHash}</div>
+                  <summary className="cursor-pointer select-none">{isEn ? 'Version' : '文件与版本'}</summary>
+                  {(s.references.length > 0 || s.scripts.length > 0) && (
+                    <div>
+                      {s.references.length > 0 && `${isEn ? 'Refs' : '参考'} ${s.references.length}`}
+                      {s.references.length > 0 && s.scripts.length > 0 ? ' · ' : ''}
+                      {s.scripts.length > 0 &&
+                        `${isEn ? 'Scripts' : '脚本'} ${s.scripts.length}`}
+                    </div>
+                  )}
+                  <div className="omni-mono" title={s.contentHash}>
+                    SHA-256 {s.contentHash.slice(0, 12)}
+                  </div>
                 </details>
               </div>
               <span
@@ -1169,14 +1273,14 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
               )}
               {s.trustStatus === 'trusted' && onUseSkill && (
                 <button type="button" data-testid="use-skill" className="px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)]"
-                  onClick={() => onUseSkill(s.skillKey)}>{isEn ? 'Insert for one turn' : '插入对话'}</button>
+                  onClick={() => onUseSkill(s.skillKey)}>{isEn ? 'Insert' : '插入对话'}</button>
               )}
               <button
                 type="button" data-testid="review-skill"
                 onClick={() => void handleRead(s)}
                 className="px-2 py-0.5 rounded border border-[var(--border-subtle)] text-[10px] text-[var(--fg-primary)] cursor-pointer"
               >
-                {s.trustStatus === 'trusted' ? (isEn ? 'Read Body' : '查看内容') : (isEn ? 'Preview to review' : '预览内容')}
+                {s.trustStatus === 'trusted' ? (isEn ? 'Read' : '查看内容') : (isEn ? 'Preview' : '预览内容')}
               </button>
             </div>
 
@@ -1185,7 +1289,7 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({
                 {previewError ? (
                   <div className="text-[10px] text-[var(--status-danger)]">{previewError}</div>
                 ) : (
-                  <pre data-testid="skill-review" className="m-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 omni-mono text-[10px] whitespace-pre-wrap [overflow-wrap:anywhere] max-h-52 overflow-y-auto">
+                  <pre data-testid="skill-review" className="m-0 rounded bg-[var(--bg-canvas)] p-2 omni-mono text-[10px] whitespace-pre-wrap [overflow-wrap:anywhere] max-h-52 overflow-y-auto">
                     {previewBody}
                   </pre>
                 )}

@@ -5,6 +5,14 @@ import { useKeyPasteGuard } from '../hooks/useKeyPasteGuard';
 import { useI18n } from '../lib/i18n';
 import { api } from '../lib/api';
 
+function shortenPath(raw: string): string {
+  const normalized = raw.trim().replace(/\\/g, '/');
+  const homeShort = normalized.replace(/^(?:[A-Za-z]:)?\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
+  if (homeShort.length <= 38) return homeShort;
+  const parts = homeShort.split('/').filter(Boolean);
+  return parts.length <= 2 ? homeShort : `${parts[0] === '~' ? '~/' : '…/'}${parts.slice(-2).join('/')}`;
+}
+
 export function DirectoryField({ value, onChange, placeholder, label }: {
   value: string; onChange: (value: string) => void; placeholder: string; label: string;
 }) {
@@ -22,6 +30,7 @@ export function DirectoryField({ value, onChange, placeholder, label }: {
   return <div className="directory-field">
     <div>
       <input type="text" aria-label={label} maxLength={2048} placeholder={placeholder} value={value}
+        onKeyDown={e => { if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }}
         onChange={e => { onChange(e.target.value); setListing(undefined); setError(''); }} />
       <button type="button" className="desk-button" disabled={busy}
         onClick={() => listing ? setListing(undefined) : void browse(value.trim())}>
@@ -66,8 +75,8 @@ export function ProjectDialog({ spaces, close, create, select, showList, blockKe
     </header>
     {listing ? <div className="project-picker">
       <button type="button" onClick={() => setListing(false)}><FolderPlus size={17}/>{l('新建项目','New project')}</button>
-      {spaces.map(space => <button key={space.id} type="button" onClick={() => { select(space.id); close(); }}>
-        <Folder size={17}/><span>{space.id.startsWith('loose-') ? l('项目外 · ','Chats · ') : ''}{space.name}<small>{space.workspace_path}</small></span>
+      {spaces.map(space => <button key={space.id} type="button" title={space.workspace_path} onClick={() => { select(space.id); close(); }}>
+        <Folder size={17}/><span>{space.id.startsWith('loose-') ? l('项目外 · ','Chats · ') : ''}{space.name}<small>{shortenPath(space.workspace_path)}</small></span>
       </button>)}
     </div> : <form onSubmit={async event => {
       event.preventDefault();
@@ -78,17 +87,17 @@ export function ProjectDialog({ spaces, close, create, select, showList, blockKe
     }}>
       <label>{l('项目名称','Project name')}
         <input data-testid="project-name" required autoFocus maxLength={100} value={draft.name}
-          onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder={l('例如，个人网站','e.g. Portfolio website')} />
+          onKeyDown={e => { if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }}
+          onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder={l('项目名称','Project name')} />
       </label>
       <div>{l('项目文件夹','Project folder')}
         <DirectoryField label={l('项目文件夹','Project folder')} value={draft.workspacePath}
           onChange={workspacePath => setDraft({ ...draft, workspacePath })}
-          placeholder={l('自动创建独立文件夹','Create a separate folder automatically')} />
-        <small>{l('留空会创建新文件夹。选择已有文件夹后，项目内的聊天可按权限访问其中的文件。','Leave blank for a new folder. Chats in this project can access the chosen folder within your permission settings.')}</small>
+          placeholder={l('默认新建','Auto folder')} />
       </div>
-      <label>{l('项目指令（可选）','Project instructions (optional)')}
+      <label>{l('项目指令','Instructions')}
         <textarea data-testid="project-instructions" rows={3} maxLength={1500} value={draft.instructions}
-          placeholder={l('仅用于启用记忆的普通聊天，可在项目记忆中修改','Regular chats with memory on. Edit in Project Memory.')}
+          placeholder={l('项目指令','Instructions')}
           onPaste={paste.prevent} onChange={e => { paste.clear(); setDraft({ ...draft, instructions: e.target.value }); }} />
           {paste.notice && <small role="alert">{paste.notice}</small>}
       </label>

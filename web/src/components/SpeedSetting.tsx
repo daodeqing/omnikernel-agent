@@ -2,8 +2,8 @@ import type { GatewayEndpoint } from '../../../src/types';
 import { supportsSpeed, type RequestSpeed } from '../../../src/inference-speed';
 import { Choice, SettingRow, useText } from './SettingRow';
 
-export function SpeedSetting({ value, onChange, gateway, model }: {
-  value?: RequestSpeed; onChange: (s: RequestSpeed) => void; gateway?: GatewayEndpoint; model: string;
+export function SpeedSetting({ value, onChange, gateway, gateways, model }: {
+  value?: RequestSpeed; onChange: (s: RequestSpeed) => void; gateway?: GatewayEndpoint; gateways?: GatewayEndpoint[]; model: string;
 }) {
   const l = useText();
   const current = value?.mode === 'fast' ? value : null;
@@ -16,15 +16,17 @@ export function SpeedSetting({ value, onChange, gateway, model }: {
     if (!gateway || !eligible) return;
     onChange({ mode, gatewayId: gateway.id, modelId: model, price:{ inputUsdPerMillion: 0, outputUsdPerMillion: 0 } });
   };
+  const currentGatewayName = current
+    ? gateways?.find(g => g.id === current.gatewayId)?.name
+      ?? (gateway?.id === current.gatewayId ? gateway.name : current.gatewayId.slice(0, 14))
+    : '';
   return <>
-    <SettingRow title={label} help={eligible
-      ? l('标准会请求常规费率。快速可能额外收费，需服务商支持。','Standard requests normal processing. Fast may cost more and requires provider support.')
-      : l('标准适用于兼容的 OpenAI 接口。选择支持速度设置的默认聊天模型后可配置快速模式。','Standard targets compatible OpenAI APIs. Select a compatible default chat model to configure Fast.')}>
+    <SettingRow title={label} help={eligible ? l('快速模式可能额外计费。','Fast mode may cost more.') : undefined}>
       <Choice title={label} pref="speed" value={value?.mode ?? 'auto'} onChange={choose} options={options} />
     </SettingRow>
     {current && <SettingRow title={l('快速模式价格','Fast mode rates')} stack
-      help={l('仅限以下服务商和模型，包括使用它的子任务。请填写每百万 Token 美元单价。缓存留空按输入价，最终以服务商账单为准。','Only this provider and model, including subtasks that use them. USD per million tokens. Blank cache uses input rate. Actual charges depend on the provider.')}>
-      <strong>{current.gatewayId} / {current.modelId}</strong>
+      help={l('美元 / 百万 Token，以服务商账单为准。','USD / 1M tokens; provider billing applies.')}>
+      <strong title={current.gatewayId}>{currentGatewayName} / {current.modelId}</strong>
       {eligible && (current.gatewayId !== gateway?.id || current.modelId !== model) &&
         <button type="button" className="desk-button" onClick={() => choose('fast')}>{l('改用当前默认模型','Use current default model')}</button>}
       <div className="speed-prices" key={current.gatewayId + '/' + current.modelId}>

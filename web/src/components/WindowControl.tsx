@@ -46,7 +46,7 @@ export function WindowControl({ sessionId, pilotId, refresh }: {
     const result = await api.desktopWindows();
     setWindows(result.windows);
     setTarget('');
-    if (!result.windows.length) setNotice(en ? 'No supported windows. Restore a Calculator or Notepad window first.' : '未找到支持的窗口，请先打开并还原计算器或记事本。');
+    if (!result.windows.length) setNotice(en ? 'No supported windows' : '未找到可用窗口');
   });
   const attach = () => update(async () => {
     const { pilot } = await api.startLivePilotSession({ sessionId, lockedWindowId: target, ownerSelected: true, shareWithAgent: share });
@@ -70,9 +70,9 @@ export function WindowControl({ sessionId, pilotId, refresh }: {
     if (!pilotId || !review) return;
     const result = await api.decideWindowAction(pilotId, review.id, accept);
     setSnap(result.snapshot);
-    setNotice(result.status === 'verified' ? (en ? 'Change verified by reading the control.' : '已读回控件，确认发生变化。')
-      : result.status === 'rejected' ? (en ? 'Rejected. No input sent.' : '已拒绝，未执行。')
-        : (en ? 'Input sent. Result unconfirmed. Check the window before repeating.' : '已发出操作，未能确认结果，请先核对原窗口。'));
+    setNotice(result.status === 'verified' ? (en ? 'Verified' : '已读回确认')
+      : result.status === 'rejected' ? (en ? 'Rejected' : '已拒绝')
+        : (en ? 'Sent (unverified)' : '已发送，待核对'));
     setText('');
     await refresh();
   });
@@ -81,8 +81,8 @@ export function WindowControl({ sessionId, pilotId, refresh }: {
       className="min-w-0 space-y-2 [overflow-wrap:anywhere] leading-relaxed">
       {!pilotId ? <>
         <p className="text-[var(--fg-muted)]">{en
-          ? 'Use a visible Calculator or short text editor window for up to 10 minutes. Only supported controls appear. Each change needs your confirmation.'
-          : '请选择可见的计算器或简短文本编辑窗口。仅列出支持的控件，每次改动都要确认，10 分钟后断开。'}</p>
+          ? 'Confirm each edit; 10-min limit.'
+          : '每次修改需确认，10 分钟自动断开。'}</p>
         <button type="button" className={button} data-testid="window-list" onClick={() => void list()}>
           {en ? 'List supported windows' : '查找可用窗口'}
         </button>
@@ -109,13 +109,13 @@ export function WindowControl({ sessionId, pilotId, refresh }: {
           {snap && <span>{snap.shareWithAgent ? (en ? 'Shared with this chat' : '已授权当前会话') : (en ? 'Local only' : '仅本机')}
             {' · '}{en ? 'Until ' : '截至 '}{new Date(snap.expiresAt).toLocaleTimeString()}</span>}
         </div>
-        {snap && !snap.controls.length && <p>{en ? 'No supported controls in this view. Try reading again.' : '当前没有可用控件，可尝试重新读取。'}</p>}
+        {snap && !snap.controls.length && <p>{en ? 'No controls' : '暂无可用控件'}</p>}
         {review ? (
           <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] border border-[var(--status-warn)] space-y-2" data-testid="window-review">
             <strong>{review.fromAgent ? (en ? 'Agent proposal' : '模型提议') : (en ? 'Confirm action' : '确认操作')}</strong>
             <p>{label(review.control.kind)} · {review.control.label} · {review.control.value}</p>
             {review.text && <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">{review.text}</pre>}
-            <p>{en ? 'Expires in one minute. No automatic execution.' : '一分钟后失效，不会自动执行。'}</p>
+            <p>{en ? 'Expires in 1 min' : '1 分钟后失效'}</p>
             <div className="flex gap-2">
               <button type="button" className={button} data-testid="window-deny" onClick={() => void decide(false)}>{en ? 'Reject' : '拒绝'}</button>
               <button type="button" className={button + ' text-[var(--accent)]'} data-testid="window-accept" onClick={() => void decide(true)}>{en ? 'Allow once' : '仅执行一次'}</button>
@@ -129,14 +129,14 @@ export function WindowControl({ sessionId, pilotId, refresh }: {
           </select>
           {current && <div className="max-h-32 overflow-y-auto whitespace-pre-wrap">{current.value}</div>}
           {current?.kind === 'append' && <input data-testid="window-text" className={field} maxLength={512} value={text}
-            onChange={e => setText(e.target.value)} autoComplete="off" placeholder={en ? 'Append one line of ordinary text' : '追加一行普通文字'} />}
+            onChange={e => setText(e.target.value)} autoComplete="off" placeholder={en ? 'Append text' : '追加文字'} />}
           {current && current.kind !== 'read' && <button type="button" className={button} data-testid="window-propose"
             disabled={current.kind === 'append' && !text} onClick={() => void update(async () => {
               setSnap(await api.desktopSnapshot(pilotId, 'propose', { controlId: current.id, text: current.kind === 'append' ? text : undefined }));
             })}>{en ? 'Review change' : '预览操作'}</button>}
         </>}
       </>}
-      {busy && <p role="status">{en ? 'Waiting for the window…' : '正在等待窗口响应…'}</p>}
+      {busy && <p role="status">{en ? 'Waiting…' : '处理中…'}</p>}
       {error && <p role="alert" className="text-[var(--status-danger)]">{error}</p>}
       {notice && <p role="status" data-testid="window-notice">{notice}</p>}
     </fieldset>

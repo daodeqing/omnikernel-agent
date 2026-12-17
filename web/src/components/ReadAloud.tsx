@@ -27,8 +27,7 @@ export function ReadingSettings({ value, change }: { value: DesktopPreferences; 
     <div>
       <h3>{title}</h3>
       <SettingRow title={l('显示朗读按钮','Show read aloud button')}
-        help={voices.length ? l('点击回复旁的喇叭，使用本机语音朗读。切换聊天时停止。','Click the speaker by a reply to use a local voice. Stops when switching chats.')
-          : l('当前环境没有可用的本机语音。请在系统中安装语音包后再试。','No local voice available. Install a system voice and try again.')}>
+        help={voices.length ? undefined : l('未检测到本机语音','No local voices')}>
         <input type="checkbox" aria-label={title} className="setting-switch" data-desktop="readAloud"
           disabled={!voices.length && !value.readAloud} checked={!!value.readAloud}
           onChange={e => change({...value, readAloud:e.target.checked})}/>
@@ -36,7 +35,7 @@ export function ReadingSettings({ value, change }: { value: DesktopPreferences; 
       <SettingRow title={l('朗读声音','Reading voice')}>
         <Choice title={l('朗读声音','Reading voice')} desktop="readingVoice" value={voices.some(v => v.voiceURI === value.readingVoice) ? value.readingVoice : ''}
           disabled={!voices.length}
-          options={[['',l('按语言选择本机语音','Match language locally')],...voices.map(v => [v.voiceURI, v.name + ' · ' + v.lang] as const)]}
+          options={[['',l('自动','Auto')],...voices.map(v => [v.voiceURI, v.name + ' · ' + v.lang] as const)]}
           onChange={readingVoice => change({...value,readingVoice})}/>
       </SettingRow>
       <SettingRow title={l('朗读速度','Reading speed')}>

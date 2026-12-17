@@ -94,12 +94,7 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
         <div className="px-5 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <Split className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold truncate">{t.handoff.title}</h2>
-              <p className="text-[11px] text-[var(--fg-muted)] mt-0.5 truncate">
-                {t.handoff.subtitle}
-              </p>
-            </div>
+            <h2 className="text-sm font-semibold truncate">{t.handoff.title}</h2>
           </div>
           <button
             type="button"
@@ -132,6 +127,11 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
                     type="text"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                        e.preventDefault();
+                      }
+                    }}
                     className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] focus:outline-none focus:border-[var(--accent)]"
                   />
                 </label>
@@ -194,7 +194,7 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
                 <button
                   type="submit"
                   disabled={committing || !markdown.trim()}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--bg-canvas)] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                 >
                   <span>{committing ? t.handoff.committing : t.handoff.commitBtn}</span>
                   <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.5} />

@@ -58,17 +58,6 @@ export function ShortcutSettings({ value = defaultBindings, onChange, sendKey, c
   const labels: Record<string, string> = {
     all: l('全部', 'All'), chat: l('聊天','Chat'), navigation: l('导航','Navigation'), tools: l('工具','Tools'), coding: l('编程','Coding'),
   };
-  const hints: Partial<Record<ShortcutAction,string>> = {
-    newChat: l('在当前项目中开始新聊天','Start a new chat in the current project'),
-    newChatAlt: l('第二组快捷键，可单独取消绑定','A second shortcut, removable separately'),
-    temporary: l('此聊天不会显示在历史记录中','Chat without saving a transcript'),
-    independent: l('在项目外开始新聊天','Start a new chat outside projects'),
-    fork: l('基于当前聊天创建分支','Create a branch of this chat'),
-    queue: l('运行时，将当前输入排在下一轮','During a run, submit this draft for the next turn'),
-    steer: l('运行时，引导当前任务。带附件的消息会排队。','Guide the current run. Attachments are queued.'),
-    attach: l('在聊天输入框中打开文件选择器','Open the file picker from the composer'),
-    send: l('仅在聊天输入框中生效','Only while the chat composer has focus'),
-  };
   const normal = (text: string) => text.toLowerCase().replace(/\s|\+/g, '').replace('⌘','ctrl');
   const query = normal(filter);
   const sendLabel = l('发送消息', 'Send message');
@@ -85,7 +74,15 @@ export function ShortcutSettings({ value = defaultBindings, onChange, sendKey, c
           aria-label={l('搜索快捷键','Search shortcuts')} onChange={e => setFilter(e.target.value)}
           placeholder={recording ? l('请按组合键','Press a shortcut') : l('搜索快捷键','Search shortcuts')}
           onKeyDown={e => {
-            if (!recording || e.nativeEvent.isComposing || ['Control','Alt','Meta','Shift','Tab'].includes(e.key)) return;
+            if (e.nativeEvent.isComposing || e.keyCode === 229) {
+              if (e.key === 'Enter') e.preventDefault();
+              return;
+            }
+            if (!recording) {
+              if (e.key === 'Enter') e.preventDefault();
+              return;
+            }
+            if (['Control','Alt','Meta','Shift','Tab'].includes(e.key)) return;
             e.preventDefault(); e.stopPropagation();
             if (e.key !== 'Escape') setFilter([e.ctrlKey || e.metaKey ? 'Ctrl' : '', e.altKey ? 'Alt' : '',
               e.shiftKey ? 'Shift' : '', e.key.toUpperCase()].filter(Boolean).join('+'));
@@ -100,16 +97,16 @@ export function ShortcutSettings({ value = defaultBindings, onChange, sendKey, c
       <div className="chip-filter">{Object.keys(labels).map(id =>
         <button key={id} type="button" aria-pressed={selected === id} onClick={() => setSelected(id)}>{labels[id]}</button>)}</div>
     </div>
-    {!sections.length && <small>{l('没有匹配的快捷键','No matching shortcuts')}</small>}
+    {!sections.length && <small>{l('无匹配项','No matches')}</small>}
     {sections.map(({ id, items }) => <div key={id}>
       <h3>{labels[id]}</h3>
-      {id === 'chat' && sendMatch && <SettingRow title={sendLabel} help={l('选择按 Enter 时是发送消息还是换行','Choose whether Enter sends or adds a line')}>
+      {id === 'chat' && sendMatch && <SettingRow title={sendLabel}>
         <select value={sendKey} aria-label={sendLabel} data-testid="send-key-shortcuts" onChange={e => changeKey(e.target.value as SendKey)}>
           <option value="enter">Enter</option><option value="multiline">{l('仅多行用 Ctrl/⌘+Enter','Ctrl/⌘+Enter for multiple lines')}</option>
           <option value="modified-enter">Ctrl/⌘ + Enter</option>
         </select>
       </SettingRow>}
-      {items.map(action => <SettingRow key={action} title={shortcutLabels[action][en ? 1 : 0]} help={hints[action]}>
+      {items.map(action => <SettingRow key={action} title={shortcutLabels[action][en ? 1 : 0]}>
         <select aria-label={shortcutLabels[action][en ? 1 : 0]} value={value[action]} data-shortcut={action}
           onChange={e => onChange({ ...value, [action]: e.target.value })}>
           <option value="">{l('未分配','Unassigned')}</option>
@@ -125,10 +122,8 @@ export function ShortcutSettings({ value = defaultBindings, onChange, sendKey, c
       </SettingRow>)}
     </div>)}
     <div>
-      <p>{l('保存后在应用内生效。Ctrl/⌘+K、Ctrl/⌘+F 和 Esc 保持不变。系统或浏览器保留的组合键可能无法使用。',
-        'Applies in this window after saving. Ctrl/⌘+K, Ctrl/⌘+F and Esc stay available. System shortcuts may take priority.')}</p>
       <button type="button" data-testid="reset-shortcuts" className="desk-button" onClick={() => onChange({ ...defaultBindings })}>
-        {l('仅恢复快捷键默认值','Restore shortcut defaults')}
+        {l('恢复默认','Reset defaults')}
       </button>
     </div>
   </div>;

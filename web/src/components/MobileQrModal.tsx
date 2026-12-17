@@ -120,8 +120,6 @@ export const MobileQrModal: React.FC<MobileQrModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4 text-xs">
-          <p className="text-[var(--fg-muted)] leading-relaxed">{t.mobile.qrDesc}</p>
-
           {loading ? (
             <div className="py-10 flex items-center justify-center gap-2 text-[var(--fg-muted)]">
               <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" strokeWidth={1.5} />
@@ -139,7 +137,7 @@ export const MobileQrModal: React.FC<MobileQrModalProps> = ({
                     type="button"
                     disabled={enabling}
                     onClick={() => void handleEnable()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--status-warn)] text-[var(--bg-canvas)] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--status-warn)] text-[var(--status-warn-fg)] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                   >
                     <Wifi className="w-3.5 h-3.5" strokeWidth={1.5} />
                     <span>{t.mobile.qrAllowLanBtn}</span>
@@ -148,7 +146,7 @@ export const MobileQrModal: React.FC<MobileQrModalProps> = ({
               )}
 
               <div className="flex justify-center py-2">
-                <div className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] inline-block">
+                <div className="p-2 rounded-lg bg-[var(--bg-canvas)] inline-block">
                   <svg
                     width={168}
                     height={168}

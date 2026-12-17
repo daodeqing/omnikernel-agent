@@ -103,17 +103,16 @@ export function TemporaryChat({ settings, sendKey, setBudget, close, accessNotic
         <button type="button" className={button} data-testid="temporary-close" onClick={dismiss}>{l('退出', 'Close')}</button>
       </div>
       <p className="text-[var(--fg-muted)] leading-relaxed">
-        {l('只发送本窗口的文字，不带主聊天、记忆、指令或工具。退出或刷新后不保留正文，仍记录用量。服务商可能保留请求。', 'Only text in this window is sent. No history, memory, instructions or tools. Closing or reloading discards the text. Usage is recorded. Providers may retain requests.')}
+        {l('关闭后不保留正文；消息将发往模型服务商且正常计费。', 'Not saved locally; sent to your provider and billed.')}
       </p>
       {route ? <div className="text-[var(--accent)]">{route.name} · {route.modelId}</div>
-        : <p role="alert">{l('请先在设置中保存服务商和聊天模型。', 'First save a gateway and a chat model in Settings.')}</p>}
+        : <p role="alert">{l('未配置聊天模型', 'No chat model')}</p>}
       <div ref={transcript} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2 rounded-[var(--radius-sm)] bg-[var(--bg-canvas)]" aria-live="polite">
         {messages.map((message, i) => <div key={i} data-testid="temporary-message">
           <div className="text-[var(--fg-muted)] mb-1">{message.summary ?? l('你', 'You')}</div>
           <p className="whitespace-pre-wrap leading-relaxed text-sm">{message.content}</p>
         </div>)}
-        {!messages.length && !busy && <p className="text-[var(--fg-muted)]">{l('可以连续追问，最多引用最近 6 轮。', 'Follow up using up to six recent turns.')}</p>}
-        {busy && <p>{l('等待回复…', 'Waiting for reply…')}</p>}
+        {busy && <p>{l('生成中…', 'Replying…')}</p>}
       </div>
       {(guard.notice || error) && <p role="alert" className="text-[var(--status-warn)]">{guard.notice || error}</p>}
       {confirm ? <div className="flex items-center flex-wrap gap-2">
@@ -122,7 +121,7 @@ export function TemporaryChat({ settings, sendKey, setBudget, close, accessNotic
         <button data-testid="temporary-discard" className={button} onClick={finish}>{l('清除并退出', 'Discard and close')}</button>
       </div> : <>
         <textarea data-testid="temporary-input" ref={composer} autoComplete="off" spellCheck={false} maxLength={4000} readOnly={busy}
-          aria-label={l('临时消息', 'Temporary message')} rows={3} value={question}
+          aria-label={l('临时消息', 'Temporary message')} placeholder={l('输入消息', 'Message')} rows={3} value={question}
           onPaste={e => guard.prevent(e)} onChange={e => { setQuestion(e.target.value); guard.clear(); }}
           onKeyDown={e => {
             if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key !== 'Enter' || e.shiftKey || e.altKey) return;
@@ -131,7 +130,9 @@ export function TemporaryChat({ settings, sendKey, setBudget, close, accessNotic
             if (!e.repeat) void send();
           }} className="resize-none w-full min-w-0 p-2 text-sm border border-[var(--border-subtle)] rounded-[var(--radius-sm)] bg-[var(--bg-canvas)]" />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[var(--fg-muted)]">{l('引用最近 ', 'Including ')}{recent.length / 2}{l(' 轮 · 正常计费', ' turns · Standard charges')}</span>
+          {recent.length > 0 ? (
+            <span className="text-[var(--fg-muted)]">{l('引用最近 ', 'Context ')}{recent.length / 2}{l(' 轮', ' turns')}</span>
+          ) : <span />}
           {busy ? <button className={button} onClick={() => controller.current?.abort()}>{l('停止', 'Stop')}</button>
             : <button type="button" data-testid="temporary-send" disabled={!pending || !route} className={button + ' text-[var(--accent)]'} onClick={() => void send()}>{l('发送', 'Send')}</button>}
         </div>

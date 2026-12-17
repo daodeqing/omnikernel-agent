@@ -6,6 +6,7 @@ export interface PaletteAction {
   id: string;
   group: string;
   label: string;
+  keywords?: string[];
   hint?: string;
   shortcut?: string;
   run: () => void;
@@ -18,29 +19,48 @@ export interface CommandPaletteProps {
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, actions, onClose }) => {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
+  const [showAllSessions, setShowAllSessions] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useLayoutEffect(() => {
     if (!open) return;
     setQuery('');
     setActiveIdx(0);
+    setShowAllSessions(false);
     // A visible palette must own the very next keystroke, even on a busy renderer.
     inputRef.current?.focus({ preventScroll: true });
   }, [open]);
 
-  const filtered = useMemo(() => {
+  const { visible: filtered, hiddenSessionCount } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return actions;
-    return actions.filter(
-      (a) =>
-        a.label.toLowerCase().includes(q) ||
-        a.group.toLowerCase().includes(q) ||
-        (a.hint && a.hint.toLowerCase().includes(q)),
-    );
-  }, [actions, query]);
+    if (q) {
+      const matched = actions.filter(
+        (a) =>
+          a.label.toLowerCase().includes(q) ||
+          a.group.toLowerCase().includes(q) ||
+          (a.hint && a.hint.toLowerCase().includes(q)) ||
+          (a.keywords && a.keywords.some((k) => k.toLowerCase().includes(q))),
+      );
+      return { visible: matched, hiddenSessionCount: 0 };
+    }
+    if (showAllSessions) return { visible: actions, hiddenSessionCount: 0 };
+    const visible: PaletteAction[] = [];
+    let sessionSeen = 0;
+    let hidden = 0;
+    for (const action of actions) {
+      if (action.group === t.palette.groupSessions) {
+        sessionSeen += 1;
+        if (sessionSeen <= 5) visible.push(action);
+        else hidden += 1;
+      } else {
+        visible.push(action);
+      }
+    }
+    return { visible, hiddenSessionCount: hidden };
+  }, [actions, query, showAllSessions, t.palette.groupSessions]);
 
   if (!open) return null;
 
@@ -132,7 +152,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, actions, o
                       strokeWidth={1.5}
                     />
                     <span className="truncate font-medium">{item.label}</span>
-                    <span className="text-[10px] text-[var(--fg-muted)] px-1.5 py-0.2 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] shrink-0">
+                    <span className="text-[10px] text-[var(--fg-muted)] shrink-0">
                       {item.group}
                     </span>
                     {item.hint && (
@@ -149,6 +169,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, actions, o
                 </button>
               );
             })
+          )}
+          {hiddenSessionCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAllSessions(true)}
+              className="w-full px-3 py-1.5 rounded-lg text-center text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+            >
+              +{hiddenSessionCount} {locale === 'en' ? 'more chats' : '个历史会话'}
+            </button>
           )}
         </div>
       </div>

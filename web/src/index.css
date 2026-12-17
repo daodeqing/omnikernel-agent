@@ -73,6 +73,12 @@
   border: 1px solid var(--border-subtle);
 }
 
+.omni-surface .omni-surface,
+.omni-elevated .omni-surface,
+.omni-surface .omni-elevated {
+  border-color: transparent;
+}
+
 .omni-canvas {
   background-color: var(--bg-canvas);
   color: var(--fg-primary);
@@ -93,7 +99,6 @@
 .omni-accent-pill {
   background-color: var(--accent-soft);
   color: var(--accent);
-  border: 1px solid var(--border-subtle);
 }
 
 .omni-status-ok {

@@ -44,6 +44,11 @@ interface BrowserCapabilitiesState {
 }
 
 const DOUBLE_ESC_WINDOW_MS = 450;
+const VISIBLE_ELEMENTS_LIMIT = 6;
+
+function isImeComposing(e: React.KeyboardEvent): boolean {
+  return Boolean(e.nativeEvent.isComposing) || e.keyCode === 229;
+}
 
 export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
   sessionId = 'default-session',
@@ -69,6 +74,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
   const [editFilePath, setEditFilePath] = useState('');
   const [editContent, setEditContent] = useState('');
   const [editConfirmOpen, setEditConfirmOpen] = useState(false);
+  const [showAllElements, setShowAllElements] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -106,11 +112,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
         setBrowserSession(res.session);
         setPickedElement(null);
         setFieldText('');
-        setNotice(
-          isEn
-            ? `Emergency stop engaged (${reason}). Action queue cleared (${res.session.queuedActionCount}).`
-            : '已急停，已清空待执行操作。',
-        );
+        setNotice(isEn ? 'Stopped' : '已急停');
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -175,11 +177,8 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       setSnapshot(res.snapshot ?? res.session.lastSnapshot ?? null);
       await refreshEvidence(res.session.browserSessionId);
       if (revision !== lifecycle.current) return;
-      setNotice(
-        isEn
-          ? 'Isolated browser started. Press Esc twice to stop.'
-          : '已打开独立浏览器。连按两次 Esc 急停。',
-      );
+      setShowAllElements(false);
+      setNotice(isEn ? 'Browser started' : '浏览器已启动');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -236,10 +235,10 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
           setAmbiguousCandidates(res.candidates);
         }
         setError(res.code === 'ELEMENT_NOT_FOUND'
-          ? (isEn ? 'No match. Choose again from the updated list.' : '未找到该控件，请从更新后的列表重新选择。')
+          ? (isEn ? 'No match' : '未找到控件')
           : res.code === 'AMBIGUOUS_ELEMENT_REF'
-            ? (isEn ? 'Choose one of the matches.' : '有多个匹配项，请选择一个。')
-            : res.error || res.code || (isEn ? 'Element pick failed' : '未找到控件'));
+            ? (isEn ? 'Multiple matches' : '多项匹配')
+            : res.error || res.code || (isEn ? 'Not found' : '未找到控件'));
         return;
       }
       if (res.pickedElement) {
@@ -288,21 +287,21 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
         if (result.code === 'STALE_ELEMENT_REF' || result.code === 'ELEMENT_NOT_FOUND') {
           await handleInspect();
           if (revision === lifecycle.current) setError(isEn
-            ? 'Page changed. No action was taken. Select the control again.'
-            : '网页已变化，未执行操作。请重新选择控件。');
+            ? 'Page changed. No action taken.'
+            : '网页已变化，未执行操作');
           return;
         }
         setError(result.approvalId
-          ? (isEn ? 'Waiting for approval. Nothing submitted.' : '等待审批，尚未提交。')
-          : (isEn ? 'Paused. Check the current page.' : '已暂停，请核对当前网页。'));
+          ? (isEn ? 'Pending approval' : '等待审批')
+          : (isEn ? 'Paused' : '已暂停'));
         return;
       }
-      setNotice(entering ? (isEn ? 'Text entered.' : '已填写文字。') : (isEn ? 'Clicked. Check the updated page.' : '已点击，请核对页面变化。'));
+      setNotice(entering ? (isEn ? 'Entered' : '已填写') : (isEn ? 'Clicked' : '已点击'));
       await refreshEvidence(browserSession.browserSessionId);
     } catch {
       if (revision === lifecycle.current) setError(isEn
-        ? 'Could not verify the result. Refresh the page details before retrying.'
-        : '未确认操作结果，请刷新页面信息后再决定是否重试。');
+        ? 'Unverified result'
+        : '未确认结果');
     } finally { setBusy(false); }
   };
 
@@ -314,11 +313,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       const res = await api.browserTakeover(browserSession.browserSessionId, 'manual');
       if (revision !== lifecycle.current) return;
       setBrowserSession(res.session);
-      setNotice(
-        isEn
-          ? 'Human takeover active: queue cleared, screenshots and agent input paused.'
-          : '人工接管中：队列已清空，自动采集与代理输入已暂停。',
-      );
+      setNotice(isEn ? 'Takeover active' : '已人工接管');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -333,11 +328,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       if (revision !== lifecycle.current) return;
       setBrowserSession(res.session);
       if (res.session.state === 'human_takeover') {
-        setNotice(
-          isEn
-            ? `Human ${kind} detected -> auto-paused into takeover (queue cleared to ${res.session.queuedActionCount}).`
-            : `检测到人工${kind === 'click' ? '点击' : '按键'} -> 已自动切换接管暂停（队列归零：${res.session.queuedActionCount}）。`,
-        );
+        setNotice(isEn ? 'Auto takeover' : '已自动接管');
       }
     } catch {
       // ignore non-fatal touch notice errors
@@ -356,11 +347,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       if (res.snapshot) setSnapshot(res.snapshot);
       setPickedElement(null);
       await refreshEvidence(res.session.browserSessionId);
-      setNotice(
-        isEn
-          ? `Control handed back and page re-verified at docVersion v${res.session.docVersion}.`
-          : `已交还控制权并重验页面，当前文档版本 v${res.session.docVersion}（旧引用已失效）。`,
-      );
+      setNotice(isEn ? 'Handed back' : '已交还控制权');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -394,11 +381,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       }
       await refreshEvidence(browserSession.browserSessionId);
       if (res.awaitingApprovalId) {
-        setNotice(
-          isEn
-            ? 'External submit action suspended in SafetyGuard. Explicit human approval is required (no auto-send countdown).'
-            : '高危外部提交已挂起至安全审批队列，须人工显式确认（绝不倒计时自动发送）。',
-        );
+        setNotice(isEn ? 'Approval required' : '已挂起待审批');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -422,11 +405,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
         return;
       }
       setEditConfirmOpen(false);
-      setNotice(
-        isEn
-          ? `Confirmed workspace edit written (Checkpoint ${res.checkpointId ?? 'created'}).`
-          : `已保存文件，可撤销（${res.checkpointId ?? '已记录'}）。`,
-      );
+      setNotice(isEn ? 'Saved' : '已保存');
       await onWorkspaceEdited?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -485,7 +464,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <Globe className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
           <span className="font-semibold text-[var(--fg-primary)]">
-            {isEn ? 'Isolated Controlled Browser' : '隔离受控浏览器'}
+            {isEn ? 'Browser' : '受控浏览器'}
           </span>
           <span
             data-testid="browser-state-badge"
@@ -549,7 +528,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)] font-medium cursor-pointer"
               >
                 <OctagonAlert className="w-3 h-3" strokeWidth={1.5} />
-                <span>{isEn ? 'Stop (Esc x2)' : '急停 (双击 Esc)'}</span>
+                <span>{isEn ? 'Stop' : '急停'}</span>
               </button>
               <button
                 type="button"
@@ -575,12 +554,13 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
       </div>
 
       <div className="p-3 space-y-2.5">
-        {caps && <div data-testid="browser-diagnostics" className="text-[11px] text-[var(--fg-muted)] leading-relaxed">
-          {!caps.enabled ? (isEn ? 'Enable Controlled Browser in the capabilities panel.' : '请先在能力面板开启隔离浏览器。')
-            : caps.available && (caps.restrictedToLocalTestOrigins
-              ? (isEn ? 'Authorized local pages only. No OS network isolation on this host.' : '当前系统未启用网络隔离，仅能操控授权的本机网页。')
-              : (isEn ? 'Isolated browser. Authorized origins only.' : '独立浏览器，仅限授权站点。'))}
-        </div>}
+        {caps && (!caps.enabled || (caps.available && caps.restrictedToLocalTestOrigins)) && (
+          <div data-testid="browser-diagnostics" className="text-[11px] text-[var(--fg-muted)] leading-relaxed">
+            {!caps.enabled
+              ? (isEn ? 'Enable Controlled Browser in Capabilities.' : '请先在能力中心开启受控浏览器。')
+              : (isEn ? 'Local pages only; no OS network isolation.' : '未启用网络隔离，仅限授权本机网页。')}
+          </div>
+        )}
         {/* Launch bar */}
         <div className="flex flex-wrap items-center gap-1.5">
           <input
@@ -597,10 +577,10 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
             data-testid="browser-start-btn"
             disabled={busy || !targetUrl.trim() || !!caps && (!caps.enabled || !caps.available)}
             onClick={() => void handleStart()}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-45 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 cursor-pointer"
           >
             <Play className="w-3 h-3 fill-current" strokeWidth={1.5} />
-            <span>{isEn ? 'Start Isolated' : '开始隔离浏览'}</span>
+            <span>{isEn ? 'Start' : '启动'}</span>
           </button>}
           {browserSession && (
             <button
@@ -648,14 +628,11 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
               onKeyDown={e => {
                 if (e.key !== 'Escape' && e.target === e.currentTarget) void handlePhysicalViewportTouch('keydown');
               }}
-              className="p-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2 focus:outline-none focus:border-[var(--accent)]"
+              className="p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-canvas)] space-y-2 focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <span className="font-medium text-[var(--fg-primary)] truncate">
                   {snapshot?.title || browserSession.currentUrl}
-                </span>
-                <span className="text-[10px] text-[var(--fg-muted)] shrink-0">
-                  {isEn ? 'Click background to take over' : '点空白处接管'}
                 </span>
               </div>
 
@@ -663,9 +640,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                 <div className="px-2 py-1 rounded bg-[color-mix(in_srgb,var(--status-warn)_10%,transparent)] text-[10px] text-[var(--status-warn)] flex items-center gap-1">
                   <ShieldAlert className="w-3 h-3 shrink-0" strokeWidth={1.5} />
                   <span>
-                    {isEn
-                      ? 'Cross-origin iframe detected (marked non-inspectable).'
-                      : '此页含其他网站的嵌入内容，无法读取其中的控件。'}
+                    {isEn ? 'Cross-origin iframe (unreadable)' : '含跨域嵌入内容，无法读取'}
                   </span>
                 </div>
               )}
@@ -675,7 +650,13 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                   type="text"
                   value={pickQuery}
                   onChange={(e) => setPickQuery(e.target.value)}
-                  placeholder={isEn ? 'Ref ID or element name...' : '查找控件名称或编号…'}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isImeComposing(e)) {
+                      e.preventDefault();
+                      void handlePick();
+                    }
+                  }}
+                  placeholder={isEn ? 'Find element' : '控件名/编号'}
                   className="flex-1 min-w-0 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px]"
                 />
                 <button
@@ -693,22 +674,21 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
               {ambiguousCandidates.length > 0 && (
                 <div className="p-2 rounded border border-[var(--status-warn)] bg-[color-mix(in_srgb,var(--status-warn)_8%,transparent)] space-y-1 text-[10px]">
                   <div className="font-medium text-[var(--status-warn)]">
-                    {isEn
-                      ? `Ambiguous target (${ambiguousCandidates.length} candidates) — pick exact ref:`
-                      : `命中多个候选元素（${ambiguousCandidates.length} 个），请显式指定：`}
+                    {isEn ? 'Select match' : '选择匹配控件'}
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {ambiguousCandidates.map((c) => (
                       <button
                         key={c.refId}
                         type="button"
+                        title={c.refId}
                         onClick={(e) => {
                           e.stopPropagation();
                           void handlePick(c.refId);
                         }}
                         className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono cursor-pointer"
                       >
-                        {c.refId}: {c.name || c.tagName}
+                        {c.name || c.tagName || c.refId}
                       </button>
                     ))}
                   </div>
@@ -716,27 +696,28 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
               )}
 
               {snapshot && snapshot.elements.length > 0 && (
-                <div className="max-h-28 overflow-y-auto space-y-1">
-                  {snapshot.elements.map((el) => (
+                <div className="max-h-32 overflow-y-auto space-y-1">
+                  {(showAllElements
+                    ? snapshot.elements
+                    : snapshot.elements.slice(0, VISIBLE_ELEMENTS_LIMIT)
+                  ).map((el) => (
                     <button
                       key={el.refId}
                       data-testid="browser-element"
+                      title={`${el.refId} (${el.tagName})`}
                       type="button" disabled={busy || browserSession.state === 'emergency_stopped'}
                       onClick={(e) => {
                         e.stopPropagation();
                         void handlePick(el.refId);
                       }}
-                      className={`w-full text-left px-2 py-1 rounded-[var(--radius-sm)] border flex items-center justify-between gap-2 text-[11px] cursor-pointer ${
+                      className={`w-full text-left px-2 py-1 rounded-[var(--radius-sm)] flex items-center justify-between gap-2 text-[11px] cursor-pointer ${
                         pickedElement?.refId === el.refId
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--fg-primary)]'
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                          : 'bg-[var(--bg-surface)] text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]'
                       }`}
                     >
                       <span className="truncate">
-                        <span className="omni-mono text-[10px] text-[var(--fg-muted)] mr-1">
-                          {el.refId}
-                        </span>
-                        {el.role} · {el.name || el.tagName}
+                        {el.role} · {el.name || el.tagName || el.refId}
                       </span>
                       {el.isSensitiveInput && (
                         <span className="inline-flex items-center gap-0.5 text-[10px] text-[var(--status-warn)] shrink-0">
@@ -746,14 +727,33 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                       )}
                     </button>
                   ))}
+                  {snapshot.elements.length > VISIBLE_ELEMENTS_LIMIT && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowAllElements((v) => !v);
+                      }}
+                      className="w-full py-1 text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                    >
+                      {showAllElements
+                        ? isEn
+                          ? 'Show less'
+                          : '收起'
+                        : `+${snapshot.elements.length - VISIBLE_ELEMENTS_LIMIT} ${isEn ? 'more' : '更多'}`}
+                    </button>
+                  )}
                 </div>
               )}
 
               {pickedElement && (
-                <div className="p-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-1.5 text-[10px]">
+                <div className="p-2 rounded bg-[var(--bg-surface)] space-y-1.5 text-[10px]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[var(--fg-primary)]">
-                      {pickedElement.refId} ({pickedElement.tagName}) · v{pickedElement.docVersion}
+                    <span
+                      className="font-semibold text-[var(--fg-primary)] truncate"
+                      title={`${pickedElement.refId} (${pickedElement.tagName}) · v${pickedElement.docVersion}`}
+                    >
+                      {pickedElement.name || pickedElement.tagName}
                     </span>
                     <button
                       type="button"
@@ -761,37 +761,44 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                         e.stopPropagation();
                         setEditConfirmOpen((v) => !v);
                       }}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--accent)] text-[var(--accent)] cursor-pointer"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--accent)] text-[var(--accent)] cursor-pointer shrink-0"
                     >
                       <FileCode2 className="w-3 h-3" strokeWidth={1.5} />
                       <span>{isEn ? 'Edit Source' : '编辑源码'}</span>
                     </button>
                   </div>
                   {pickedElement.isSensitiveInput || pickedElement.disabled ? (
-                    <p data-testid="browser-protected" className="text-[var(--fg-muted)]">{isEn ? 'Protected or unavailable control.' : '此控件受保护或暂不可用。'}</p>
+                    <p data-testid="browser-protected" className="text-[var(--fg-muted)]">{isEn ? 'Protected control' : '受保护控件'}</p>
                   ) : ['button', 'link', 'tab', 'checkbox', 'textbox'].includes(pickedElement.role) && (
                     <div data-testid="browser-selection" className="space-y-1.5 text-xs">
-                      <div className="font-medium">{pickedElement.name || pickedElement.tagName}</div>
                       {pickedElement.role === 'textbox' && <>
                         <input data-testid="browser-field" type="text" autoComplete="off" spellCheck={false} maxLength={1024}
                           className="w-full min-w-0 p-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
-                          placeholder={isEn ? 'Plain text only. No passwords or keys.' : '输入普通文字，请勿填写密码或密钥'}
+                          placeholder={isEn ? 'Enter text' : '输入文本'}
                           value={fieldText} onChange={e => setFieldText(e.target.value)} />
                         {containsCredential(fieldText) && <p role="alert" className="text-[var(--status-warn)]">
-                          {isEn ? 'Looks like a credential. Input blocked.' : '疑似密钥，已阻止填写。'}
+                          {isEn ? 'Credential blocked' : '疑似密钥，已阻止'}
                         </p>}
                       </>}
                       <button data-testid="browser-act" type="button" onClick={() => void actOnPicked()}
                         disabled={busy || browserSession.state !== 'ready' || (pickedElement.role === 'textbox' && (!fieldText || containsCredential(fieldText)))}
-                        className="rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] px-2.5 py-1.5 disabled:opacity-50">
+                        className="rounded-[var(--radius-sm)] bg-[var(--accent)] text-[var(--accent-fg)] px-2.5 py-1.5 disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100">
                         {pickedElement.role === 'textbox' ? (isEn ? 'Enter text' : '填写文字') :
                           pickedElement.isSubmitLike ? (isEn ? 'Request approval' : '申请确认') : (isEn ? 'Click' : '点击')}
                       </button>
                     </div>
                   )}
                   {pickedElement.sourceHints && (
-                    <div className="omni-mono text-[var(--fg-muted)] truncate">
-                      {isEn ? 'Source:' : '源码线索：'}
+                    <div
+                      className="omni-mono text-[var(--fg-muted)] truncate"
+                      title={
+                        pickedElement.sourceHints.sourceFile ||
+                        pickedElement.sourceHints.workspaceCandidates?.join(', ') ||
+                        pickedElement.sourceHints.selectorHint ||
+                        ''
+                      }
+                    >
+                      {isEn ? 'Source:' : '源码：'}
                       {pickedElement.sourceHints.sourceFile
                         ? `${pickedElement.sourceHints.sourceFile}${pickedElement.sourceHints.sourceLine ? `:${pickedElement.sourceHints.sourceLine}` : ''}`
                         : pickedElement.sourceHints.workspaceCandidates?.join(', ') ||
@@ -808,23 +815,23 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                         type="text"
                         value={editFilePath}
                         onChange={(e) => setEditFilePath(e.target.value)}
-                        placeholder={isEn ? 'Relative workspace file path' : '工作区相对文件路径'}
+                        placeholder={isEn ? 'File path' : '相对路径'}
                         className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono"
                       />
                       <textarea
                         rows={2}
                         value={editContent}
                         onChange={(e) => setEditContent(e.target.value)}
-                        placeholder={isEn ? 'New file content (writes via Checkpoint Undo)...' : '输入新文件内容，保存后可撤销…'}
+                        placeholder={isEn ? 'File content' : '文件内容'}
                         className="w-full px-2 py-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono"
                       />
                       <button
                         type="button"
                         disabled={busy || !editFilePath.trim()}
                         onClick={() => void handleApplyConfirmedEdit()}
-                        className="px-2 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:opacity-45 cursor-pointer"
+                        className="px-2 py-1 rounded bg-[var(--accent)] text-[var(--accent-fg)] font-medium disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 cursor-pointer"
                       >
-                        {isEn ? 'Confirm & Write (Checkpoint)' : '确认写入'}
+                        {isEn ? 'Confirm Write' : '确认写入'}
                       </button>
                     </div>
                   )}
@@ -833,7 +840,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
             </div>
 
             {/* Right: Streaming Action DSL + Evidence */}
-            <div className="p-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
+            <div className="p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-canvas)] space-y-2">
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="inline-flex items-center gap-1 font-medium text-[var(--fg-primary)]">
                   <Terminal className="w-3 h-3 text-[var(--accent)]" strokeWidth={1.5} />
@@ -854,14 +861,12 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                 value={dslInput}
                 onChange={(e) => setDslInput(e.target.value)}
                 data-testid="browser-dsl"
-                placeholder={'click el_v20001_1\ntype el_v20001_2 "hello"\nscroll down 200\ndone'}
+                placeholder={isEn ? 'DSL commands' : '操作指令'}
                 className="w-full px-2 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] omni-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
               />
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] text-[var(--fg-muted)]">
-                  {isEn
-                    ? 'External submits always pause for approval (zero auto-send).'
-                    : '对外提交前会请求确认。'}
+                  {isEn ? 'Submits require approval' : '对外提交前需确认'}
                 </span>
                 <button
                   type="button"
@@ -890,11 +895,11 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
               )}
 
               {evidence.length > 0 && (
-                <div className="border-t border-[var(--border-subtle)] pt-1.5 space-y-1 text-[10px]">
-                  <div className="font-medium text-[var(--fg-muted)]">
-                    {isEn ? `Desensitized Evidence (${evidence.length})` : `脱敏前后证据（${evidence.length}）`}
-                  </div>
-                  <div className="max-h-16 overflow-y-auto space-y-0.5">
+                <details className="border-t border-[var(--border-subtle)] pt-1.5 text-[10px]">
+                  <summary className="cursor-pointer font-medium text-[var(--fg-muted)] select-none">
+                    {isEn ? `Evidence (${evidence.length})` : `脱敏取证 (${evidence.length})`}
+                  </summary>
+                  <div className="mt-1 max-h-20 overflow-y-auto space-y-0.5">
                     {evidence.slice(0, 6).map((ev) => (
                       <div key={ev.evidence_id} className="flex items-center justify-between gap-2 text-[var(--fg-muted)]">
                         <span className="truncate">
@@ -903,8 +908,8 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                         <span className="shrink-0">
                           {ev.screenshot_suppressed
                             ? isEn
-                              ? 'Screenshot Suppressed'
-                              : '已屏蔽截图'
+                              ? 'Suppressed'
+                              : '已屏蔽'
                             : isEn
                               ? 'Captured'
                               : '已采集'}
@@ -912,7 +917,7 @@ export const ControlledBrowserBar: React.FC<ControlledBrowserBarProps> = ({
                       </div>
                     ))}
                   </div>
-                </div>
+                </details>
               )}
             </div>
           </div>
