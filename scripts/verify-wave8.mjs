@@ -488,7 +488,7 @@ async function main() {
       assert.ok(await element.evaluate((el) => el.scrollWidth <= el.clientWidth));
     }
     const checkPaused = async (count) => {
-      await page.getByText('等待确认 · Tab 排队下条', { exact: true }).waitFor();
+      await page.getByText('等待确认', { exact: true }).waitFor();
       assert.equal(await page.getByText(/正在生成响应/).count(), 0);
       assert.equal(await page.getByText('执行中', { exact: true }).count(), 0);
       for (const [index, call] of interactive.entries()) {

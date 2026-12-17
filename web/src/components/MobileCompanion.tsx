@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -24,6 +24,7 @@ import type {
 import { localizeDefaultName, useI18n } from '../lib/i18n';
 import type { WsConnectionState } from '../lib/ws-client';
 import { MemoMarkdown } from './MemoMarkdown';
+import { shortPath } from './SettingRow';
 import { VisualSandboxPane } from './VisualSandboxPane';
 
 export interface MobileCompanionProps {
@@ -97,6 +98,8 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
   const [prompt, setPrompt] = useState('');
   const [sending, setSending] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const promptComposingRef = useRef(false);
+  const noteComposingRef = useRef(false);
 
   const toolCallIndex = useMemo(() => {
     const map = new Map<string, ToolCall>();
@@ -262,12 +265,6 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
             <Languages className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
             <span>{locale === 'en' ? 'EN' : '中'}</span>
           </button>
-
-          {pendingApprovals.length > 0 && (
-            <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--status-danger)] text-[var(--accent-fg)] tabular-nums shrink-0">
-              {pendingApprovals.length}
-            </span>
-          )}
         </div>
       </header>
 
@@ -304,6 +301,13 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                     type="text"
                     value={notes[item.id] ?? ''}
                     onChange={(e) => setNotes((p) => ({ ...p, [item.id]: e.target.value }))}
+                    onCompositionStart={() => { noteComposingRef.current = true; }}
+                    onCompositionEnd={() => { noteComposingRef.current = false; }}
+                    onKeyDown={(e) => {
+                      if ((e.nativeEvent.isComposing || e.keyCode === 229 || noteComposingRef.current) && e.key === 'Enter') {
+                        e.preventDefault();
+                      }
+                    }}
                     placeholder={t.mobile.notePlaceholder}
                     className="w-full min-h-[44px] px-3 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs focus:outline-none focus:border-[var(--accent)]"
                   />
@@ -364,8 +368,11 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                           <Wrench className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
                           <span className="font-medium truncate">{label}</span>
                           {target && (
-                            <span className="omni-mono text-[11px] text-[var(--fg-muted)] truncate">
-                              {target}
+                            <span
+                              title={target}
+                              className="omni-mono text-[11px] text-[var(--fg-muted)] truncate"
+                            >
+                              {/[\\/]/.test(target) ? shortPath(target) : target}
                             </span>
                           )}
                         </span>
@@ -442,6 +449,13 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
                 type="text"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
+                onCompositionStart={() => { promptComposingRef.current = true; }}
+                onCompositionEnd={() => { promptComposingRef.current = false; }}
+                onKeyDown={(e) => {
+                  if ((e.nativeEvent.isComposing || e.keyCode === 229 || promptComposingRef.current) && e.key === 'Enter') {
+                    e.preventDefault();
+                  }
+                }}
                 placeholder={
                   isRunning ? t.mobile.inputRunningPlaceholder : t.mobile.inputPlaceholder
                 }
@@ -499,7 +513,7 @@ export const MobileCompanion: React.FC<MobileCompanionProps> = ({
           <ShieldAlert className="w-4 h-4" strokeWidth={1.5} />
           <span>{t.mobile.tabApprovals}</span>
           {pendingApprovals.length > 0 && (
-            <span className="absolute top-1.5 right-6 min-w-4 h-4 px-1 rounded-full text-[10px] leading-4 bg-[var(--status-danger)] text-[var(--accent-fg)] tabular-nums">
+            <span className="absolute top-1.5 right-6 min-w-4 h-4 px-1 rounded-full text-[10px] leading-4 bg-[var(--status-danger)] text-[var(--status-danger-fg)] tabular-nums">
               {pendingApprovals.length}
             </span>
           )}

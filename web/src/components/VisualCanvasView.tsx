@@ -140,7 +140,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
                 type="button"
                 onClick={() => onSwitchToCode('control')}
                 title={t.chat.canvasBackToCode}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 <TerminalSquare className="w-3 h-3" strokeWidth={1.5} />
                 <span>{t.topbar.modeCode}</span>
@@ -169,10 +169,10 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
                 <div
                   key={msg.id}
                   data-branch-message={msg.id}
-                  className={`p-2.5 rounded-xl border ${
+                  className={`p-2.5 rounded-xl ${
                     msg.role === 'user'
-                      ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
+                      ? 'bg-[var(--accent-soft)]'
+                      : 'bg-[var(--bg-canvas)]'
                   }`}
                 >
                   <div className="text-[10px] font-medium text-[var(--fg-muted)] mb-1">
@@ -184,7 +184,7 @@ export const VisualCanvasView: React.FC<VisualCanvasViewProps> = ({
             )}
 
             {sessionLive.text && (
-              <div data-branch-message="live" className="p-2.5 rounded-xl border border-[var(--accent)]/50 bg-[var(--bg-canvas)]">
+              <div data-branch-message="live" className="p-2.5 rounded-xl bg-[var(--bg-canvas)]">
                 <MemoMarkdown content={sessionLive.text} streaming={isRunning} />
               </div>
             )}

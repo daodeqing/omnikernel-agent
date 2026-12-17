@@ -137,6 +137,8 @@ export function SettingsSearch({ tabs, onPick, bindings = defaultBindings }: {
   const en = locale === 'en';
   const [value, setValue] = useState('');
   const [cursor, setCursor] = useState(0);
+  const [composing, setComposing] = useState(false);
+  const composingRef = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const terms = value.trim().split(/\s+/).map(normalize).filter(Boolean);
@@ -191,11 +193,13 @@ export function SettingsSearch({ tabs, onPick, bindings = defaultBindings }: {
         aria-label={en ? 'Search settings' : '搜索设置'} data-testid="settings-search"
         aria-expanded={active} aria-controls="settings-matches"
         aria-activedescendant={active && hits.length ? 'setting-match-' + cursor : undefined}
-        title={en ? 'Search settings · Ctrl+F' : '搜索设置 · Ctrl+F'} aria-keyshortcuts="Control+f Meta+f"
-          placeholder={en ? 'Search' : '搜索设置'}
+        title={en ? 'Search settings' : '搜索设置'} aria-keyshortcuts="Control+f Meta+f"
+        placeholder={en ? 'Search' : '搜索设置'}
         value={value} onChange={e => { setValue(e.currentTarget.value); setCursor(0); }}
+        onCompositionStart={() => { composingRef.current = true; setComposing(true); }}
+        onCompositionEnd={() => { composingRef.current = false; setComposing(false); }}
         onKeyDown={e => {
-          if (e.nativeEvent.isComposing || e.keyCode === 229 || !value) return;
+          if (e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current || !value) return;
           if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); clear(); }
           if (e.key === 'Enter') { e.preventDefault(); pick(hits[cursor]); }
           if (hits.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -207,7 +211,7 @@ export function SettingsSearch({ tabs, onPick, bindings = defaultBindings }: {
       {active && (
         <div id="settings-matches" ref={list} role="listbox"
           className="absolute z-20 right-0 top-full mt-1 w-80 max-w-[70vw] max-h-[42vh] p-1 overflow-y-auto bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-[var(--radius-md)] shadow-[var(--shadow-lg)]">
-          {hits.length === 0 && <div className="text-xs text-[var(--fg-muted)] p-3">{en ? 'No matching settings' : '没有匹配的设置'}</div>}
+          {!composing && hits.length === 0 && <div className="text-xs text-[var(--fg-muted)] p-3">{en ? 'No matches' : '无匹配项'}</div>}
           {hits.map(([tab, selector, zh, english], i) => (
             <button key={tab + ':' + selector} role="option" id={'setting-match-' + i} type="button" tabIndex={-1}
               aria-selected={i === cursor} onMouseDown={e => e.preventDefault()} onClick={() => pick(hits[i])}

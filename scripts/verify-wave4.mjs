@@ -1816,8 +1816,13 @@ async function runVerification() {
     // Ctrl+K -> Schedules panel -> Preview next 3
     await page.keyboard.press('Control+k');
     await page.waitForSelector('[role="dialog"]', { timeout: 5000 });
-    await page.getByText('本地计划调度').first().click();
+    await page.locator('[role="dialog"] input').fill('本地计划调度');
+    await page.keyboard.press('Enter');
     await page.waitForSelector('[data-testid="schedules-panel"]', { timeout: 5000 });
+    const newSchedBtn = page.getByRole('button', { name: '新建计划' });
+    if (await newSchedBtn.isVisible().catch(() => false)) {
+      await newSchedBtn.click();
+    }
     await page.getByRole('button', { name: '预览下三次触发' }).click();
     await page.waitForSelector('[data-testid="schedule-next3-preview"]', { timeout: 5000 });
 
@@ -1829,7 +1834,8 @@ async function runVerification() {
     // Ctrl+K -> Controlled Browser -> Start isolated -> Double-Esc emergency stop in real UI!
     await page.keyboard.press('Control+k');
     await page.waitForSelector('[role="dialog"]', { timeout: 5000 });
-    await page.getByText('隔离受控浏览器').first().click();
+    await page.locator('[role="dialog"] input').fill('隔离受控浏览器');
+    await page.keyboard.press('Enter');
     await page.waitForSelector('[data-testid="controlled-browser-panel"]', { timeout: 5000 });
     const urlInput = page.locator('[data-testid="controlled-browser-panel"] input[type="text"]').first();
     await urlInput.fill(`${fixtureServer.origin}/`);

@@ -4,7 +4,7 @@ import { useI18n } from '../lib/i18n';
 
 export function useKeyPasteGuard(enabled: boolean) {
   const [blocked, setBlocked] = useState(false);
-  const { locale, t } = useI18n();
+  const { locale } = useI18n();
   const prevent = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const reject = enabled && containsCredential(event.clipboardData.getData('text/plain'));
     if (reject) event.preventDefault();
@@ -12,7 +12,7 @@ export function useKeyPasteGuard(enabled: boolean) {
     return reject;
   };
   const notice = enabled && blocked && (locale === 'en'
-    ? 'Possible credential. Paste blocked. Enter API keys in Settings → ' + t.settings.tabProviders + '.'
-    : '检测到疑似密钥，已阻止粘贴。请在设置 → ' + t.settings.tabProviders + ' 中填写密钥。');
+    ? 'Credential paste blocked'
+    : '疑似密钥，已阻止粘贴');
   return { prevent, notice, clear: () => setBlocked(false) };
 }

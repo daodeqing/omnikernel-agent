@@ -10,6 +10,7 @@ import {
   GitFork,
   KeyRound,
   Loader2,
+  Paperclip,
   Radar,
   RotateCcw,
   Search,
@@ -65,9 +66,66 @@ function stoppedRetry(output?: string): string | undefined {
   }
 }
 
+function shortenDisplayPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const normalized = trimmed.replace(/\\/g, '/');
+  const homeShort = normalized.replace(/^(?:[A-Za-z]:)?\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
+  if (homeShort.length <= 42) return homeShort;
+  const parts = homeShort.split('/').filter(Boolean);
+  if (parts.length <= 2) return homeShort;
+  return `${parts[0] === '~' ? '~/' : '…/'}${parts.slice(-2).join('/')}`;
+}
+
+interface ParsedUserAttachment {
+  label: string;
+  docId?: string;
+}
+
+function parseUserMessageContent(raw: string): { text: string; attachments: ParsedUserAttachment[] } {
+  const match = /\n\n\[(?:附件|Attachment):\s*([^\n]+)\]\s*$/.exec(raw);
+  if (!match) {
+    return { text: raw.replace(/,\s*id=doc_[a-zA-Z0-9_-]+/g, ''), attachments: [] };
+  }
+  const body = raw.slice(0, match.index);
+  const rawList = match[1];
+  const items: ParsedUserAttachment[] = [];
+  const itemRe = /([^,]+?\(\d+\s*[KMG]?B(?:,\s*id=(doc_[a-zA-Z0-9_-]+))?\))/g;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(rawList)) !== null) {
+    const docId = m[2];
+    const label = m[1].replace(/,\s*id=doc_[a-zA-Z0-9_-]+/, '').trim();
+    if (label) items.push({ label, docId });
+  }
+  if (items.length === 0) {
+    return { text: raw.replace(/,\s*id=doc_[a-zA-Z0-9_-]+/g, ''), attachments: [] };
+  }
+  return { text: body, attachments: items };
+}
+
+function isRejectedToolOutput(rawOutput?: string): boolean {
+  if (!rawOutput) return false;
+  return (
+    /^Blocked by SafetyGuard\b/i.test(rawOutput) ||
+    /\b(?:APPROVAL_REJECTED|HIGH_RISK_APPROVAL_REJECTED|SAFETY_GUARD_DENIED|rejected_zero_execution|patch_rejected)\b/i.test(
+      rawOutput,
+    ) ||
+    /"status"\s*:\s*"(?:rejected|denied)"/i.test(rawOutput) ||
+    /\b(?:user rejected|rejected by user|denied by user)\b/i.test(rawOutput)
+  );
+}
+
 function isOkToolOutput(rawOutput?: string): boolean {
   if (!rawOutput) return true;
-  if (/^Error:/i.test(rawOutput) || /"ok"\s*:\s*false/.test(rawOutput) || /"blocked"\s*:\s*true/.test(rawOutput)) {
+  if (isRejectedToolOutput(rawOutput)) return false;
+  if (
+    /^Error:/i.test(rawOutput) ||
+    /^Tool execution failed\b/i.test(rawOutput) ||
+    /^Hook blocked\b/i.test(rawOutput) ||
+    /^Approval '[^']+' invalid/i.test(rawOutput) ||
+    /"ok"\s*:\s*false/.test(rawOutput) ||
+    /"blocked"\s*:\s*true/.test(rawOutput)
+  ) {
     return false;
   }
   return true;
@@ -101,12 +159,13 @@ const CollapsibleToolRow: React.FC<{
   target: string;
   running?: boolean;
   ok?: boolean;
+  rejected?: boolean;
   skipped?: boolean;
   argsJson?: string;
   output?: string;
   activeSpaceId?: string;
   activeSessionId?: string;
-}> = ({ callId, title, target, running = false, ok = true, skipped, argsJson, output, activeSpaceId, activeSessionId }) => {
+}> = ({ callId, title, target, running = false, ok = true, rejected = false, skipped, argsJson, output, activeSpaceId, activeSessionId }) => {
   const { locale, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [extraOutput, setExtraOutput] = useState<string | null>(null);
@@ -167,8 +226,8 @@ const CollapsibleToolRow: React.FC<{
           <Wrench className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
           <span className="font-medium text-[var(--fg-primary)] truncate">{title}</span>
           {target && (
-            <span className="omni-mono text-[11px] text-[var(--fg-muted)] truncate">
-              {target}
+            <span title={target} className="omni-mono text-[11px] text-[var(--fg-muted)] truncate">
+              {shortenDisplayPath(target)}
             </span>
           )}
         </span>
@@ -183,6 +242,13 @@ const CollapsibleToolRow: React.FC<{
             <span data-testid="retry-skipped" className="text-[var(--status-warn)]">
               {locale === 'en' ? 'Not executed' : '未执行'}
             </span>
+          ) : rejected ? (
+            <>
+              <AlertCircle className="w-3 h-3 text-[var(--status-danger)]" strokeWidth={1.5} />
+              <span className="text-[var(--status-danger)]">
+                {locale === 'en' ? 'Rejected' : '已拒绝'}
+              </span>
+            </>
           ) : ok ? (
             <>
               <Check className="w-3 h-3 text-[var(--status-ok)]" strokeWidth={1.5} />
@@ -225,6 +291,11 @@ const CollapsibleToolRow: React.FC<{
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                        e.preventDefault();
+                      }
+                    }}
                     placeholder={t.chat.outputSearchPlaceholder}
                     className="flex-1 min-w-0 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
                   />
@@ -239,7 +310,7 @@ const CollapsibleToolRow: React.FC<{
                 </form>
               </div>
               {extraOutput && (
-                <pre className="whitespace-pre-wrap break-all omni-mono text-[11px] text-[var(--fg-primary)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-sm)] p-2 m-0 max-h-56 overflow-y-auto">
+                <pre className="whitespace-pre-wrap break-all omni-mono text-[11px] text-[var(--fg-primary)] bg-[var(--bg-surface)] rounded-[var(--radius-sm)] p-2 m-0 max-h-56 overflow-y-auto">
                   {extraOutput}
                 </pre>
               )}
@@ -340,13 +411,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     locale === 'en'
       ? [
           '### Available Commands',
-          '- `/desktop` — Broadcast mode, privacy, reading and alerts',
-          '- `/settings` · `/model` · `/permissions` — Open settings, routing or permission defaults',
-          '- `/effort [none|minimal|low|medium|high|xhigh|max|default]` — Open or change reasoning effort',
-          '- `/btw <question>` — Billed side question, no tools or history write. Recent branch text is shared by default.',
-          '- `/skill:name [request]` — Use a trusted skill for this turn only.',
-          '- `Ctrl/⌘+F` — Search this branch or browse your questions.',
-          '- `/honest [on|off|status|<question>]` — Strict honesty mode (alias `/strict`): surface blockers/missing facts upfront without fabrication',
+          '- `/desktop` — Appearance, broadcast & alerts',
+          '- `/settings` · `/model` · `/permissions` — Settings, models & permissions',
+          '- `/effort [level]` — Set reasoning effort',
+          '- `/btw <question>` — Side question (billed, not saved)',
+          '- `/skill:name [request]` — Run trusted skill for this turn',
+          '- `/honest [on|off|status]` — Strict honesty mode (`/strict`)',
           `- \`/plan <goal>\` — ${t.composer.slashPlanDesc}`,
           `- \`/fork [name]\` — ${t.composer.slashForkDesc}`,
           `- \`/review\` — ${t.composer.slashReviewDesc}`,
@@ -356,13 +426,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
         ].join('\n')
       : [
           '### 可用快捷命令',
-          '- `/desktop` — 主播模式、隐私、阅读和提醒',
-          '- `/settings`、`/model`、`/permissions` — 打开设置、模型或默认权限',
-          '- `/effort [none|minimal|low|medium|high|xhigh|max|default]` — 查看或更改推理强度',
-          '- `/btw <问题>` — 临时侧问，默认引用当前分支近期文字，可在设置中关闭。正常计费，不用工具，不写入对话。',
-          '- `/skill:名称 [请求]` — 仅本轮使用已信任的技能。',
-          '- `Ctrl/⌘+F` — 搜索本分支，留空浏览历史提问。',
-          '- `/honest [on|off|status|<问题>]` — 严格求真模式（别名 `/strict`）：遇做不到或查不到立即在顶部反馈阻塞与缺失项',
+          '- `/desktop` — 外观、主播模式与提醒',
+          '- `/settings`、`/model`、`/permissions` — 设置、模型与权限',
+          '- `/effort [档位]` — 设置推理强度',
+          '- `/btw <问题>` — 临时侧问（正常计费，不写入对话）',
+          '- `/skill:名称 [请求]` — 本轮启用已信任技能',
+          '- `/honest [on|off|status]` — 求真反馈（`/strict`）',
           `- \`/plan <目标>\` — ${t.composer.slashPlanDesc}`,
           `- \`/fork [分支名]\` — ${t.composer.slashForkDesc}`,
           `- \`/review\` — ${t.composer.slashReviewDesc}`,
@@ -512,10 +581,25 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     }
 
     if (msg.role === 'user') {
+      const parsed = parseUserMessageContent(msg.content);
       return (
         <div key={msg.id} className="group flex flex-col items-end">
           <div data-branch-message={msg.id} className="user-message max-w-[85%] [overflow-wrap:anywhere] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-sm)]">
-            {msg.content && (plainText ? <div className="plain-message">{msg.content}</div> : <MemoMarkdown content={msg.content} />)}
+            {parsed.text && (plainText ? <div className="plain-message">{parsed.text}</div> : <MemoMarkdown content={parsed.text} />)}
+            {parsed.attachments.length > 0 && (
+              <div className={`${parsed.text ? 'mt-2' : ''} flex flex-wrap gap-1.5`}>
+                {parsed.attachments.map((att, idx) => (
+                  <span
+                    key={`${att.docId ?? att.label}-${idx}`}
+                    title={att.docId}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-muted)]"
+                  >
+                    <Paperclip className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                    <span className="truncate max-w-[220px]">{att.label}</span>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
           <div className="mt-1 px-1 flex max-w-full items-center gap-2 text-[11px] text-[var(--fg-muted)]">
             {msg.branch_label && (
@@ -611,6 +695,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                     type="button"
                     data-testid={`citation-chip-${cid}`}
                     data-citation-id={cid}
+                    title={cid}
                     onClick={() => onOpenCitation(cid)}
                     className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90 cursor-pointer transition-opacity"
                   >
@@ -618,7 +703,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                     <span className="truncate max-w-[200px]">
                       {rec ? rec.locator_label : t.chat.citationOpenLabel}
                     </span>
-                    <span className="omni-mono text-[10px] opacity-80">{cid.slice(0, 11)}</span>
                   </button>
                 );
               })}
@@ -630,7 +714,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           const resultMsg = pairedToolResults?.get(tc.id);
           if (!resultMsg && (isRunning || waitingForRetry)) return null;
           const stopped = stoppedRetry(resultMsg?.content);
-          if (tc.name === 'run_shell' && !stopped) {
+          const rejected = isRejectedToolOutput(resultMsg?.content);
+          if (tc.name === 'run_shell' && !stopped && !rejected) {
             const cmd = String(tc.arguments?.command ?? '');
             const exitMatch = resultMsg?.content.match(/exitCode[:=]\s*(-?\d+)/i);
             const exitCode = exitMatch ? Number(exitMatch[1]) : resultMsg ? 0 : undefined;
@@ -658,6 +743,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               title={getToolHumanLabel(tc.name)}
               target={tc.name === 'run_shell' ? String(tc.arguments?.command ?? '') : summarizeToolTarget(tc)}
               skipped={Boolean(stopped)}
+              rejected={rejected}
               ok={Boolean(resultMsg) && isOkToolOutput(resultMsg?.content)}
               argsJson={tc.rawArguments || JSON.stringify(tc.arguments, null, 2)}
               output={stopped || resultMsg?.content}
@@ -720,19 +806,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
           !onboardingDismissed ? (
             <div className="welcome-offline py-10 flex flex-col items-center justify-center">
               <div className="w-full max-w-[540px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-md)] space-y-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="p-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)] shrink-0">
-                      <Sparkles className="w-4 h-4" strokeWidth={1.5} />
-                    </div>
-                    <div className="space-y-1">
-                      <h2 className="text-sm font-semibold text-[var(--fg-primary)] tracking-tight">
-                        {t.chat.emptyWelcomeTitle}
-                      </h2>
-                      <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
-                        {t.chat.emptyWelcomeSubtitle}
-                      </p>
-                    </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Sparkles className="w-4 h-4 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
+                    <h2 className="text-sm font-semibold text-[var(--fg-primary)] tracking-tight">
+                      {locale === 'en' ? 'No model configured' : '未配置模型'}
+                    </h2>
                   </div>
                   <button
                     type="button"
@@ -763,15 +842,11 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                     <KeyRound className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.5} />
                     <span>{t.chat.fillApiKeyBtn}</span>
                   </button>
-                </div>
-
-                <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)]">
-                  <span>{t.chat.readySubtitle}</span>
                   <button
                     type="button"
                     disabled={onboardingBusy}
                     onClick={() => void onTogglePlayground(true)}
-                    className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--accent)] underline cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-2 text-xs text-[var(--fg-muted)] hover:text-[var(--accent)] underline cursor-pointer shrink-0 ml-auto"
                   >
                     <FlaskConical className="w-3 h-3" strokeWidth={1.5} />
                     <span>{t.chat.offlineDemoLink}</span>
@@ -797,7 +872,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                   </button>
                 </div>
               )}
-              <p className="max-w-md leading-relaxed">{t.chat.readySubtitle}</p>
                 {onSuggestion && activeSessionId && <HomeSuggestions key={activeSessionId} sessionId={activeSessionId} fill={onSuggestion} />}
             </div>
           )
@@ -824,29 +898,32 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 </div>
               </details>
             )}
-            {liveTools.map((tl) =>
-              tl.name === 'run_shell' ? (
+            {liveTools.map((tl) => {
+              const liveOut = tl.error || tl.output;
+              const liveRejected = isRejectedToolOutput(liveOut);
+              return tl.name === 'run_shell' && !liveRejected ? (
                 <CommandBlock
                   key={tl.toolCallId}
                   command={String(tl.arguments?.command ?? '')}
                   running={tl.running}
                   exitCode={tl.exitCode}
                   durationMs={tl.durationMs}
-                  output={tl.error || tl.output}
+                  output={liveOut}
                 />
               ) : (
                 <CollapsibleToolRow
                   key={tl.toolCallId}
                   callId={tl.toolCallId}
                   title={getToolHumanLabel(tl.name)}
-                  target={summarizeToolTarget(tl)}
+                  target={tl.name === 'run_shell' ? String(tl.arguments?.command ?? '') : summarizeToolTarget(tl)}
                   running={tl.running}
-                  ok={tl.ok ?? true}
+                  rejected={liveRejected}
+                  ok={(tl.ok ?? true) && !liveRejected}
                   argsJson={JSON.stringify(tl.arguments, null, 2)}
-                  output={tl.error || tl.output}
+                  output={liveOut}
                 />
-              ),
-            )}
+              );
+            })}
             {sessionLive.text && <MemoMarkdown content={sessionLive.text} streaming={isRunning && !waitingForRetry} />}
           </div>
         )}

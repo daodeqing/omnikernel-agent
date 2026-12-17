@@ -150,6 +150,14 @@ function formatDocSize(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+function shortId(id: string): string {
+  return id.length > 10 ? id.slice(0, 8) : id;
+}
+
+function isImeComposing(e: React.KeyboardEvent): boolean {
+  return Boolean(e.nativeEvent.isComposing) || e.keyCode === 229;
+}
+
 export const InspectorPane: React.FC<InspectorPaneProps> = ({
   variant,
   activeSessionId,
@@ -304,11 +312,14 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
 
       {activeSession?.worktree_id && (
         <div className="px-3 py-1 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--status-info)_10%,var(--bg-surface))] flex items-center justify-between gap-2 text-[11px] shrink-0">
-          <span className="inline-flex items-center gap-1.5 text-[var(--status-info)] min-w-0 truncate">
+          <span
+            className="inline-flex items-center gap-1.5 text-[var(--status-info)] min-w-0 truncate"
+            title={activeSession.worktree_id}
+          >
             <GitBranch className="w-3 h-3 shrink-0" strokeWidth={1.5} />
             <span className="truncate">
               {t.inspector.boundWorktreePrefix}
-              {activeSession.worktree_id}
+              {shortId(activeSession.worktree_id)}
             </span>
           </span>
           <button
@@ -392,6 +403,9 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             )}
 
             <form
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+              }}
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!newPlanGoal.trim() || planningBusy) return;
@@ -555,7 +569,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
               </div>
 
               {!activeCitation ? (
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-[var(--fg-muted)] leading-relaxed">
+                <div className="py-5 text-center text-[var(--fg-muted)]">
                   {t.inspector.sourcesEmpty}
                 </div>
               ) : (
@@ -628,31 +642,37 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                     </div>
                   )}
 
-                  <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--fg-muted)] omni-mono">
-                    <span>
-                      {t.inspector.citationParserMeta}: {activeCitation.citation.parser_version}
-                    </span>
-                    <span>{activeCitation.citation.version_id}</span>
-                  </div>
+                  <details className="pt-2 border-t border-[var(--border-subtle)] text-[10px] text-[var(--fg-muted)]">
+                    <summary className="cursor-pointer select-none">
+                      {t.inspector.citationParserMeta}
+                    </summary>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 omni-mono">
+                      <span>{activeCitation.citation.parser_version}</span>
+                      <span title={activeCitation.citation.version_id}>
+                        {shortId(activeCitation.citation.version_id)}
+                      </span>
+                    </div>
+                  </details>
                 </div>
               )}
             </section>
 
             <section className="space-y-2" data-testid="space-documents-list">
               <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
-                {t.inspector.documentsTitle} ({spaceDocuments.length})
+                {t.inspector.documentsTitle}
+                {spaceDocuments.length > 0 ? ` (${spaceDocuments.length})` : ''}
               </h3>
               {spaceDocuments.length === 0 ? (
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-[var(--fg-muted)] leading-relaxed">
+                <div className="py-5 text-center text-[var(--fg-muted)]">
                   {t.inspector.documentsEmpty}
                 </div>
               ) : (
-                <div className="space-y-1.5">
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
                   {spaceDocuments.map((doc) => (
                     <div
                       key={doc.document_id}
                       data-document-row={doc.document_id}
-                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 flex items-center justify-between gap-2"
+                      className="px-3 py-2 flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0 flex items-center gap-2">
                         <FileText className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" strokeWidth={1.5} />
@@ -693,7 +713,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             fallback={
               <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--fg-muted)]">
                 <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />
-                <span>{locale === 'en' ? 'Loading terminal...' : '正在加载交互终端...'}</span>
+                <span>{locale === 'en' ? 'Loading...' : '加载中...'}</span>
               </div>
             }
           >

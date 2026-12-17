@@ -773,8 +773,9 @@ async function projectAndChat() {
   assert.equal(otherReply.body.reasoning_effort,'medium');
   assert.doesNotMatch(JSON.stringify(otherReply.body),/按章节顺序|未发送草稿/);
   await checkPersistent(independent.id);
-  const search = page.locator('.chat-sidebar:visible input[placeholder="搜索会话..."]');
+  const search = page.locator('.chat-sidebar:visible input[placeholder="搜索会话"]');
   await search.fill('请给一个例子');
+  await search.press('Enter');
   await row(sid).waitFor();
   assert.equal(await row(independent.id).count(),0);
   await search.fill('');
@@ -832,6 +833,9 @@ async function projectAndChat() {
   await desktop('contextMeter').uncheck();
   await dialog().locator('[data-level=low]').click();
   await pageTab('conversation');
+  if (!(await pref('emoji').isVisible().catch(() => false))) {
+    await dialog().locator('summary', { hasText: /风格微调|Tone details/ }).click();
+  }
   await pref('emoji').selectOption('less');
   await pref('warmth').selectOption('more');
   await pref('visualAnswers').selectOption('more');

@@ -59,6 +59,7 @@ export interface InboxTreeSidebarProps {
   onPruneNode: (nodeId: string) => void;
   onSaveMemoryBank: (spaceId: string, markdown: string) => Promise<void>;
   compactRail?: boolean;
+  drawerOpen?: boolean;
   onExpandRail?: () => void;
 }
 
@@ -229,6 +230,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   onPruneNode,
   onSaveMemoryBank,
   compactRail = false,
+  drawerOpen = false,
   onExpandRail,
 }) => {
   const { locale, t } = useI18n();
@@ -237,13 +239,16 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
   const sessions = useMemo(() => allChats.filter(chat => !chat.archived_at), [allChats]);
   const [inboxOpen, setInboxOpen] = useState(true);
   const [inboxMode, setInboxMode] = useState<'all' | 'reviews'>('all');
-  const [treeOpen, setTreeOpen] = useState(true);
+  const [treeOpenOverride, setTreeOpenOverride] = useState<boolean | null>(null);
   const [instructions, setInstructions] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
   const [memoryError, setMemoryError] = useState('');
   const [savingMemory, setSavingMemory] = useState(false);
   const [sessionFilter, setSessionFilter] = useState('');
+  const [localFilter, setLocalFilter] = useState('');
+  const searchComposingRef = React.useRef(false);
+  const searchReqIdRef = React.useRef(0);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
 
@@ -266,9 +271,10 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
     () => buildFlattenedTree(nodes, locale, t.sidebar.branchLabelPlan),
     [nodes, locale, t.sidebar.branchLabelPlan],
   );
+  const treeOpen = treeOpenOverride ?? treeItems.length > 0;
   const memoryText = memoryDraft ?? activeSpace?.memory_bank_md ?? '';
 
-  const [closed, setClosed] = useState<Record<string, boolean>>({});
+  const [openSpaces, setOpenSpaces] = useState<Record<string, boolean>>({});
   const [matches, setMatches] = useState<string[]>([]);
   const [searchError, setSearchError] = useState(false);
   const searchRef = React.useRef<HTMLInputElement>(null);
@@ -277,8 +283,12 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
     setMemoryError('');
     setInstructions(null);
     setMemoryOpen(false);
-    if (activeSpace) setClosed(map => ({ ...map, [activeSpace.id]: false }));
+    setInboxMode('all');
+    if (activeSpace) setOpenSpaces(map => ({ ...map, [activeSpace.id]: true }));
   }, [activeSpace?.id]);
+  React.useEffect(() => {
+    if (drawerOpen) setInboxMode('all');
+  }, [drawerOpen]);
   React.useEffect(() => {
     if (!projects.searchSignal || compactRail) return;
     setInboxOpen(true);
@@ -288,20 +298,24 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
     });
     return () => cancelAnimationFrame(frame);
   }, [projects.searchSignal, compactRail]);
-  React.useEffect(() => {
-    const term = sessionFilter.trim();
-    setMatches([]);
+  const runBackendSearch = React.useCallback((rawTerm: string) => {
+    const term = rawTerm.trim();
+    const reqId = ++searchReqIdRef.current;
     setSearchError(false);
-    if (!term) return;
-    let live = true;
-    const timer = window.setTimeout(() => {
-      void api.searchChats(term).then(response => { if (live) setMatches(response.ids); })
-        .catch(() => { if (live) setSearchError(true); });
-    }, 180);
-    return () => { live = false; clearTimeout(timer); };
-  }, [sessionFilter]);
+    if (!term) {
+      setMatches([]);
+      return;
+    }
+    void api.searchChats(term)
+      .then((response) => {
+        if (searchReqIdRef.current === reqId) setMatches(response.ids);
+      })
+      .catch(() => {
+        if (searchReqIdRef.current === reqId) setSearchError(true);
+      });
+  }, []);
   const groups = useMemo(() => {
-    const query = sessionFilter.trim().toLowerCase();
+    const query = localFilter.trim().toLowerCase();
     const found = new Set(matches);
     return projects.spaces.map(space => {
       const items = sessions.filter(chat => chat.space_id === space.id &&
@@ -311,7 +325,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
       return { space, items };
     }).filter(group => !query || group.items.length > 0)
       .sort((a,b) => Number(b.space.id === activeSpace?.id) - Number(a.space.id === activeSpace?.id));
-  }, [projects.spaces, activeSpace?.id, sessions, sessionFilter, matches, locale]);
+  }, [projects.spaces, activeSpace?.id, sessions, localFilter, matches, locale]);
 
   const commitRename = async () => {
     if (!editingSessionId || !onRenameSession) {
@@ -383,7 +397,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                   className={`absolute bottom-0.5 right-0.5 w-2 h-2 rounded-full ${statusDotClass(s.status)}`}
                 />
                 {(s.pending_approvals ?? 0) > 0 && (
-                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[var(--status-warn)] text-[var(--bg-canvas)] text-[9px] leading-3.5 font-semibold">
+                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[var(--status-warn)] text-[var(--status-warn-fg)] text-[9px] leading-3.5 font-semibold">
                     {s.pending_approvals}
                   </span>
                 )}
@@ -411,9 +425,9 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
       <div className="sidebar-actions">
         <div>
           <button type="button" className="grow" onClick={onCreateSession} data-testid="new-chat" title={newChatShortcut || undefined}>
-            <SquarePen size={17}/>{en ? 'New Chat' : '新聊天'}
+            <SquarePen size={17}/>{t.sidebar.newChat}
           </button>
-          <button type="button" onClick={onOpenCommandPalette} title={t.topbar.commandPalette + ' (Ctrl+K)'} aria-label={t.topbar.commandPalette}>
+          <button type="button" onClick={onOpenCommandPalette} title={t.topbar.commandPalette} aria-label={t.topbar.commandPalette}>
             <Command size={16}/>
           </button>
         </div>
@@ -440,7 +454,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
               className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer transition-colors"
             >
               <span>
-                {t.sidebar.chats} ({sessions.length})
+                {t.sidebar.chats}{sessions.length > 0 ? ` (${sessions.length})` : ''}
               </span>
               {inboxOpen ? (
                 <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -483,7 +497,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
             <div className="mt-1.5 space-y-1.5" data-testid="inbox-reviews-list">
               {inboxReviews.length === 0 ? (
                 <div className="px-2 py-3 text-[11px] text-[var(--fg-muted)] text-center">
-                  {locale === 'en' ? 'No pending schedule or swarm reviews.' : '当前暂无待审定时报告或协作补丁。'}
+                  {locale === 'en' ? 'No reviews' : '暂无待审'}
                 </div>
               ) : (
                 inboxReviews.map((item) => (
@@ -514,7 +528,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                           onClick={() =>
                             onOpenScheduleOrSwarm(item.kind === 'swarm_patch' ? 'swarm' : 'schedules')
                           }
-                          className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] text-[var(--fg-primary)] hover:border-[var(--accent)] cursor-pointer"
+                          className="px-1.5 py-0.5 rounded text-[10px] text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                         >
                           {locale === 'en' ? 'Open' : '查看'}
                         </button>
@@ -523,7 +537,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                         <button
                           type="button"
                           onClick={() => void onAckScheduleExecution(item.executionId!)}
-                          className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] text-[var(--status-ok)] cursor-pointer"
+                          className="px-1.5 py-0.5 rounded text-[10px] text-[var(--status-ok)] hover:bg-[var(--bg-hover)] cursor-pointer"
                         >
                           {locale === 'en' ? 'Ack' : '已读'}
                         </button>
@@ -538,14 +552,51 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
             <div className="mt-1.5 space-y-0.5">
               {
                 <div className="relative mb-2">
-                  <Search
-                    className="w-3 h-3 text-[var(--fg-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                    strokeWidth={1.5}
-                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocalFilter(sessionFilter);
+                      runBackendSearch(sessionFilter);
+                    }}
+                    aria-label={t.sidebar.filterPlaceholder}
+                    className="absolute left-2 top-1/2 -translate-y-1/2 p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                  >
+                    <Search className="w-3 h-3" strokeWidth={1.5} />
+                  </button>
                   <input ref={searchRef} maxLength={200}
                     type="text"
                     value={sessionFilter}
-                    onChange={(e) => setSessionFilter(e.target.value)}
+                    onCompositionStart={() => { searchComposingRef.current = true; }}
+                    onCompositionEnd={(e) => {
+                      searchComposingRef.current = false;
+                      const next = e.currentTarget.value;
+                      setLocalFilter(next);
+                      if (!next.trim()) {
+                        searchReqIdRef.current += 1;
+                        setMatches([]);
+                        setSearchError(false);
+                      }
+                    }}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setSessionFilter(next);
+                      if (!next.trim()) {
+                        searchReqIdRef.current += 1;
+                        setLocalFilter('');
+                        setMatches([]);
+                        setSearchError(false);
+                      } else if (!searchComposingRef.current) {
+                        setLocalFilter(next);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229 || searchComposingRef.current) return;
+                        e.preventDefault();
+                        setLocalFilter(sessionFilter);
+                        runBackendSearch(sessionFilter);
+                      }
+                    }}
                     placeholder={t.sidebar.filterPlaceholder}
                     aria-label={t.sidebar.filterPlaceholder}
                     className="w-full pl-7 pr-6 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none focus:border-[var(--accent)]"
@@ -553,7 +604,13 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                   {sessionFilter && (
                     <button
                       type="button"
-                      onClick={() => setSessionFilter('')}
+                      onClick={() => {
+                        searchReqIdRef.current += 1;
+                        setSessionFilter('');
+                        setLocalFilter('');
+                        setMatches([]);
+                        setSearchError(false);
+                      }}
                       aria-label={t.common.close}
                       className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
                     >
@@ -562,35 +619,35 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                   )}
                 </div>
                 }
-                {searchError && <small role="alert">{en ? 'Message search unavailable' : '暂时只能搜索标题和预览'}</small>}
+                {searchError && <small role="alert">{en ? 'Search unavailable' : '正文搜索不可用'}</small>}
                 <div className="project-heading">
                   <span>{en ? 'Projects' : '项目'}</span>
-                  <button type="button" onClick={projects.newProject} title={en ? 'New project' : '新建项目'}>
-                    <Plus size={16} />
-                  </button>
                 </div>
                 {!groups.length && <small>{t.sidebar.noMatches}</small>}
-                {groups.map(({ space, items }) => (
+                {groups.map(({ space, items }) => {
+                  const expanded = Boolean(localFilter.trim()) || (openSpaces[space.id] ?? (space.id === activeSpace?.id));
+                  return (
                   <section key={space.id} data-project-id={space.id} className="project-group">
                     <div className="project-line">
-                      <button type="button" aria-expanded={!closed[space.id]} disabled={Boolean(sessionFilter)}
+                      <button type="button" aria-expanded={expanded} disabled={Boolean(localFilter.trim())}
                         aria-label={(en ? 'Toggle ' : '展开或折叠 ') + space.name}
-                        onClick={() => setClosed(map => ({ ...map, [space.id]: !map[space.id] }))}>
-                        {closed[space.id] ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                        onClick={() => setOpenSpaces(map => ({ ...map, [space.id]: !expanded }))}>
+                        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                       </button>
                       <button type="button" title={space.workspace_path} onClick={() => {
-                        setClosed(map => ({ ...map, [space.id]: false }));
+                        setOpenSpaces(map => ({ ...map, [space.id]: true }));
                         projects.selectProject(space.id);
                       }}>
                         {space.id.startsWith('loose-') ? <MessageCircleDashed size={16}/> : <Folder size={16} />}
                           <span>{space.id.startsWith('loose-') ? (en ? 'Chats · ' : '项目外 · ') : ''}{localizeDefaultName(space.name, locale)}</span>
                       </button>
                       <button type="button" data-new-in-project={space.id} title={en ? 'New chat in this project' : '在此项目中新建聊天'}
-                        onClick={() => { setClosed(map => ({ ...map, [space.id]: false })); setSessionFilter(''); projects.newChat(space.id); }}>
-                        <Plus size={14}/><span>{t.sidebar.newChat}</span>
+                        aria-label={en ? 'New chat in this project' : '在此项目中新建聊天'}
+                        onClick={() => { setOpenSpaces(map => ({ ...map, [space.id]: true })); setSessionFilter(''); setLocalFilter(''); projects.newChat(space.id); }}>
+                        <Plus size={14}/>
                       </button>
                     </div>
-                    {(!closed[space.id] || sessionFilter) && items.map((s) => {
+                    {expanded && items.map((s) => {
                   const active = s.id === activeSessionId;
                   const isEditing = editingSessionId === s.id;
                   const displayTitle = localizeDefaultName(s.title, locale);
@@ -621,6 +678,10 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                             value={editingTitle}
                             onChange={(e) => setEditingTitle(e.target.value)}
                             onKeyDown={(e) => {
+                              if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                                e.preventDefault();
+                                return;
+                              }
                               if (e.key === 'Escape') setEditingSessionId(null);
                             }}
                             aria-label={t.sidebar.renameChat}
@@ -669,13 +730,15 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
                                 {(s.pending_approvals ?? 0) > 0 && (
-                                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-[var(--status-warn)] text-[var(--bg-canvas)] tabular-nums">
+                                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-[var(--status-warn)] text-[var(--status-warn-fg)] tabular-nums">
                                     {s.pending_approvals}
                                   </span>
                                 )}
-                                <span className="text-[10px] text-[var(--fg-muted)]">
-                                  {statusLabel(s.status)}
-                                </span>
+                                {(s.status === 'running' || s.status === 'awaiting_approval' || s.status === 'error') && (
+                                  <span className="text-[10px] text-[var(--fg-muted)]">
+                                    {statusLabel(s.status)}
+                                  </span>
+                                )}
                               </div>
                             </div>
                             {projects.previews !== false && cleanPreview && (
@@ -737,7 +800,8 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                   );
                     })}
                   </section>
-                ))}
+                  );
+                })}
             </div>
           )}
         </section>
@@ -746,7 +810,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
         <section className="p-2.5">
           <button
             type="button"
-            onClick={() => setTreeOpen((v) => !v)}
+            onClick={() => setTreeOpenOverride(!treeOpen)}
             className="w-full flex items-center justify-between text-[11px] font-medium text-[var(--fg-muted)] hover:text-[var(--fg-primary)] py-1 px-1 cursor-pointer transition-colors"
           >
             <span className="inline-flex items-center gap-1.5">
@@ -872,7 +936,7 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
                   try { if (await projects.saveInstructions(activeSpace.id, instructions)) setInstructions(null); }
                   finally { setSavingMemory(false); }
                 }}>{en ? 'Save instructions' : '保存项目指令'}</button>
-              <p className="text-xs">{en ? 'On-demand notes' : '按需读取的项目记忆'}</p>
+              <p className="text-xs">{en ? 'Notes' : '项目记忆'}</p>
               <textarea
                 rows={4}
                 value={memoryText}
@@ -895,9 +959,9 @@ export const InboxTreeSidebar: React.FC<InboxTreeSidebarProps> = ({
           )}
         </section>
       </div>
-      <button type="button" className="profile-row" onClick={projects.settings} data-testid="profile-settings">
+      <button type="button" className="profile-row" onClick={projects.settings} data-testid="profile-settings" title={en ? 'Settings' : '设置'}>
         <span>{Array.from(projects.name || (en ? 'L' : '本'))[0]}</span>
-        <span>{projects.name || (en ? 'Local' : '本机')}<small>{en ? 'Settings' : '设置'}</small></span>
+        <span>{projects.name || (en ? 'Local' : '本机')}</span>
         <Settings size={16}/>
       </button>
     </aside>

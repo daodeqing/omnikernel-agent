@@ -31,8 +31,11 @@ textarea[data-testid="message-composer"] {
   --accent-fg: #ffffff;
   --accent-soft: rgba(59, 130, 246, 0.14);
   --status-ok: #3fb950;
+  --status-ok-fg: #0b0d12;
   --status-warn: #d29922;
+  --status-warn-fg: #0b0d12;
   --status-danger: #f85149;
+  --status-danger-fg: #0b0d12;
   --status-info: #a371f7;
 
   /* Syntax highlighting semantic tokens */
@@ -78,8 +81,11 @@ textarea[data-testid="message-composer"] {
   --accent-fg: #ffffff;
   --accent-soft: rgba(29, 78, 216, 0.11);
   --status-ok: #15803d;
+  --status-ok-fg: #ffffff;
   --status-warn: #b45309;
+  --status-warn-fg: #ffffff;
   --status-danger: #b91c1c;
+  --status-danger-fg: #ffffff;
   --status-info: #6d28d9;
 
   /* Light theme syntax tokens */
@@ -124,20 +130,21 @@ textarea[data-testid="message-composer"] {
 }
 [data-theme="light"] .omni-workbench[data-palette="true"] {
   --bg-canvas: var(--custom-background-light, var(--base-light-background));
+  --bg-surface: color-mix(in srgb, var(--fg-primary) 2%, var(--bg-canvas));
   --fg-primary: var(--custom-foreground-light, var(--base-light-foreground));
   --accent: var(--custom-accent-light, var(--base-light-accent));
   --accent-fg: var(--custom-ink-light, var(--base-dark-foreground));
 }
 [data-theme="dark"] .omni-workbench[data-palette="true"] {
   --bg-canvas: var(--custom-background-dark, var(--base-dark-background));
+  --bg-surface: color-mix(in srgb, var(--fg-primary) 3.5%, var(--bg-canvas));
   --fg-primary: var(--custom-foreground-dark, var(--base-dark-foreground));
   --accent: var(--custom-accent-dark, var(--base-dark-accent));
   --accent-fg: var(--custom-ink-dark, var(--base-light-foreground));
 }
 .omni-workbench[data-palette="true"] {
-  --bg-surface: var(--bg-canvas);
   --bg-hover: color-mix(in srgb, var(--fg-primary) 5%, transparent);
-  --bg-elevated: color-mix(in srgb, var(--fg-primary) 6%, var(--bg-canvas));
+  --bg-elevated: color-mix(in srgb, var(--fg-primary) 7%, var(--bg-canvas));
   --accent-soft: color-mix(in srgb, var(--accent) 11%, var(--bg-canvas));
   --accent-hover: color-mix(in srgb, var(--accent) 85%, var(--fg-primary));
   --border-strong: color-mix(in srgb, var(--fg-primary) 21%, var(--bg-canvas));
@@ -147,6 +154,7 @@ textarea[data-testid="message-composer"] {
   --active-tint: color-mix(in srgb, var(--fg-primary) 8%, var(--bg-canvas));
   --button-ink: var(--bg-canvas);
   --switch-thumb: var(--base-light-background);
+  --switch-thumb-checked: var(--accent-fg);
   --switch-track: color-mix(in srgb, var(--fg-primary) 28%, var(--bg-canvas));
   --focus-ring: color-mix(in srgb, var(--accent) 75%, var(--fg-primary));
 }

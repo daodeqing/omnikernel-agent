@@ -11,9 +11,9 @@ export interface ConversationSearchProps {
 
 export function SearchButton({ onOpen }: Pick<ConversationSearchProps, 'onOpen'>) {
   const { locale } = useI18n();
-  const label = locale === 'en' ? 'Find in this branch' : '搜索当前分支';
+  const label = locale === 'en' ? 'Find in branch' : '搜索当前分支';
   return (
-    <button type="button" aria-label={label} title={label + ' · Ctrl/⌘+F'} onClick={onOpen}
+    <button type="button" aria-label={label} title={label} onClick={onOpen}
       className="p-1 rounded text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]">
       <Search size={14} />
     </button>
@@ -25,9 +25,11 @@ export function ConversationSearch({ messages, live, focusSignal, onClose }:
   const { t, locale } = useI18n();
   const en = locale === 'en';
   const input = useRef<HTMLInputElement>(null);
+  const composingRef = useRef(false);
   const [value, setValue] = useState('');
+  const [committedValue, setCommittedValue] = useState('');
   const [index, setIndex] = useState(-1);
-  const query = value.trim().toLowerCase();
+  const query = committedValue.trim().toLowerCase();
   // Keep streaming deltas from rescanning the entire saved branch.
   const saved = useMemo(() => messages.flatMap(({ id, role, content }) => {
     if (role !== 'user' && (role !== 'assistant' || !query)) return [];
@@ -79,20 +81,34 @@ export function ConversationSearch({ messages, live, focusSignal, onClose }:
       <div className="flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 focus-within:border-[var(--accent)]">
         <Search size={14} className="text-[var(--fg-muted)] shrink-0" />
         <input ref={input} value={value} maxLength={256} autoComplete="off" spellCheck={false}
-          aria-label={en ? 'Find in this branch' : '搜索当前分支'}
-          placeholder={en ? 'Find in this branch' : '搜索当前分支的问答'}
-          onChange={(e) => { setValue(e.target.value); setIndex(e.target.value.trim() ? 0 : -1); }}
+          aria-label={en ? 'Find in branch' : '搜索当前分支'}
+          placeholder={en ? 'Search' : '搜索消息'}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false;
+            const next = e.currentTarget.value;
+            setCommittedValue(next);
+            setIndex(next.trim() ? 0 : -1);
+          }}
+          onChange={(e) => {
+            const next = e.target.value;
+            setValue(next);
+            if (!composingRef.current) {
+              setCommittedValue(next);
+              setIndex(next.trim() ? 0 : -1);
+            }
+          }}
           className="w-0 min-w-0 flex-1 px-1 py-0.5 bg-transparent outline-none" />
-        <span aria-live="polite" className="tabular-nums text-[var(--fg-muted)]">{current >= 0 ? `${current + 1}/${results.length}` : results.length}</span>
+        {results.length > 0 && (
+          <span aria-live="polite" className="tabular-nums text-[var(--fg-muted)]">
+            {current >= 0 ? `${current + 1}/${results.length}` : results.length}
+          </span>
+        )}
         <button type="button" disabled={!results.length} onClick={() => move(-1)} aria-label={en ? 'Previous' : '上一条'} className="p-1 hover:bg-[var(--bg-hover)] rounded"><ChevronUp size={14} /></button>
         <button type="button" disabled={!results.length} onClick={() => move(1)} aria-label={en ? 'Next' : '下一条'} className="p-1 hover:bg-[var(--bg-hover)] rounded"><ChevronDown size={14} /></button>
         <button type="button" aria-label={t.common.close} onClick={onClose} className="p-1 hover:bg-[var(--bg-hover)] rounded"><X size={14} /></button>
       </div>
-      <div className="flex items-center justify-between gap-2 my-1.5 text-[11px] text-[var(--fg-muted)]">
-        <span>{query ? (en ? 'Matching messages' : '匹配消息') : (en ? 'Your questions' : '历史提问')}</span>
-        <span>↑ ↓ · Enter · Esc</span>
-      </div>
-      {!results.length && <p className="py-1 text-[var(--fg-muted)]">{query ? (en ? 'No matches' : '没有匹配的消息') : (en ? 'No questions yet' : '还没有提问')}</p>}
+      {!results.length && <p className="py-1 mt-1 text-[var(--fg-muted)]">{query ? (en ? 'No matches' : '无匹配') : (en ? 'No questions' : '暂无提问')}</p>}
       <div className="max-h-[20vh] overflow-y-auto">
         {results.map(({ id, role, content, offset }, i) => (
           <button type="button" key={id} data-testid="branch-result" ref={i === current ? selected : undefined} aria-current={i === current}

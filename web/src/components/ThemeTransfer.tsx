@@ -33,10 +33,10 @@ export function ThemeTransfer({ value, onChange, valid }: {
     const json = JSON.stringify({ format, settings }, null, 2);
     try {
       await navigator.clipboard.writeText(json);
-      setInfo(l('已复制浅色和深色主题。仅包含配色、对比度、侧栏透明度和字体。','Copied both themes. Includes colors, contrast, sidebar translucency and fonts only.'));
+      setInfo(l('已复制主题','Theme copied'));
     } catch {
       start('copy', json);
-      setInfo(l('无法写入剪贴板，请手动复制。','Clipboard unavailable. Copy the text manually.'));
+      setInfo(l('请手动复制','Copy manually'));
     }
   };
   const apply = () => {
@@ -48,7 +48,7 @@ export function ThemeTransfer({ value, onChange, valid }: {
       const next = parseDesktop(input.settings, value);
       if (!valid(next)) throw new Error();
       onChange(next);
-      start(); setInfo(l('已加载到预览。保存设置后生效。','Preview loaded. Save settings to apply.'));
+      start(); setInfo(l('已预览，保存后生效','Preview loaded; save to apply'));
     } catch { setError(true); }
   };
   return <>
@@ -57,17 +57,17 @@ export function ThemeTransfer({ value, onChange, valid }: {
     <button className="desk-button" type="button" aria-label={copy} title={copy} data-testid="theme-copy"
       disabled={!valid(value)} onClick={() => void emit()}><Copy size={16}/></button>
     {mode && <div className="theme-transfer">
-      <small>{l('仅支持本应用通过“复制主题”生成的 JSON。','Paste the JSON from Copy theme in OmniKernel.')}</small>
       <textarea data-testid="theme-json" rows={5} spellCheck={false} aria-label={l('主题 JSON','Theme JSON')}
+        placeholder={l('粘贴主题 JSON','Paste theme JSON')}
         maxLength={16384} readOnly={mode === 'copy'} value={text} autoComplete="off"
         onChange={e => { setText(e.target.value); setError(false); }} onFocus={e => { if (mode === 'copy') e.target.select(); }}/>
       <div className="flex flex-wrap gap-2">
         {mode === 'edit' && <button className="desk-button" type="button" data-testid="theme-apply" disabled={!text.trim()}
-          onClick={apply}>{l('加载到预览','Load preview')}</button>}
+          onClick={apply}>{l('加载预览','Load preview')}</button>}
         <button type="button" className="desk-button" onClick={() => start()}>{l('关闭','Close')}</button>
       </div>
     </div>}
     {info && <small role="status">{info}</small>}
-    {error && <small role="alert">{l('无法导入。请检查主题格式、字号和文字对比度。','Check the theme format, font sizes and text contrast.')}</small>}
+    {error && <small role="alert">{l('无法导入，请检查格式或对比度','Cannot import; check format or contrast')}</small>}
   </>;
 }

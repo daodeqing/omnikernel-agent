@@ -60,7 +60,7 @@ export function desktopNotice(event: StreamEvent, prefs: DesktopPreferences, loc
   }
   if (prefs.notifyQuestion && event.type === 'grill.updated') {
     const grill = event.payload.grill as { activeQuestionIds?: unknown[]; status?: string } | undefined;
-    if (grill?.status === 'waiting_input' && grill.activeQuestionIds?.length) return en ? 'Your input is needed' : '有问题等待你回答';
+    if (grill?.status === 'waiting_input' && grill.activeQuestionIds?.length) return en ? 'Input needed' : '等待回答';
   }
   if (!prefs.notifyCompletion || (prefs.completionWhen === 'unfocused' && !document.hidden && document.hasFocus())) return;
   if (event.type === 'run.error') return en ? 'Task failed' : '任务出错';

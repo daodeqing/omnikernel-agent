@@ -103,7 +103,7 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
                 : 'bg-[var(--bg-elevated)] text-[var(--fg-muted)]'
             }`}
           >
-            {enabled ? (isEn ? 'Enabled' : '已开启') : isEn ? 'Disabled by Default' : '默认关闭'}
+            {enabled ? (isEn ? 'Enabled' : '已开启') : isEn ? 'Off' : '未开启'}
           </span>
         </div>
         <button
@@ -117,11 +117,11 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
       </div>
 
       {!enabled && (
-        <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
-          <p className="m-0 text-[var(--fg-muted)] leading-relaxed">
+        <div className="space-y-2 py-1">
+          <p className="m-0 text-[11px] text-[var(--fg-muted)]">
             {isEn
-              ? 'Enable to check availability. You choose a window before reading its controls. Each change requires approval.'
-              : '开启后先检查系统是否支持。你选好窗口后才会读取控件，每次改动都需要确认。'}
+              ? 'Reads selected window only; edits require approval.'
+              : '仅读取所选窗口控件，改动需确认。'}
           </p>
           {onEnableGene && (
             <button
@@ -136,7 +136,7 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
       )}
 
       {enabled && caps && (
-        <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
+        <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <span className="omni-mono px-1.5 py-0.5 rounded bg-[var(--bg-elevated)]">
               {caps.platform === 'win32' ? 'Windows' : caps.platform === 'darwin' ? 'macOS' : caps.platform}
@@ -144,12 +144,14 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
             <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--fg-muted)]">
               {caps.effectiveMode === 'selected_window' ? (isEn ? 'Selected window' : '仅所选窗口') : (isEn ? 'Unavailable' : '暂不可用')}
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--status-ok)_12%,transparent)] text-[var(--status-ok)]">
-              {isEn ? 'No coordinate clicks' : '禁止按坐标点击'}
-            </span>
           </div>
-          <p className="m-0 text-[11px] text-[var(--fg-muted)]">{isEn ? caps.reason :
-            caps.effectiveMode === 'selected_window' ? '读取窗口控件，不截屏，不发送全局按键。' : '当前无法读取窗口。请使用包含电脑控制组件的 Windows 桌面版，确保已解锁桌面。'}</p>
+          {caps.effectiveMode !== 'selected_window' && (
+            <p className="m-0 text-[11px] text-[var(--fg-muted)]">
+              {isEn
+                ? caps.reason
+                : '当前无法读取窗口，请使用 Windows 桌面版并保持桌面已解锁。'}
+            </p>
+          )}
 
           {caps.effectiveMode === 'selected_window' && (
             <WindowControl key={activePilot?.pilotSessionId ?? 'select'} sessionId={sessionId}
@@ -160,7 +162,7 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
       )}
 
       {activePilot && (
-        <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-2">
+        <div className="p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-medium omni-mono">{activePilot.lockedWindowTitle}</span>
@@ -169,7 +171,7 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
               </span>
               {activePilot.isIsolatedVirtualDesktop && (
                 <span className="px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[var(--status-info)] text-[10.5px]">
-                  {isEn ? 'Controlling Isolated Virtual Desktop' : '正在控制隔离虚拟桌面'}
+                  {isEn ? 'Isolated Virtual Desktop' : '隔离虚拟桌面'}
                 </span>
               )}
             </div>
@@ -180,7 +182,7 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--status-danger)_14%,transparent)] text-[var(--status-danger)] border border-[var(--status-danger)]/40 cursor-pointer"
               >
                 <AlertOctagon className="w-3 h-3" strokeWidth={1.5} />
-                <span>{isEn ? 'Emergency Stop (Esc×2)' : '急停 (双击 Esc)'}</span>
+                <span>{isEn ? 'Emergency Stop' : '急停'}</span>
               </button>
               <button
                 type="button"
@@ -193,31 +195,42 @@ export const LivePilotPanel: React.FC<LivePilotPanelProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2 text-[11px] text-[var(--fg-muted)]">
-            <span className="inline-flex items-center gap-1">
-              <Hand className="w-3 h-3" strokeWidth={1.5} />
-              {isEn ? `Takeovers: ${activePilot.takeoverCount}` : `让权次数: ${activePilot.takeoverCount}`}
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <ShieldAlert className="w-3 h-3" strokeWidth={1.5} />
-              {isEn
-                ? `High-Risk Executed: ${activePilot.highRiskExecutedCount}/${activePilot.highRiskAttemptCount}`
-                : `高危执行: ${activePilot.highRiskExecutedCount}/${activePilot.highRiskAttemptCount}`}
-            </span>
-          </div>
+          {(activePilot.takeoverCount > 0 || activePilot.highRiskAttemptCount > 0) && (
+            <div className="flex flex-wrap gap-2 text-[11px] text-[var(--fg-muted)]">
+              {activePilot.takeoverCount > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <Hand className="w-3 h-3" strokeWidth={1.5} />
+                  {isEn ? `Takeovers: ${activePilot.takeoverCount}` : `让权: ${activePilot.takeoverCount}`}
+                </span>
+              )}
+              {activePilot.highRiskAttemptCount > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <ShieldAlert className="w-3 h-3" strokeWidth={1.5} />
+                  {isEn
+                    ? `High-Risk: ${activePilot.highRiskExecutedCount}/${activePilot.highRiskAttemptCount}`
+                    : `高危执行: ${activePilot.highRiskExecutedCount}/${activePilot.highRiskAttemptCount}`}
+                </span>
+              )}
+            </div>
+          )}
 
           {audit.length > 0 && (
-            <div className="pt-1 border-t border-[var(--border-subtle)] space-y-1 max-h-36 overflow-y-auto">
-              {audit.slice(0, 8).map((row) => (
-                <div
-                  key={row.audit_id}
-                  className="text-[10.5px] omni-mono flex items-center justify-between gap-2 text-[var(--fg-muted)]"
-                >
-                  <span className="truncate">{row.action_raw}</span>
-                  <span className="shrink-0">{row.status}</span>
-                </div>
-              ))}
-            </div>
+            <details className="pt-1 border-t border-[var(--border-subtle)] text-[10.5px]">
+              <summary className="cursor-pointer text-[var(--fg-muted)] select-none">
+                {isEn ? `Audit (${audit.length})` : `审计记录 (${audit.length})`}
+              </summary>
+              <div className="mt-1.5 space-y-1 max-h-36 overflow-y-auto">
+                {audit.slice(0, 8).map((row) => (
+                  <div
+                    key={row.audit_id}
+                    className="omni-mono flex items-center justify-between gap-2 text-[var(--fg-muted)]"
+                  >
+                    <span className="truncate">{row.action_raw}</span>
+                    <span className="shrink-0">{row.status}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
         </div>
       )}

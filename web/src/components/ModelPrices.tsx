@@ -37,15 +37,13 @@ export function ModelPrices({ rows, selectedModel, models, onChange, expanded }:
   const update = (i: number, key: keyof PriceDraft, value: string) =>
     onChange(rows.map((row, j) => j === i ? { ...row, [key]: value } : row));
   return (
-    <details open={expanded || undefined} data-testid="pricing-editor"
-      className="min-w-0 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] rounded-[var(--radius-md)] p-3 text-xs">
+    <details open={expanded || undefined} data-testid="pricing-editor" className="min-w-0 text-xs">
       <summary className="cursor-pointer font-medium">
-        {txt('自定义模型价格', 'Custom model prices')} · {rows.length}
+        {txt('自定义模型价格', 'Custom model prices')}{rows.length > 0 ? ` · ${rows.length}` : ''}
       </summary>
       <div className="mt-3 space-y-3">
         <p className="leading-relaxed text-[11px] text-[var(--fg-muted)]">
-          {txt('每百万 Token 的美元价格。同名模型跨网关共用。缓存价留空时按输入价，填 0 表示免费。移除后恢复内置估价，严格模式会拦截未知价格。',
-            'USD per million tokens. Exact model IDs apply across gateways. Blank cache uses input price. Zero means free. Remove to restore built-in estimates. Strict mode blocks unknown prices.')}
+          {txt('美元 / 百万 Token（0 = 免费，缓存留空同输入价）', 'USD / 1M tokens (0 = free)')}
         </p>
         {selectedModel && <p className="break-all" data-testid="price-source">
           {selectedModel} · {overrides ? txt('采用自定义价格', 'Custom price') : rate

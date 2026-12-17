@@ -55,16 +55,13 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
                   {item.tool_name}
                 </span>
               </div>
-              <span className="text-[11px] text-[var(--fg-muted)]">
-                {locale === 'en' ? 'Paused for confirmation' : '已暂停等待确认'}
-              </span>
             </div>
 
             {item.risk_reason && (
               <p className="text-[var(--fg-primary)] leading-relaxed">{item.risk_reason}</p>
             )}
 
-            <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] p-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] omni-mono text-[11px] text-[var(--fg-muted)] overflow-auto max-h-[12vh] m-0">
+            <pre className="whitespace-pre-wrap [overflow-wrap:anywhere] p-2.5 rounded-[var(--radius-sm)] bg-[var(--bg-canvas)] omni-mono text-[11px] text-[var(--fg-muted)] overflow-auto max-h-[12vh] m-0">
               {prettyArgs}
             </pre>
 
@@ -89,7 +86,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({ approvals, onDec
                 type="button"
                 disabled={busy}
                 onClick={() => void handleDecision(item.id, 'approved')}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-ok)] bg-[var(--status-ok)] text-[var(--bg-canvas)] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--status-ok)] bg-[var(--status-ok)] text-[var(--status-ok-fg)] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
                 <span>{t.auth.approvalApprove}</span>

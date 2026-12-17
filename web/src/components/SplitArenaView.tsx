@@ -46,6 +46,10 @@ function getGridClass(count: number): string {
   return 'grid-cols-1 min-[760px]:grid-cols-2 min-[1280px]:grid-cols-4';
 }
 
+function isImeComposing(e: React.KeyboardEvent): boolean {
+  return Boolean(e.nativeEvent.isComposing) || e.keyCode === 229;
+}
+
 export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
   availableModels,
   defaultJudgeModelId,
@@ -153,10 +157,7 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Columns2 className="w-4 h-4 text-[var(--accent)]" strokeWidth={1.5} />
-            <div>
-              <h2 className="text-sm font-semibold">{t.arena.title}</h2>
-              <p className="text-[11px] text-[var(--fg-muted)]">{t.arena.subtitle}</p>
-            </div>
+            <h2 className="text-sm font-semibold">{t.arena.title}</h2>
           </div>
 
           <div className="flex items-center gap-2">
@@ -192,7 +193,8 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
         {/* Model Selector Chips */}
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-[var(--fg-muted)] tabular-nums">
-            {t.arena.pickModelsHint} ({selectedModels.length}/4)
+            {t.arena.pickModelsHint}
+            {selectedModels.length > 0 ? ` (${selectedModels.length}/4)` : ''}
           </span>
           {allPool.map((m) => {
             const active = selectedModels.includes(m);
@@ -216,12 +218,12 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
             value={customModel}
             onChange={(e) => setCustomModel(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !isImeComposing(e)) {
                 e.preventDefault();
                 addCustomModel();
               }
             }}
-            placeholder={locale === 'en' ? '+ Add model ID' : '+ 自定义模型ID'}
+            placeholder={locale === 'en' ? 'Model ID' : '模型 ID'}
             className="w-36 px-2.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono focus:outline-none focus:border-[var(--accent)]"
           />
         </div>
@@ -249,7 +251,7 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
               type="button"
               disabled={running || judging || !prompt.trim() || selectedModels.length < 2}
               onClick={() => void executeArena(useJudge)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--bg-canvas)] hover:opacity-95 disabled:opacity-40 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[var(--radius-sm)] text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-95 disabled:bg-[var(--bg-elevated)] disabled:text-[var(--fg-muted)] disabled:border disabled:border-[var(--border-subtle)] disabled:opacity-100 cursor-pointer"
             >
               {running ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
@@ -362,10 +364,14 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
             </div>
           )
         ) : !result ? (
-          <div className="h-full flex flex-col items-center justify-center text-center text-xs text-[var(--fg-muted)] py-12 space-y-2.5">
-            <Columns2 className="w-8 h-8 text-[var(--accent)] opacity-70" strokeWidth={1.5} />
+          <div className="h-full flex flex-col items-center justify-center text-center text-xs text-[var(--fg-muted)] py-12 space-y-2">
+            <Columns2 className="w-7 h-7 text-[var(--accent)] opacity-65" strokeWidth={1.5} />
             <p>
-              {availableModels.length < 2 ? t.arena.waitingNotice : t.arena.subtitle}
+              {availableModels.length < 2
+                ? t.arena.waitingNotice
+                : locale === 'en'
+                  ? 'No results'
+                  : '暂无对比结果'}
             </p>
           </div>
         ) : (
@@ -437,15 +443,30 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <Scale className="w-4 h-4 text-[var(--status-info)]" strokeWidth={1.5} />
                   <span className="font-semibold">
-                    {locale === 'en' ? 'Automated Scoring' : '自动裁判评判'}
+                    {locale === 'en' ? 'Judge' : '裁判评分'}
                   </span>
-                  <input
-                    type="text"
-                    value={judgeModelId}
-                    onChange={(e) => setJudgeModelId(e.target.value)}
-                    placeholder={t.settings.modelInputPlaceholder}
-                    className="w-44 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono focus:outline-none focus:border-[var(--accent)]"
-                  />
+                  {useJudge || result.judgeReport ? (
+                    <input
+                      type="text"
+                      value={judgeModelId}
+                      onChange={(e) => setJudgeModelId(e.target.value)}
+                      placeholder={t.settings.modelInputPlaceholder}
+                      className="w-44 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono focus:outline-none focus:border-[var(--accent)]"
+                    />
+                  ) : (
+                    <details className="text-[11px] text-[var(--fg-muted)]">
+                      <summary className="cursor-pointer select-none">
+                        {locale === 'en' ? 'Judge model' : '指定裁判'}
+                      </summary>
+                      <input
+                        type="text"
+                        value={judgeModelId}
+                        onChange={(e) => setJudgeModelId(e.target.value)}
+                        placeholder={t.settings.modelInputPlaceholder}
+                        className="mt-1.5 w-44 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] omni-mono text-[var(--fg-primary)] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </details>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   {result.blind && !revealed && (
@@ -454,7 +475,7 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                       onClick={() => setRevealed(true)}
                       className="px-2.5 py-1 rounded-[var(--radius-sm)] text-xs border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--fg-primary)] hover:border-[var(--accent)] cursor-pointer"
                     >
-                      {locale === 'en' ? 'Reveal Models' : '揭晓模型名称'}
+                      {locale === 'en' ? 'Reveal Models' : '揭晓模型'}
                     </button>
                   )}
                   <button
@@ -468,8 +489,8 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                       {judging
                         ? t.common.running
                         : locale === 'en'
-                          ? 'Score Responses'
-                          : '生成评分对比'}
+                          ? 'Score'
+                          : '生成评分'}
                     </span>
                   </button>
                 </div>
@@ -483,7 +504,7 @@ export const SplitArenaView: React.FC<SplitArenaViewProps> = ({
                     </strong>{' '}
                     {result.judgeReport.summary}
                   </p>
-                  <div className="overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--border-subtle)]">
+                  <div className="overflow-x-auto border-t border-[var(--border-subtle)]">
                     <table className="w-full text-xs border-collapse tabular-nums">
                       <thead>
                         <tr className="bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-left">

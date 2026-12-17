@@ -30,15 +30,16 @@ export function SessionControls({ model, models, defaultModel, onModel, reasonin
   const actual = override && levels.includes(override) ? override : override ? 'default' : inherited;
   const visible = levels.filter(level => shown.includes(level) || level === actual);
   const chosen = override === 'default' || (override && levels.includes(override)) ? override : '';
-  const contextText = context && (en ? 'Estimated messages vs compaction threshold' : '当前分支文字估算量 / 自动压缩阈值') +
+  const contextPct = context && context.limit > 0 ? Math.round((context.used / context.limit) * 100) : 0;
+  const contextText = context && (en ? 'Context' : '上下文') +
     ' · ' + context.used.toLocaleString() + ' / ' + context.limit.toLocaleString() + ' tokens';
   return <div className="session-controls">
     {reasoning.tier && <span className="context-meter" data-testid="requested-speed"
-      title={en ? 'Requested speed, subject to provider support' : '请求速度，以服务商实际支持为准'}>
+      title={en ? 'Inference speed' : '推理速度'}>
       {reasoning.tier === 'fast' ? (en ? 'Fast' : '快速') : (en ? 'Standard' : '标准')}</span>}
-    {context && <span data-testid="context-usage" title={contextText} aria-label={contextText} className="context-meter">
+    {context && contextPct > 0 && <span data-testid="context-usage" title={contextText} aria-label={contextText} className="context-meter">
       <meter aria-label={contextText} min="0" max={context.limit} value={context.used} />
-      {Math.round(context.used / context.limit * 100)}%
+      {contextPct}%
     </span>}
     {models.length || defaultModel ? <select value={model} data-testid="session-model" onChange={e => onModel(e.target.value)}
       disabled={busy} aria-label={t.composer.modelSelectLabel} title={model || defaultModel} className="omni-model-choice">
@@ -49,7 +50,7 @@ export function SessionControls({ model, models, defaultModel, onModel, reasonin
     </button>}
     {levels.length > 0 && <select value={chosen} data-testid="session-effort" disabled={busy}
       aria-label={en ? 'Reasoning effort' : '推理强度'}
-      title={(en ? 'Reasoning effort for this chat · ' : '当前聊天的推理强度 · ') + (override ? effortLabel(actual, en) : followLabel)}
+      title={(en ? 'Effort · ' : '推理强度 · ') + (override ? effortLabel(actual, en) : followLabel)}
       onChange={e => reasoning.onChange(e.target.value ? e.target.value as ReasoningEffort : null)}>
       <option value="">{reasoning.persistent ? followLabel : (en ? 'Follow · ' : '跟随 · ') + followLabel}</option>
       <option value="default">{effortLabel('default', en)}</option>

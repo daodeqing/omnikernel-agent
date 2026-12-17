@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { shortPath } from './SettingRow';
 
 type Sources = Awaited<ReturnType<typeof api.skillDirectories>>;
 type Scope = 'project' | 'user';
@@ -18,6 +19,7 @@ export function SkillDirectories({ sessionId, spaceId, onRefresh }: {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const [revision, setRevision] = useState(0);
+  const composingRef = useRef(false);
   useEffect(() => {
     if (!open) return;
     let alive = true;
@@ -45,16 +47,16 @@ export function SkillDirectories({ sessionId, spaceId, onRefresh }: {
   const badge = (kind: Scope) => kind === 'project' ? (en ? 'Project' : '当前项目') : (en ? 'All projects' : '所有项目');
   const control = 'px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] hover:border-[var(--accent)] disabled:opacity-50';
   return (
-    <details className="min-w-0 p-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] [overflow-wrap:anywhere]"
+    <details className="min-w-0 pt-2 border-t border-[var(--border-subtle)] [overflow-wrap:anywhere]"
       onToggle={e => setOpen(e.currentTarget.open)} data-testid="skill-directories">
       <summary className="cursor-pointer font-medium">{en ? 'Skill folders' : '管理技能目录'}</summary>
       <fieldset disabled={busy} className="mt-2 space-y-2 min-w-0 text-[11px]">
         <p className="text-[var(--fg-muted)]">{en
-          ? 'Select a folder containing skill subfolders. Review each skill first. Removing a folder leaves files untouched.'
-          : '选择存放各技能子目录的文件夹。每个技能需单独审核，移除目录会保留原文件。'}</p>
+          ? 'Removing a folder leaves local files untouched.'
+          : '移除目录仅移除记录，不删本地文件。'}</p>
         {list.roots.map(root => (
           <div className="flex flex-wrap items-center gap-1" key={root.id} data-testid="skill-source">
-            <span className="flex-1 min-w-0">{badge(root.scope)} · {root.path}
+            <span className="flex-1 min-w-0" title={root.path}>{badge(root.scope)} · {shortPath(root.path)}
               {!root.exists && <span className="text-[var(--status-warn)]"> · {en ? 'Not found' : '路径不存在'}</span>}
               {!root.enabled && <span> · {en ? 'Disabled' : '已禁用'}</span>}
             </span>
@@ -71,7 +73,15 @@ export function SkillDirectories({ sessionId, spaceId, onRefresh }: {
         </div>
         <input className="w-full min-w-0 bg-[var(--bg-canvas)] rounded-[var(--radius-sm)] p-1.5 border border-[var(--border-subtle)]"
           value={folder} onChange={e => setFolder(e.target.value)} data-testid="skill-folder" autoComplete="off" spellCheck={false}
-          placeholder={en ? 'Absolute path to a skills folder' : '技能父目录的完整路径'} aria-label={en ? 'Folder' : '目录路径'} />
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => { composingRef.current = false; }}
+          onKeyDown={e => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            if (e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current) return;
+            if (folder.trim() && !busy) void add(folder, scope);
+          }}
+          placeholder={en ? 'Folder path' : '输入目录路径'} aria-label={en ? 'Folder' : '目录路径'} />
         <div className="flex flex-wrap items-center gap-1.5">
           <select className={control + ' bg-[var(--bg-surface)]'} value={scope} aria-label={en ? 'Scope' : '生效范围'}
             onChange={e => setScope(e.target.value as Scope)}>

@@ -1032,11 +1032,11 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
             : command === 'effort' ? 'conversation' : 'providers';
           callbacksRef.current.onOpenSettings(tab);
         } else if (command !== 'effort') {
-          setCommandNotice(en ? 'Use /' + command + ' without arguments.' : '请直接输入 /' + command + '，无需参数。');
+          setCommandNotice(en ? '/' + command + ' takes no args' : '/' + command + ' 无需参数');
           return;
       } else if (isEffort(level)) {
         if (level !== 'default' && !chatEfforts(callbacksRef.current.settings, activeSession?.model_id).includes(level)) {
-            setCommandNotice(en ? 'Select a compatible reasoning model first.' : '当前模型不支持此设置，请先选择兼容的推理模型。');
+            setCommandNotice(en ? 'Unsupported by model' : '当前模型不支持');
             return;
           }
           if (savingEffort.current) return;
@@ -1046,7 +1046,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
           callbacksRef.current.onSetSessions((prev) => prev.map((s) => s.id === saved.id ? { ...s, reasoning_effort: saved.reasoning_effort } : s));
             if (activeSessionRef.current !== activeSessionId) return;
             const label = { default: '模型默认', none: '关闭推理', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' }[level];
-            setCommandNotice(en ? 'Reasoning effort for compatible models · ' + level : '兼容模型的推理强度已设为' + label);
+            setCommandNotice(en ? 'Effort: ' + level : '推理强度已设为' + label);
           } catch (err) {
             if (activeSessionRef.current === activeSessionId) setCommandNotice(err instanceof Error ? err.message : String(err));
             return;
@@ -1054,7 +1054,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
             savingEffort.current = false;
           }
         } else {
-          setCommandNotice(en ? 'Use /effort none, minimal, low, medium, high, xhigh, max or default.' : '可用参数为 /effort none、minimal、low、medium、high、xhigh、max 或 default。');
+          setCommandNotice(en ? 'Invalid /effort level' : '/effort 参数无效');
           return;
         }
         if (!explicitText && latestText.current === composerText) {
@@ -1069,7 +1069,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         const question = rawContent.slice(4).trim();
         const en = localeRef.current === 'en';
         if (!question || question.length > 4000) {
-          setSideQuestion({ sessionId: activeSessionId, question: '', error: en ? 'Enter a question of 1–4000 characters.' : '请在 /btw 后输入 1–4000 字的问题。' });
+          setSideQuestion({ sessionId: activeSessionId, question: '', error: en ? 'Enter 1–4000 chars' : '请输入问题（1–4000 字）' });
           return;
         }
         const controller = new AbortController();
@@ -1093,7 +1093,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
       }
       const isSkill = /^\/skill:/i.test(rawContent);
       if (isSkill && isRunning) {
-        setSkillError(localeRef.current === 'en' ? 'Wait for this turn to finish before invoking a skill.' : '请在本轮结束后调用技能，输入已保留。');
+        setSkillError(localeRef.current === 'en' ? 'Wait for turn to finish' : '请在本轮结束后调用技能');
         return;
       }
       const outgoingAttachments = !explicitText ? [...composerAttachments] : [];
@@ -1250,7 +1250,7 @@ export function useSessionStream(opts: UseSessionStreamOptions) {
         if (isSkill && !explicitText) {
           if (activeSessionRef.current === activeSessionId && latestText.current === composerText) {
             const detail = err instanceof Error ? err.message : String(err);
-            setSkillError(localeRef.current === 'en' ? detail : '技能未加载，已保留输入。' + detail);
+            setSkillError(localeRef.current === 'en' ? detail : '技能加载失败：' + detail);
             void refreshWave3Data(activeSessionId, activeSpaceId);
           }
           return;
