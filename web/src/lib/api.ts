@@ -352,6 +352,16 @@ export const api = {
   searchChats(query: string) {
     return requestJson<{ ids: string[] }>('/api/desktop/search', { method: 'POST', body: JSON.stringify({ query }) });
   },
+  previewArchive(activeId: string) {
+    return requestJson<{ candidates: { id: string; updatedAt: number; spaceId: string; project: string; title: string }[];
+      skipped: number }>('/api/desktop/archive-batch', { method: 'POST', body: JSON.stringify({ activeId, action: 'preview' }) });
+  },
+  changeArchive(activeId: string, items: { id: string; updatedAt: number }[], undoAt?: number) {
+    return requestJson<{ changed: { id: string; updatedAt: number }[]; archivedAt: number }>('/api/desktop/archive-batch', {
+      method: 'POST', body: JSON.stringify({ action: undoAt === undefined ? 'archive' : 'undo', activeId,
+        confirmed: true, items: items.map(({ id, updatedAt }) => ({ id, updatedAt })), archivedAt: undoAt }),
+    });
+  },
   autoArchive(activeId: string) {
     return requestJson<{ archived: number }>('/api/desktop/auto-archive', { method: 'POST', body: JSON.stringify({ activeId }) });
   },

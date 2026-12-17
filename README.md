@@ -59,7 +59,11 @@ All optional capability packs keep **0 cold-start Schema Tokens** (lazy `ToolSea
 | **Wave 10** | Selected-window control, isolated browser actions, skill folders, a local Responses preset, temporary chats, key bindings and system themes | [Desktop settings, selection and verification](./docs/WAVE10_DESKTOP_AUDIT.md) |
 | **Wave 11** | Projects, standalone chats, per-chat models and reasoning, archive, grouped settings, reading and device preferences | [Desktop scope, protocol support and verification](./docs/WAVE11_DESKTOP_AUDIT.md) |
 
-### Desktop 0.3.4
+### Desktop 0.3.5
+
+- In **Data controls**, preview eligible chats, filter by project and confirm a selection. Undo the last batch on the same page or restore individual chats from **Archived chats**. Active, pinned and busy chats stay in place.
+- In **General**, choose automatic language detection or require Ctrl/⌘+Enter only for multiline messages. Press Ctrl+U in the main composer to choose files. Reassign this shortcut in **Keyboard shortcuts**.
+- In **Appearance**, copy a theme or paste an OmniKernel theme JSON into the preview. Save to apply it. Appearance and notification reset preserves your other preferences.
 
 - If you send while saving a model, reasoning level or permission, the composer waits for confirmation. Press Escape or choose **Cancel send** to keep the draft. Changing the draft or switching chats cancels the pending send. If saving fails or takes more than ten seconds, check the selection and send again.
 - Under **Settings → Appearance**, enable **Separate light and dark modes** to edit each mode's colors, interface typeface, weight, text and code fonts, and sizes. Turning it off restores the shared fonts and keeps both sets for later. Omarchy keeps the shared fonts.
@@ -103,6 +107,7 @@ node scripts/verify-wave8.mjs
 node scripts/verify-wave9.mjs
 node scripts/verify-wave10.mjs
 node scripts/verify-wave11.mjs
+node scripts/verify-wave12.mjs
 # Windows only, with an interactive desktop
 node scripts/verify-desktop-window.mjs
 npm run verify:ui

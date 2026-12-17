@@ -293,9 +293,10 @@ export function useBootstrap(onSetThemeMode?: (mode: AppSettings['themeMode']) =
   );
 
   const persistLocaleSetting = useCallback((nextLocale: AppLocale) => {
-    setSettings((prev) => ({ ...prev, locale: nextLocale }));
+    setSettings((prev) => ({ ...prev, locale: nextLocale,
+      desktop: prev.desktop ? { ...prev.desktop, followLanguage: false } : undefined }));
     if (typeof window !== 'undefined' && api) {
-      void api.saveSettings({ locale: nextLocale }).catch(() => {});
+      void api.saveSettings({ locale: nextLocale, desktop: { followLanguage: false } }).catch(() => {});
     }
   }, []);
 

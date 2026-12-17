@@ -9,6 +9,7 @@ import type {
   UiMode,
 } from '../../src/types';
 import { api, setAuthToken, type MobilePairingInfo } from './lib/api';
+import { legacySendKey, needsModifier, systemLanguage, watchLanguage } from './lib/input-preferences';
 import { defaultBindings } from '../../src/desktop-shortcuts';
 import { desktopPreferences } from '../../src/desktop-preferences';
 import { BroadcastView } from './components/BroadcastView';
@@ -125,10 +126,8 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
   const [visualRailOpen, setVisualRailOpen] = useState(true);
   const [tokenInput, setTokenInput] = useState('');
   const [strictHonesty, setStrictHonesty] = useState(false);
-  const [modifiedEnter, setModifiedEnter] = useState(() => {
-    try { return localStorage.getItem('omnikernel.sendKey') === 'modified-enter'; }
-    catch { return false; }
-  });
+  const [legacyKey] = useState(legacySendKey);
+  const sendKey = desktop.sendKey ?? legacyKey;
   const [findSignal, setFindSignal] = useState(0);
   const openFind = useCallback(() => {
     setArenaOpen(false);
@@ -739,7 +738,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
     commandNotice: stream.commandNotice,
     voiceInputEnabled: Boolean(boot.genes.find((g) => g.id === 'voice_input')?.enabled),
     waitingForRetry: Boolean(pendingRetryId),
-    modifiedEnter,
+    modifiedEnter: needsModifier(sendKey, stream.composerText),
     busySendMode: boot.settings.conversation?.busySendMode,
     sideQuestionContext: boot.settings.conversation?.sideQuestionContext,
     blockKeyPaste: desktop.blockKeyPaste,
@@ -801,7 +800,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       <BroadcastView key={boot.activeSessionId} sessionId={boot.activeSessionId} model={boot.activeSession?.model_id ?? undefined}
         messages={stream.ancestryChain} running={stream.isRunning}
         approval={sessionApprovals.some(a => a.status === 'pending')}
-        failure={boot.activeSession?.status === 'error'} fontSize={desktop.chatFontSize} modifiedEnter={modifiedEnter}
+        failure={boot.activeSession?.status === 'error'} fontSize={desktop.chatFontSize} sendKey={sendKey}
         onRefresh={boot.refreshBootstrap} onExit={async () => {
           const merged = await api.saveSettings({ desktop: { broadcast: false } });
           if (merged.desktop?.broadcast !== false) throw new Error();
@@ -1027,7 +1026,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
       data-motion={desktop.motion} data-pointer={desktop.pointerCursor} data-glass={desktop.translucentSidebar}
       data-markers={desktop.diffMarkers} data-palette={boot.settings.themeMode !== 'omarchy'}
       data-adjust-contrast={desktop.contrast !== 45} style={workspaceStyles(desktop)}>
-      {temporary ? <TemporaryChat accessNotice={windowAccess} settings={boot.settings} modifiedEnter={modifiedEnter}
+      {temporary ? <TemporaryChat accessNotice={windowAccess} settings={boot.settings} sendKey={sendKey}
         setBudget={boot.setBudget} close={() => setTemporary(false)} /> : windowAccess}
       {alerts.banner}
       <TopBar
@@ -1346,12 +1345,7 @@ function AppInner({ boot }: { boot: ReturnType<typeof useBootstrap> }) {
           {locale === 'en' ? 'Opening settings…' : '正在打开设置…'}
         </div>
       }><GatewaySettings
-        modifiedEnter={modifiedEnter}
-        onSaveModifiedEnter={(enabled) => {
-          setModifiedEnter(enabled);
-          try { localStorage.setItem('omnikernel.sendKey', enabled ? 'modified-enter' : 'enter'); }
-          catch { boot.setErrorBanner(locale === 'en' ? 'Send key changed for this window only.' : '本机存储不可用，发送按键仅在当前窗口生效。'); }
-        }}
+        sendKey={sendKey}
         open={settingsOpen}
         initialTab={settingsTab}
         onOpenTool={openUtility}
@@ -1476,10 +1470,11 @@ function observeWorkspace(onResize: () => void) {
 
 export function App() {
   const boot = useBootstrap();
+  const autoLocale = React.useSyncExternalStore(watchLanguage, systemLanguage);
 
   return (
     <I18nProvider
-      initialLocale={boot.settings.locale}
+      initialLocale={boot.settings.desktop?.followLanguage ? autoLocale : boot.settings.locale}
       onLocalePersist={boot.persistLocaleSetting}
     >
       <AppInner boot={boot} />

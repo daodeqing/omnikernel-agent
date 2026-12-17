@@ -93,7 +93,7 @@ export function useKeyboardShortcuts(opts: KeyboardShortcutsOptions): void {
       const action = actions.find(name => bindings[name] === key);
       if (!action) return;
       // Only the composer can send. It also owns IME, attachment and queue checks.
-      if (action === 'send' || action === 'steer' || action === 'queue') return;
+      if (action === 'attach' || action === 'send' || action === 'steer' || action === 'queue') return;
       if (Object.values(modals).some(Boolean) && action !== 'settings' && action !== 'collapse') return;
       e.preventDefault();
       if (e.repeat) return;

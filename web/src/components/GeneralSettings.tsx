@@ -1,4 +1,5 @@
-import type { BootstrapPayload, GatewayEndpoint, AppLocale, ConversationPreferences, DesktopPreferences, PermissionMode } from '../../../src/types';
+import { systemLanguage } from '../lib/input-preferences';
+import type { SendKey, BootstrapPayload, GatewayEndpoint, AppLocale, ConversationPreferences, DesktopPreferences, PermissionMode } from '../../../src/types';
 import { effortLevels } from '../../../src/conversation-preferences';
 import { DirectoryField } from './ProjectDialog';
 import { FollowupSetting } from './ConversationSettings';
@@ -6,7 +7,7 @@ import { effortLabel } from './SessionControls';
 import { SpeedSetting } from './SpeedSetting';
 import { Choice, SettingRow, Toggle, useText } from './SettingRow';
 
-export function GeneralSettings({ terminalFamily, defaultFolder, value, onChange, language, setLanguage, modified, changeModified,
+export function GeneralSettings({ terminalFamily, defaultFolder, value, onChange, language, setLanguage, sendKey, changeKey,
   permission, setPermission, prefs, setPrefs, gateway, model, plugins, changePlugins, login, changeLogin }: {
   terminalFamily: BootstrapPayload['terminalFamily']; defaultFolder?: string;
   plugins: boolean; changePlugins: (v: boolean) => void;
@@ -14,7 +15,7 @@ export function GeneralSettings({ terminalFamily, defaultFolder, value, onChange
   gateway?: GatewayEndpoint; model: string;
   value: DesktopPreferences; onChange: (next: DesktopPreferences) => void;
   language: AppLocale; setLanguage: (language: AppLocale) => void;
-  modified: boolean; changeModified: (v: boolean) => void;
+  sendKey: SendKey; changeKey: (v: SendKey) => void;
   permission: PermissionMode; setPermission: (v: PermissionMode) => void;
   prefs: ConversationPreferences; setPrefs: (v: ConversationPreferences) => void;
 }) {
@@ -72,9 +73,15 @@ export function GeneralSettings({ terminalFamily, defaultFolder, value, onChange
             : [['default',l('系统默认','System')],['sh','/bin/sh'],['bash','/bin/bash']]}
           onChange={v => update({ terminalShell: v as DesktopPreferences['terminalShell'] })}/>
       </SettingRow>
-      <SettingRow title={appLanguage} help={l('选择菜单和控件的显示语言','Language for menus and controls')}>
-        <Choice title={appLanguage} value={language} testId="settings-locale-select" options={[['zh-CN','简体中文'],['en','English']]}
-          onChange={v => setLanguage(v === 'en' ? 'en' : 'zh-CN')}/>
+      <SettingRow title={appLanguage} help={value.followLanguage
+        ? l('优先匹配系统语言列表中的中文或英文。无匹配时使用英文。','Use the first supported system language, Chinese or English. Otherwise use English.')
+        : l('选择菜单和控件的显示语言','Language for menus and controls')}>
+        <Choice title={appLanguage} value={value.followLanguage ? 'auto' : language} testId="settings-locale-select"
+          options={[['auto',l('自动检测','Auto-detect')],['zh-CN','简体中文'],['en','English']]}
+          onChange={v => {
+            update({ followLanguage: v === 'auto' });
+            setLanguage(v === 'auto' ? systemLanguage() : v === 'en' ? 'en' : 'zh-CN');
+          }}/>
       </SettingRow>
       <SettingRow title={name} help={l('仅显示在这台设备的侧栏中。','Shown in the sidebar on this device only.')}>
         <input type="text" aria-label={name} maxLength={60} data-desktop="localName" value={value.localName ?? ''}
@@ -120,10 +127,16 @@ export function GeneralSettings({ terminalFamily, defaultFolder, value, onChange
       {toggle('predictions',l('显示预测消息','Show predicted messages'),l('根据当前分支已发过的消息补全输入，按 Tab 接受。仅在本机匹配，不调用模型。','Complete a typed prefix from your previous messages in this branch. Tab accepts. Local matching only.'))}
       {toggle('plainText',l('纯文本编辑器','Plain text editor'),l('输入始终为纯文本，开启后你发出的消息也会保留 Markdown 和链接原文。','Typing is always plain text. Show your sent Markdown and links literally too.'))}
       {toggle('contextMeter',l('显示上下文使用情况','Show context usage'),l('估算当前分支文字占自动压缩阈值的比例。','Show estimated branch text relative to the compaction threshold.'))}
-      <SettingRow title={l('发送消息','Send message')} help={l('开启后按 Ctrl/⌘+Enter 发送，Enter 换行。关闭后按 Enter 发送，Shift+Enter 换行。','Enable Ctrl/⌘+Enter to send and Enter to add a line. Otherwise use Enter to send.')}>
-        <Toggle title={l('用 Ctrl/⌘+Enter 发送','Send with Ctrl/⌘+Enter')} checked={modified} change={changeModified} testId="settings-modified-enter" />
+      <SettingRow title={l('发送消息','Send message')} help={sendKey === 'enter'
+        ? l('按 Enter 发送，Shift+Enter 换行。开启后可指定何时用 Ctrl/⌘+Enter 发送。','Enter sends and Shift+Enter adds a line. Turn on to choose when to require Ctrl/⌘+Enter.')
+        : l('选择哪些消息需要按 Ctrl/⌘+Enter 发送。需要组合键时，按 Enter 换行。','Choose when to require Ctrl/⌘+Enter. Enter then adds a line.')}>
+        {sendKey !== 'enter' && <Choice title={l('需要组合键的消息','Require Ctrl/⌘+Enter for')} testId="send-key-scope"
+          options={[['modified-enter',l('所有消息','All messages')],['multiline',l('仅多行消息','Multiline only')]]}
+          value={sendKey} onChange={v => changeKey(v === 'multiline' ? 'multiline' : 'modified-enter')}/>}
+        <Toggle title={l('用 Ctrl/⌘+Enter 发送','Send with Ctrl/⌘+Enter')} checked={sendKey !== 'enter'}
+          change={enabled => changeKey(enabled ? 'modified-enter' : 'enter')} testId="settings-modified-enter" />
       </SettingRow>
-      <FollowupSetting prefs={prefs} onChange={setPrefs} modified={modified} />
+      <FollowupSetting prefs={prefs} onChange={setPrefs} sendKey={sendKey} />
     </div>
   </>;
 }

@@ -698,7 +698,11 @@ export interface DesktopFonts {
   interfaceWeight?: 'normal' | 'medium' | 'bold';
 }
 
+export type SendKey = 'enter' | 'multiline' | 'modified-enter';
+
 export interface DesktopPreferences extends DesktopFonts {
+  sendKey?: SendKey;
+  followLanguage?: boolean;
   lightFonts?: Partial<DesktopFonts>;
   darkFonts?: Partial<DesktopFonts>;
   motion?: 'system' | 'reduce' | 'full';

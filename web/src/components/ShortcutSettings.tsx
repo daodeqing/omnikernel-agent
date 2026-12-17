@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { SendKey } from '../../../src/types';
 import { Search, Keyboard, Trash2 } from 'lucide-react';
 import { SettingRow, useText } from './SettingRow';
 import { actions, choices, defaultBindings, type DesktopBindings, type ShortcutAction } from '../../../src/desktop-shortcuts';
@@ -21,6 +22,7 @@ export const shortcutLabels: Record<ShortcutAction, [string, string]> = {
   queue: ['将提示词加入队列','Queue prompt'],
   steer: ['引导提示词','Steer prompt'],
   send: ['发送消息（自定义）','Send message (custom)'],
+  attach: ['添加文件','Attach files'],
   files: ['打开文件面板','Show files'],
   diff: ['查看更改','View changes'],
   terminal: ['集成终端','Integrated terminal'],
@@ -31,17 +33,17 @@ export const shortcutLabels: Record<ShortcutAction, [string, string]> = {
 };
 
 const categories = {
-  chat: ['newChat', 'newChatAlt', 'temporary', 'independent', 'fork', 'handoff', 'send', 'queue', 'steer'],
+  chat: ['newChat', 'newChatAlt', 'temporary', 'independent', 'fork', 'handoff', 'send', 'queue', 'steer', 'attach'],
   navigation: ['newProject', 'searchChats', 'sidebar', 'collapse', 'inspector', 'settings'],
   coding: ['files','terminal','diff','worktrees'],
   tools: ['mode', 'skills', 'browser', 'computer'],
 } satisfies Record<string, ShortcutAction[]>;
 
-export function ShortcutSettings({ value = defaultBindings, onChange, modified, changeModified, resetSignal }: {
+export function ShortcutSettings({ value = defaultBindings, onChange, sendKey, changeKey, resetSignal }: {
   value?: DesktopBindings;
   onChange: (value: DesktopBindings) => void;
-  modified: boolean;
-  changeModified: (value: boolean) => void;
+  sendKey: SendKey;
+  changeKey: (value: SendKey) => void;
   resetSignal: number;
 }) {
   const en = useI18n().locale === 'en';
@@ -64,12 +66,13 @@ export function ShortcutSettings({ value = defaultBindings, onChange, modified, 
     fork: l('基于当前聊天创建分支','Create a branch of this chat'),
     queue: l('运行时，将当前输入排在下一轮','During a run, submit this draft for the next turn'),
     steer: l('运行时，引导当前任务。带附件的消息会排队。','Guide the current run. Attachments are queued.'),
+    attach: l('在聊天输入框中打开文件选择器','Open the file picker from the composer'),
     send: l('仅在聊天输入框中生效','Only while the chat composer has focus'),
   };
   const normal = (text: string) => text.toLowerCase().replace(/\s|\+/g, '').replace('⌘','ctrl');
   const query = normal(filter);
   const sendLabel = l('发送消息', 'Send message');
-  const sendMatch = ['chat','all'].includes(selected) && normal(sendLabel + ' Enter ' + (modified ? 'Ctrl+Enter' : '')).includes(query);
+  const sendMatch = ['chat','all'].includes(selected) && normal(sendLabel + ' Enter ' + (sendKey !== 'enter' ? 'Ctrl+Enter' : '')).includes(query);
   const matches = actions.filter(action => normal(shortcutLabels[action].join(' ') + value[action]).includes(query));
   const sections = Object.entries(categories).filter(([id]) => selected === 'all' || selected === id)
     .map(([id, items]) => ({ id, items: items.filter(action => matches.includes(action)) }))
@@ -101,8 +104,9 @@ export function ShortcutSettings({ value = defaultBindings, onChange, modified, 
     {sections.map(({ id, items }) => <div key={id}>
       <h3>{labels[id]}</h3>
       {id === 'chat' && sendMatch && <SettingRow title={sendLabel} help={l('选择按 Enter 时是发送消息还是换行','Choose whether Enter sends or adds a line')}>
-        <select value={modified ? 'ctrl' : 'enter'} aria-label={sendLabel} onChange={e => changeModified(e.target.value === 'ctrl')}>
-          <option value="enter">Enter</option><option value="ctrl">Ctrl/⌘ + Enter</option>
+        <select value={sendKey} aria-label={sendLabel} data-testid="send-key-shortcuts" onChange={e => changeKey(e.target.value as SendKey)}>
+          <option value="enter">Enter</option><option value="multiline">{l('仅多行用 Ctrl/⌘+Enter','Ctrl/⌘+Enter for multiple lines')}</option>
+          <option value="modified-enter">Ctrl/⌘ + Enter</option>
         </select>
       </SettingRow>}
       {items.map(action => <SettingRow key={action} title={shortcutLabels[action][en ? 1 : 0]} help={hints[action]}>

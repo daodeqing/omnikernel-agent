@@ -126,7 +126,9 @@
   font-size: 1.7em; font-weight: 560;
   letter-spacing: -.026em; line-height: 1.32;
 }
-.settings-heading p { font-size: 1.05em; color: var(--fg-muted); margin-top: .5em; }
+.settings-body .settings-heading p { font-size: 1.05em; color: var(--fg-muted); margin: .5em 0 0; }
+.setting-groups > [data-section] { padding-top: 1.3em; border-top: 1px solid var(--border-subtle); }
+.setting-groups > [data-section=notifications] { min-height: calc(100dvh - 11em); }
 .settings-footer {
   display: flex; align-items: center; justify-content: flex-end; gap: .7em;
   padding-block: clamp(10px,1.8vh,20px); border-top: 1px solid var(--border-subtle);
@@ -156,6 +158,12 @@
   line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .setting-groups p { margin: .75em 0; }
+.archive-picker { display: grid; gap: .85em; }
+.archive-picker legend { font-size: .95em; color: var(--fg-muted); margin-bottom: .65em; }
+.archive-picker label { display: flex; gap: .8em; align-items: center; overflow-wrap: anywhere; }
+.archive-picker input { flex-shrink: 0; }
+.archive-candidates { max-height: min(36vh,26em); overflow: auto; overscroll-behavior: contain; }
+.archive-candidates label { padding-block: .7em; border-top: 1px solid var(--border-subtle); }
 .settings-body .setting-groups [role=alert], .project-dialog [role=alert] { color: var(--status-danger); font-size: .94em; }
 .setting-row {
   display: flex; align-items: center; justify-content: space-between; gap: 1.2em;
@@ -202,6 +210,8 @@
   background: var(--bg-canvas); font-weight: 400; text-overflow: ellipsis;
 }
 .settings-body :is(select,input,textarea) { accent-color: var(--accent); }
+.theme-transfer { width: 100%; }
+.theme-transfer textarea { display: block; width: 100%; margin-block: .8em; font: .94em/1.5 var(--code-font); }
 .speed-prices { display: grid; width: 100%; gap: .7em; grid-template-columns: repeat(3,minmax(0,1fr)); }
 .speed-prices label { min-width: 0; }
 .speed-prices input { display: block; margin-top: .35em; width: 100%; }

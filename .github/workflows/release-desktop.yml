@@ -105,6 +105,7 @@ jobs:
           node scripts/verify-wave9.mjs --service-only
           node scripts/verify-wave10.mjs
           node scripts/verify-wave11.mjs
+          node scripts/verify-wave12.mjs
 
       - name: Verify selected-window actions with the bundled Windows helper
         if: runner.os == 'Windows'
